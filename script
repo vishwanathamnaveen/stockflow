@@ -1,0 +1,354 @@
+BROWNFIELD STARTER KIT - DEMO RECORDING SCRIPT (FULL FLOW)
+Project: Casper (casper-sample-service + QA test cases)
+Length: about 9 minutes
+Audience: developers who have already seen the V2.0 presentation
+
+Order of the recording:
+  1. Opening
+  2. Installation and the README
+  3. How the code is mapped (graphify, service graph, search index)
+  4. The refresh pipeline
+  5. The artifacts of one change (US-102)
+  6. The commands after build-context
+  7. The GitHub Action that keeps the map current
+  8. Close
+
+
+==================================================================
+BEFORE YOU RECORD
+==================================================================
+
+1. Open VS Code on the folder:
+   C:\Users\296003\Downloads\casper-service + QA Test Cases
+
+2. In the terminal, activate the toolchain:
+   & ".venv-context\Scripts\Activate.ps1"
+
+3. Run this and confirm every line says "fresh":
+   python tools/context/refresh.py --check
+
+4. Open these files as tabs, in this order:
+   a. C:\Users\296003\Downloads\stockflow\stockflow\brownfield-starter-kit\README.md
+      (open it in Markdown preview)
+   b. artifacts\changes\US-102\change.md
+   c. artifacts\changes\US-102\context-manifest.yaml
+   d. artifacts\changes\US-102\decision-ledger.md
+   e. artifacts\changes\US-101\evaluation.md
+   f. artifacts\evaluation\2026-10-22-pilot-evaluation.md
+   g. .github\workflows\post-merge-context-refresh.yml
+
+5. In a browser, open:
+   casper-sample-service\graphify-out\graph.html
+   Check that the graph picture loads before you record. If it does
+   not, skip the browser step in Part 3 and only say the words.
+
+DO NOT SHOW ON CAMERA:
+- artifacts\changes\US-101\change.md (confusing rebuild notes)
+- Anything below the "Exit gates" table in the pilot report
+  (old October numbers that do not match the current US-102)
+- The wiki (out of date after the kit upgrade)
+
+GOOD TO KNOW:
+- Casper is not a git repository, so the GitHub Action cannot be
+  shown running. You show the workflow file and explain it.
+- Nothing in this script runs live except one quick check command,
+  so there is no waiting time to cut.
+
+
+==================================================================
+PART 1 - OPENING                                  (0:00 - 0:20)
+==================================================================
+
+SCREEN: VS Code with the file explorer visible.
+
+SAY:
+"In this recording I will show the Brownfield Starter Kit end to
+end on a real project called Casper, a Java service with its QA
+test cases beside it. We will cover how to install it, how it maps
+the code, what it produces for one change, the commands that
+complete the flow, and how the map stays current."
+
+
+==================================================================
+PART 2 - INSTALLATION AND THE README              (0:20 - 1:35)
+==================================================================
+
+SCREEN: Kit README.md in preview, top of the file (the flow line).
+
+SAY:
+"Start with the README in the kit folder. This one line is the
+whole kit: setup once, then for every change build-context, a human
+gate, implement-change, evaluate-change, and at the end of a pilot,
+evaluate-pilot."
+
+SCREEN: Scroll to section 1 (the folder picture).
+
+SAY:
+"Step one. Make one application folder and clone every repository
+inside it: the services, and the QA test repository if you have
+one. Clone first, then install."
+
+SCREEN: Scroll to section 2 (the install commands).
+
+SAY:
+"Step two is the install. It takes about thirty minutes and uses no
+AI. You need Python 3.12.
+
+There are four commands. Install dot py with no options is a
+preview: it lists the services it found. With apply, it copies the
+kit into your application folder. Setup toolchain creates a private
+Python environment with locked package versions and downloads the
+small search model. And refresh builds the map.
+
+Then three things by hand. Fill in the owner and a one-line
+description for each service. Add your pilot service to the enabled
+services list, because until a service is on that list the kit will
+analyse it but never change it. And open the folder in Claude Code."
+
+SCREEN: Scroll to the "If something goes wrong" table.
+
+SAY:
+"If anything fails, this table and the troubleshooting guide cover
+the common cases."
+
+
+==================================================================
+PART 3 - HOW THE CODE IS MAPPED                   (1:35 - 3:20)
+==================================================================
+
+SCREEN: Terminal. Type and run:
+   python tools/context/refresh.py --check
+
+SAY:
+"The refresh command built three things, and this check lists them:
+the code graph, the service graph and the semantic index. Let me
+explain each one."
+
+SCREEN: Browser with graph.html (the graph picture).
+
+SAY:
+"First, the code graph, built by a tool called graphify. It parses
+every source file with a real language parser. No AI is involved.
+
+Every class and method becomes a point. Every relationship becomes
+a line: this method calls that one, this class imports, implements
+or inherits from that one.
+
+For Casper that is 417 points and about 1,300 lines. So when a
+change touches one method, the kit can follow the lines and find
+everything that depends on it.
+
+A second step then attaches two more facts to each point: which
+business rules mention it, and which tests execute it."
+
+SCREEN: Back to the terminal output, point at "service-graph".
+
+SAY:
+"Second, the service graph. This is one level up. It reads the
+configuration, the API contracts and the client code, and records
+which service calls which, over APIs and over events.
+
+
+
+Casper is one service with 13 APIs, so there are no arrows here. On
+a system with many services, this is what tells you which other
+teams are affected."
+
+SCREEN: Point at "semantic-index" in the terminal output.
+
+SAY:
+"Third, the semantic index. This is search by meaning. The kit cuts
+the code, the business rules, the APIs and the documents into 190
+small pieces, and a small model on the CPU turns each piece into
+numbers. So a request written in business words still finds the
+right code, even when the names are different.
+
+All three are plain files in the repository, built on this laptop.
+No LLM calls, no cost, and nothing leaves the machine."
+
+
+==================================================================
+PART 4 - THE REFRESH PIPELINE                     (3:20 - 4:00)
+==================================================================
+
+SCREEN: Stay on the terminal.
+
+SAY:
+"The map is built once, and after that it is only updated.
+
+Refresh is a small pipeline with a fixed order: service graph, code
+graph, enrichment, then the semantic index. It compares content
+hashes, so it rebuilds only what actually changed. If one file
+changed, only that file's pieces are re-embedded and the rest are
+reused.
+
+And every command checks freshness first. If the map does not match
+the code, the kit stops instead of answering from old information."
+
+
+==================================================================
+PART 5 - THE ARTIFACTS OF ONE CHANGE (US-102)     (4:00 - 6:00)
+==================================================================
+
+SCREEN: File explorer, expand artifacts\changes\US-102.
+
+SAY:
+"Now one real change. The story is US-102: weight an analyst's
+capacity by project complexity. I ran build-context with that
+story, and it produced this folder.
+
+Change dot md is the document people read. Context manifest is the
+machine evidence behind it. The decision ledger is the log of every
+decision. Clarifications holds questions only a person can answer."
+
+SCREEN: change.md, top table.
+
+SAY:
+"Change dot md, from the top. This table is written by a script:
+one service must change, confidence 0.83, risk low, 14 files in
+scope. On those numbers the script chose fast-track."
+
+SCREEN: Scroll to the Decision table.
+
+SAY:
+"The Decision table. The AI raised the path to plan approval,
+because this story changes a business rule. It can make approval
+stricter, never looser. A named person writes their name and the
+date in this Approval cell before any code is written."
+
+SCREEN: Scroll to Impact analysis (the five numbered sections).
+
+SAY:
+"The impact analysis has five parts: direct, the code that changes;
+transitive, the code that depends on it; runtime; data; and
+regression, the tests that must pass. This comes straight from the
+code graph."
+
+SCREEN: Scroll to "What to do next", then to the Change plan.
+
+SAY:
+"If confidence is low, this section says exactly how to raise it.
+And at the bottom is the change plan: the acceptance criteria, the
+steps, and the checks to run."
+
+SCREEN: context-manifest.yaml, scroll slowly for a few seconds.
+
+SAY:
+"The manifest holds the same facts as data: the starting points in
+the code, the files, the tests, the confidence parts and the risk."
+
+SCREEN: decision-ledger.md.
+
+SAY:
+"And the ledger is append-only: one row per decision, with the
+evidence and who made it. That is the audit trail."
+
+
+==================================================================
+PART 6 - THE COMMANDS AFTER BUILD-CONTEXT         (6:00 - 7:35)
+==================================================================
+
+SCREEN: Back to change.md, Decision table.
+
+SAY:
+"After build-context, three commands complete the flow.
+
+Once the plan is approved here, run implement-change with the
+change id. It refuses to start without an approved plan and a fresh
+map. Then it writes failing tests first, changes only the files in
+the report, and refreshes the map from the new code. If the change
+grew beyond the report, it stops and asks for approval again.
+
+Then it runs every required check, and a separate AI reviewer
+judges the result. If a check fails it gets three attempts to fix
+it, then a person takes over.
+
+It never commits and never pushes. You review the diff like a
+teammate's pull request and commit it yourself."
+
+SCREEN: artifacts\changes\US-101\evaluation.md
+
+SAY:
+"Next, evaluate-change gives the change a scorecard. This is the
+one for an earlier story, US-101. It passed. Recall is 1.0: every
+file it changed had been predicted. Precision is 0.12: it predicted
+25 files and needed 3, which is the safe direction."
+
+SCREEN: Pilot report, Exit gates table only. Do not scroll down.
+
+SAY:
+"Finally, at the end of the pilot, evaluate-pilot compares all the
+changes with fixed gates and says go, extend or stop. This report
+says attention: two changes were recorded and the gate asks for
+five. So we run more changes before enabling more services."
+
+
+==================================================================
+PART 7 - THE GITHUB ACTION                        (7:35 - 8:35)
+==================================================================
+
+SCREEN: .github\workflows\post-merge-context-refresh.yml, top.
+
+SAY:
+"The last piece is how the map stays current for the whole team.
+The kit ships this GitHub Action. It runs on every merge to main
+or master."
+
+SCREEN: Scroll slowly through the steps as you name them.
+
+SAY:
+"It does five things. It checks out the code. It restores the
+previous map from the cache. It installs the same locked toolchain.
+It runs the same refresh command we just used, so only the changed
+parts are rebuilt. And it publishes the result: the updated graph
+files are committed back to the branch, and the search index is
+saved for the next run.
+
+So developers run nothing by hand. After every merge, the map
+matches what is on main."
+
+
+==================================================================
+PART 8 - CLOSE                                    (8:35 - 9:00)
+==================================================================
+
+SCREEN: The Claude Code chat input box.
+
+SAY:
+"To summarise. Install once and build the map. For every change:
+build-context, approve the plan, implement-change, review and
+commit, evaluate-change. And the pipeline keeps the map current
+after every merge.
+
+Thank you."
+
+
+==================================================================
+IF YOU NEED IT SHORTER (8 MINUTES)
+==================================================================
+
+- Part 2: skip the "If something goes wrong" table  (saves 10 sec)
+- Part 5: skip the manifest and ledger tabs; name them only in the
+  folder view                                       (saves 25 sec)
+- Part 6: skip the pilot report; say one sentence about
+  evaluate-pilot instead                            (saves 25 sec)
+
+
+==================================================================
+FACTS USED IN THIS SCRIPT (checked on 30 November 2026)
+==================================================================
+
+Code graph      417 points, 1,342 lines (calls, imports, references,
+                implements, inherits)
+Service graph   1 service, 13 APIs, no links between services
+Semantic index  190 pieces: 151 code, 14 business rules, 13 APIs,
+                6 documents, 5 config, 1 service
+US-102          confidence 0.83, risk low, 14 files,
+                computed fast-track, effective plan approval,
+                status Pending Approval
+US-101          scorecard PASS, recall 1.0, precision 0.12
+                (3 files changed, 25 predicted)
+Pilot           ATTENTION: 2 recorded changes (gate is 5)
+GitHub Action   runs on push to main or master; commits the graph
+                files back; keeps the search index in the CI cache
+                and as a build artifact, not in git
