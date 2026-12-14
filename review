@@ -257,3 +257,31 @@ relationship_discovery/
 One limitation to acknowledge: technology-agnostic does not mean guaranteed compatibility with every project. Dynamic SQL, reflection, generated code and runtime routing may require additional evidence or optional adapters.
 
 Make the kit extensible without making those adapters mandatory. That gives teams a lightweight default experience while allowing more sophisticated discovery where necessary.
+--------------------------------------------------------------------------------------------------------------------------
+Partly. Three of its ideas are right and I'd adopt them. Its main proposal, an LLM agent that writes the dependency links, would make the kit less reliable, and in practice not simpler.
+
+Its premise doesn't match what we built. The review argues against "separate extractors for Spring Boot, React, Angular, Django, Hibernate". The three links don't work that way. They match names the repository defines itself: tables from its .sql files and routes it already knows, looked up in code strings and browser calls. The only framework-specific addition is one pattern row for fetch/axios/HttpClient/jQuery. Casper needed no configuration.
+
+What I agree with
+Discover on demand, within the change's scope, not across the whole repository. This is right, especially given the other team's 9,169-node repository.
+Every link must cite evidence (file and line), and ambiguous links stay unresolved. Ours already do: each link has a location and the wiki validates the citations. Unmatched UI calls and tables with no schema are reported, not guessed.
+A baseline-aware coverage gate instead of a new subsystem. I agree; it is a separate gap from the PDF.
+What I disagree with
+The links decide which services may change and how strictly a change is reviewed. An LLM finding links gives different answers on each run. The kit's up-to-date checks, scope check and change scoring all assume the same code gives the same graph.
+The proposed check is weak. It confirms that the cited file and line exist, not that the link is correct. A real @Table line attached to the wrong entity passes. A check strict enough to catch that ends up doing the deterministic name matching we already have.
+Cost and speed. An agent loop on every /build-context adds model tokens per change. It also makes the four-minute latency the review cites longer.
+It is not smaller. A discovery agent, a validator, a cache with invalidation rules and a new relationships.json file is more moving parts than the roughly 280 lines we added. It is also the "new artifact file" you decided against earlier.
+Already covered: API → service (routes to handlers), table → table (foreign keys from graphify), and automatic technology detection. Also, /discover-system is not an existing kit command.
+What I'd do: deterministic first, agent for the gaps the change touches
+The kit already has the agent the review asks for: context-builder-agent runs inside /build-context and reviews the manifest. It may raise risk, never lower it, and can add seeds through the existing amend mechanism. So:
+
+The tools give the evidence-backed links, as now. They are free, run the same way every time, and work for every team.
+The tools list what they couldn't resolve, as now: UI calls with no matching route, tables with no schema in the repo, SQL built at run time.
+The agent investigates only those items for the change at hand, using the review's own guardrails (evidence required, nothing invented). It records what it finds in change.md with file and line, or adds a seed so the next run picks it up. These findings can widen scope or raise risk, never reduce them, so a wrong guess costs a review, not a missed impact.
+Step 3 is a change to the agent's instructions, not new code. It gives the review's on-demand discovery for the hard cases (runtime SQL, unknown frameworks) without making an LLM the source of the graph.
+
+The review's attribute → column objective is worth a later deterministic step: @Column and similar annotations plus the CREATE TABLE column lists, reported as unknown where neither exists.
+
+If you agree, I'll write the instruction change for context-builder-agent as a plan for your approval, as the kit-edit rule requires. The wiki module-grouping fix from the casper run is still waiting on your go-ahead as well.
+
+Stop says: Tokens this prompt: 244k (output 2.2k) · $0.110 | session 53.1M · $24.77 | report: artifacts/metrics/token-report.html
