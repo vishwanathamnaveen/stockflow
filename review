@@ -80,3 +80,180 @@ Database-only procedures: whether teams may supply a schema export. Without it t
 Runtime SQL: I recommend storing only operation and table name, never statement text, since statements can carry personal data.
 Known-red baseline: whether it is acceptable at all, and who approves one.
 If you approve the order, I'll write the file-level change list for Stage A and Stage B for your go-ahead before touching the kit.
+
+
+
+
+-----------------------------------
+In that case, I would simplify the architecture considerably. Since this is a **reusable enterprise AI-SDLC kit**, you should avoid building separate extractors for Spring Boot, React, Angular, Django, Hibernate and every possible technology stack.
+
+Otherwise, maintaining the starter kit itself becomes another enterprise product.
+
+Instead, introduce a **technology-agnostic Relationship Discovery Engine** that uses Graphify, existing semantic retrieval and LLM-assisted discovery to identify missing relationships dynamically.
+
+## **1. Simplified architecture**
+
+**Any existing code repository**
+
+Java, Python, .NET, JavaScript, SQL, etc.
+
+**Graphify**
+
+Structural code relationships
+
+**Existing semantic index**
+
+Code, configurations and SQL
+
+**Relationship Discovery Agent**
+
+Discover technology stack, identify missing relationships and validate evidence
+
+**relationships.json**
+
+Additional nodes and evidence-backed edges
+
+**Existing Impact Analysis Engine**
+
+Graphify graph + discovered relationships
+
+No additional graph database, separate ingestion pipeline or mandatory project-specific configuration is necessary for the initial implementation.
+
+## **2. How to make it work across different projects**
+
+Instead of hardcoding framework-specific extraction logic, give the discovery agent a standard set of **relationship discovery objectives**.
+
+| Discovery objective        | Agent responsibility                                      |
+| -------------------------- | --------------------------------------------------------- |
+| UI → API                   | Identify frontend requests and resolve backend endpoints. |
+| API → Service              | Identify route handlers and business logic.               |
+| Entity → Table             | Discover persistence mappings.                            |
+| Attribute → Column         | Identify database column mappings.                        |
+| Procedure call → Procedure | Resolve stored procedure invocations.                     |
+| Table → Table              | Discover foreign-key relationships.                       |
+
+These objectives remain the same regardless of the underlying technology stack. The agent determines how each relationship is represented in the particular project.
+
+## **3. Use a single generic discovery agent**
+
+The agent should have access to your existing capabilities:
+
+- Repository search and file reading.
+- Graphify node lookup and dependency traversal.
+- Semantic and keyword search.
+- Relationship creation and evidence validation.
+
+Give it a reusable instruction such as:
+
+```
+Identify relationships that are missing from the
+existing structural code graph.
+
+Detect the project's technology stack and relevant
+architectural patterns.
+
+Discover cross-layer dependencies using source code,
+configuration, schema definitions and API contracts.
+
+Create relationships only when supported by evidence.
+
+Report ambiguous or unresolved relationships.
+Do not assume or fabricate dependencies.
+```
+
+This avoids maintaining separate agents for every language and framework.
+
+## **4. Standardize the output, not the extraction logic**
+
+Regardless of the technology stack, the agent should produce a common relationship format.
+
+```
+{
+  "source": "Customer",
+  "target": "customers",
+  "relationship": "MAPS_TO",
+  "evidence": [
+    {
+      "file": "Customer.java",
+      "line": 14,
+      "text": "@Table(name = \"customers\")"
+    }
+  ],
+  "status": "verified"
+}
+```
+
+Your existing impact analysis engine consumes this standardized format without needing to understand Java, Python or any particular ORM.
+
+Validation should check that the referenced files, symbols and evidence actually exist. Ambiguous semantic relationships should remain unresolved or require human verification.
+
+## **5. Discover relationships on demand**
+
+I would **not** ask the LLM to analyze the entire repository and discover every possible relationship during onboarding.
+
+Your evaluated repository already contains 9,169 graph nodes and 7,905 semantic documents, with an observed query latency of approximately four minutes.&#x20;
+
+Brownfield Starter Kit - Evaluation Findings.pdf
+
+
+
+Full-repository LLM enrichment could make this significantly worse.
+
+Instead, use progressive discovery.
+
+**One-time onboarding**
+
+Generate Graphify, semantic index and a lightweight technology inventory.
+
+**Change request**
+
+Retrieve relevant files and identify missing relationships in the impacted scope.
+
+**On-demand enrichment**
+
+Discover and validate only the missing dependencies relevant to the change.
+
+**Persist and reuse**
+
+Cache validated relationships for future change requests. Invalidate them when their supporting source files change.
+
+The application graph progressively becomes richer as teams use the kit.
+
+## **6. Integrate without adding new commands**
+
+| Existing command    | Enhancement                                               |
+| ------------------- | --------------------------------------------------------- |
+| `/discover-system`  | Identify technology stack and available evidence sources. |
+| `/build-context`    | Discover missing relationships within the change scope.   |
+| `/implement-change` | Invalidate affected cached relationships.                 |
+| `/evaluate-change`  | Validate relationship accuracy and impact coverage.       |
+
+For the coverage-related gap, simply introduce baseline-aware quality gate policies that distinguish read-only analysis from implementation approval, rather than creating another large subsystem.
+
+## **7. What I would avoid**
+
+| Avoid                                       | Prefer                                   |
+| ------------------------------------------- | ---------------------------------------- |
+| Framework-specific hardcoding               | Technology-agnostic discovery objectives |
+| Multiple specialized agents                 | One reusable discovery agent             |
+| Full-repository LLM analysis                | On-demand enrichment                     |
+| Mandatory Neo4j installation                | Existing graph infrastructure            |
+| Separate configurations for every team      | Automatic technology detection           |
+| LLM-generated dependencies without evidence | Evidence-backed relationships            |
+
+## **Final recommendation**
+
+Keep the implementation to three additional components:
+
+```
+relationship_discovery/
+├── discovery_agent.py
+├── relationship_validator.py
+└── relationship_store.py
+```
+
+**Graphify provides structural intelligence. The discovery agent provides semantic relationship intelligence. Your existing impact engine combines both.**
+
+One limitation to acknowledge: technology-agnostic does not mean guaranteed compatibility with every project. Dynamic SQL, reflection, generated code and runtime routing may require additional evidence or optional adapters.
+
+Make the kit extensible without making those adapters mandatory. That gives teams a lightweight default experience while allowing more sophisticated discovery where necessary.
