@@ -1,0 +1,82 @@
+Review: what I checked and what needs to change
+Phase	Verdict	Finding
+1 Community names	Keep, run separately	Not part of traceability. The script, the 10 tests and config/communities.yaml exist as stated.
+2 API to database	Premise partly wrong; scope understated	The kit does not own call edges: graphify does, and the kit's own index stores only a set of identifiers per symbol, with no call sites. In the one graph I checked (casper, Spring), 17 service-to-repository call links exist. What is missing is calls to inherited methods such as save and findById, which have no node. Step 1 therefore needs new extraction in lang_treesitter.py and lang_python.py, which the file list omits.
+2 step 7 Schema check	Should not be optional	In repos without an ORM (plain JDBC, Dapper, procedure-heavy code), migration DDL is the only source of tables. The locked toolchain has no SQL parser and no tree-sitter SQL grammar.
+3 Typed nodes, procedures, visuals	Split and move earlier	Phase 2 adds table and column nodes, then Phase 3 redefines the node model, which means rework. Stored procedures are what the architect named, and they need the same SQL reader as Phase 2 steps 6 and 7.
+4 UI to API	Confirmed, independent	No front-end client preset exists, and a call without a host is dropped in rest_calls. It does not depend on Phases 2 or 3.
+5 Health and timing	Split	No stage is timed today, so "four minutes" cannot be checked. Timing is cheap and should come first to give a baseline.
+6 Runtime evidence	Keep last	Trace ingestion reads client and consumer spans as stated.
+7 Known-red baseline	Premise wrong	The hard stop is in the code. refresh.py --tests exits with "tests failed; graphs and index were not refreshed" when any suite fails. run_tests.py also marks a suite failed when no fresh coverage report is written, even if the tests pass. The setup command in CLAUDE.md uses --tests. /setup-context has a skip-tests argument, but the documented one-line setup does not use it.
+8 End-to-end trace	Move the trace command earlier	The trace query is the acceptance test for Phases 2 to 4, so it should exist from the first hop.
+Missing from the recommendations:
+
+Shared tables: two services using the same table is a service relationship the architect asked about. It follows from table nodes once tables have a stable identity (database, schema, name).
+Plumbing: freshness digests for the new artifact, the CONTEXT_ENGINE_VERSION bump (now 4), refresh.py wiring, the install.py --upgrade path, the manifest template and rule 40 wording.
+Out of scope, to state: gRPC, GraphQL, SOAP, file drops and scheduled jobs.
+Design decision to settle first
+I recommend that typed nodes go into a new kit-owned artifact, graphs/trace-graph.json, built by a new tool tools/context/trace_graph.py. They should not go into graphify's graph.json.
+
+Why: table and column nodes inside the code graph would shift graphify's communities and their names, and a graphify rebuild overwrites the file.
+How: the new tool reads the symbol index, the code graphs and the service graph, and writes typed nodes and edges with file, line and extracted-or-inferred on each.
+Effect: the graphify-viewer question in Phase 3 goes away; the wiki page is the view.
+Implementation plan (reordered)
+Stage A. Unblock and measure (small)
+
+In refresh.py, build graphs and the index even when tests fail; record the suite status and missing coverage in the snapshot. The manifest already reports missing coverage as a major unknown.
+In run_tests.py, report "tests passed, no coverage report" separately from "tests failed".
+Add per-stage timing to refresh.py, written to a run log under var/context/.
+Verify with reference tests for a red suite and a missing report, and timings on casper and stockflow.
+This changes no governance rule: a change is still verified against green tests.
+
+Stage B. Trace graph foundation (medium)
+
+Define the node and edge types from Phase 3 once, as the schema of trace-graph.json.
+Add trace_graph.py with what the kit already knows: API operations, routes to handlers, entity to table, REST and event edges.
+Add trace_graph.py trace <node> for both directions, with evidence per hop.
+Wire it into refresh.py and freshness, and bump the engine version.
+Verify with a fixture repo that has a known chain, in a new test_trace_graph.py.
+Stage C. UI to API (medium; can run in parallel with D)
+
+Add client presets in conventions.py: fetch, axios, Angular HttpClient, React Query, SWR, RTK Query, and generated OpenAPI clients matched by operation id.
+Normalise template literals and concatenation into path patterns.
+In common.rest_calls, match a host-less path against all services' routes: one owner becomes an edge, several become a check. Read dev-proxy and base-URL files for prefixes.
+Add a ui_routes rule kind for React Router, Next.js, Angular and Vue.
+Verify by the share of UI calls resolved per front-end fixture, with unresolved calls listed.
+Stage D. Code to tables (large)
+
+Extract call sites (receiver, method, line) in both language adapters and resolve the receiver through declared field types, including inherited methods.
+Add a repositories rule kind: Spring Data, EF Core DbSet, TypeORM, Prisma, Django, SQLAlchemy and GORM.
+Add columns and foreign keys from ORM annotations.
+Classify read or write from the data-access method, marked inferred.
+In manifest.py, list tables reached through callers so the migration gate fires.
+Verify by the share of endpoints reaching a table on each ORM fixture.
+Stage E. SQL and stored procedures (large)
+
+Add one SQL reader, used for migration DDL, native queries and procedure bodies.
+Read tables, columns and foreign keys from Flyway, Liquibase, Alembic and EF migrations.
+Detect procedure calls from ORM annotations, call-builder APIs, and CALL/EXEC strings.
+Read CREATE PROCEDURE in repo files, including the tables the body touches.
+List anything unparsed as an unknown.
+Verify with fixtures for a procedure-only data layer and for mixed ORM plus native SQL.
+Stage F. Visual trace and health (medium)
+
+Add a Traceability page and trace view in wiki.py and wiki_evidence.py, with every hop linked to its source line.
+Expose the trace in /ask-codebase.
+Add the health numbers, a status page and a one-line summary in refresh.py, as warnings rather than gates.
+Stage G. Runtime evidence (medium, optional for teams)
+
+Add database and HTTP server spans, and mark each edge static, runtime or both.
+Stage H. Governance and proof
+
+Add the known-red baseline for change verification, only after sign-off.
+Pilot on three or four repos of different stacks, re-run on the reviewed repo, and update the findings document.
+Phase 1's remaining items run alongside any stage.
+
+Decisions for you
+Artifact: separate trace-graph.json (my recommendation) or typed nodes inside the code graph.
+SQL reader: add a pure-Python parser such as sqlglot to the locked toolchain, or write a small tolerant reader in the kit. I lean to the kit-owned reader because every new package has to pass each team's proxy and install, but it will handle fewer dialect quirks.
+Database-only procedures: whether teams may supply a schema export. Without it the kit sees the call but not what the procedure touches.
+Runtime SQL: I recommend storing only operation and table name, never statement text, since statements can carry personal data.
+Known-red baseline: whether it is acceptable at all, and who approves one.
+If you approve the order, I'll write the file-level change list for Stage A and Stage B for your go-ahead before touching the kit.
