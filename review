@@ -610,3 +610,131 @@ Do not implement changes until approval is provided.
 Maximize retrieval accuracy and deterministic impact coverage while minimizing latency, token consumption, infrastructure dependencies and maintenance burden.
 
 The objective is not to use every Graphify feature. The objective is to use the capabilities that provide measurable value to a reusable enterprise Brownfield Starter Kit.
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# Audit: Graphify and semantic search in the Brownfield Starter Kit
+
+Nothing in the kit or in any repository was modified. All measurements are read-only runs against the kit (engine v7) installed on Apache DolphinScheduler at commit `6670934` (117 registered modules, 25,663 graph nodes, 102,578 edges, 13,780 semantic documents). Harbor and the earlier production repository were not available, so their numbers are unmeasured.
+
+**Headline:** graph traversal and vector search are not the bottleneck and Graphify is already at the latest release. The real problems are three linking and seeding gaps that lose impact, and fixed per-process overhead that accounts for the multi-minute latency.
+
+## A. Current-state execution flow
+
+| Step | Source | What it does |
+|---|---|---|
+| Onboarding | [discover.py:576](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/discover.py#L576) | Reads build files and writes the service registry; never runs builds |
+| Graph build | [graphify_all.py:105](../stockflow/stockflow/brownfield-starter-kit/kit/scripts/graphify_all.py#L105) | `graphify extract --code-only` (or `update`), then `cluster-only`; AST only, no LLM |
+| Enrichment | [enrich_graph.py:190](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/enrich_graph.py#L190) | Adds signature, lines, route, tests and `embedding_text` to nodes matched to the kit's own tree-sitter symbol index |
+| Custom links | [common.py:1012](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/common.py#L1012), [common.py:1118](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/common.py#L1118), [service_graph.py:231](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/service_graph.py#L231) | Regex convention presets for routes, HTTP clients, entity tables; SQL in string literals |
+| Semantic index | [semantic_index.py:215](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/semantic_index.py#L215) | One document per symbol, rule, API, topic, doc section and config section; bge-small, exact FAISS, BM25, RRF k=60 |
+| Seeds | [manifest.py:189](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/manifest.py#L189), [manifest.py:445](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/manifest.py#L445), [manifest.py:1220](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/manifest.py#L1220) | Picks one primary service by word overlap, then name matching; semantic hits become seeds only when name matching finds nothing |
+| Traversal | [manifest.py:1308](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/manifest.py#L1308) | Union of name-reference traversal ([common.py:932](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/common.py#L932)) and typed graph edges ([manifest.py:323](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/manifest.py#L323)), depth 3 |
+| Confidence, risk, workflow | [manifest.py:1775](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/manifest.py#L1775) | Weighted components, risk factors, mandatory gates |
+
+- **Implemented:** everything above, plus amend, scope verification and plan check.
+- **Documented but not used by any tool:** `graphify affected`, `explain` and `query` are only suggested to the builder agent in the skill text.
+- **Not used at all:** Graphify's MCP server, `callers`, `chain`, `tests`.
+
+## B. Graphify utilisation
+
+Installed and latest are both 0.9.130 (13 Dec 2026), so there is no upgrade to evaluate and no old-versus-new comparison was needed.
+
+| Capability | In 0.9.130 | Kit usage | Gap | Recommendation |
+|---|---|---|---|---|
+| AST extraction, call direction | Yes | Used; direction verified correct on 4,457 call edges | None | Retain |
+| Incremental `update` | Yes | Used | None; incremental equalled full after an edit and a delete on a module copy | Retain |
+| Edge confidence | Yes | Ignored | Half of the API module's call edges are INFERRED (2,218 of 4,457) | Use (F5) |
+| `affected` reverse traversal | Yes | Kit has its own in-process version (0.5 s) | Duplicate, but the CLI reloads the graph per call (about 5 s on the overall graph) | Keep kit code |
+| `query` | Yes | Not used | Recall@10 0.29 versus 0.68 for the kit's hybrid search | Do not adopt |
+| `callers` with source cross-check | Yes | Not used | Only native missing-edge diagnostic | Optional, seeds only |
+| `tests NAME` | Yes | Not used | Unmeasured against the kit's static test references | Experiment only |
+| SQL tables, procedures, triggers | Yes | Read into a catalogue (253 objects) | Never linked to code on this repo (F2) | Fix the kit side |
+| MCP `affected` / `shortest_path` | Yes, needs `mcp` extra | Not used | Adds a dependency and a server for no gain over reading JSON | Avoid |
+| Communities | Yes | Used, renamed locally | None | Retain |
+
+No existing custom kit code can be safely replaced by 0.9.130.
+
+## C. Semantic retrieval
+
+Benchmark: 24 historical commits, query is the commit title, ground truth is the product files the commit changed.
+
+| Configuration | Recall@10 | Recall@20 | MRR | Files returned |
+|---|---|---|---|---|
+| BM25 only | 0.58 | 0.68 | 0.60 | ranked list |
+| Dense only | 0.71 | 0.77 | 0.62 | ranked list |
+| Hybrid (RRF) | 0.68 | 0.79 | 0.62 | ranked list |
+| Hybrid top 5 plus 1-hop graph | 0.68 | 0.73 | 0.62 | 9 |
+| `graphify query` | 0.29 | 0.29 | 0.13 | 14 |
+| **Production pipeline, review fence** | **0.56 recall** | | | **25.5 (precision 0.16)** |
+| Production pipeline, seeds | 0.40 recall | | | 1.6 |
+
+- **The production fence finds less than plain hybrid top 10**, with 2.5 times as many files.
+- **The dense threshold is inert.** The median dense score at fused rank 200 is 0.636, above `min_dense_score` 0.55; zero hits were dropped in 24 queries. It loses no recall but filters nothing.
+- **Corpus gaps:** 162 of 591 UI files (27%) have no document; SQL files (63 in the DAO module) and MyBatis mapper XML have none.
+- **Truncation:** code bodies are cut at 700 characters, and the longest document is 20,498 characters against a 512-token model limit.
+- Changing the model or adding a vector database is not indicated: search takes 0.1 s warm.
+
+## D. Performance
+
+One cold `manifest.py` run took 110.9 s, peak memory 1.13 GB:
+
+| Stage | Seconds | Cause |
+|---|---|---|
+| Config file globbing | 31.5 | `config_files` called 351 times, uncached ([common.py:590](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/common.py#L590)) |
+| Parsing every module | 28.0 | Service scoring builds a symbol index for all 117 modules |
+| Model load and search | 17.7 | 15.5 s is the model and torch import |
+| Git history | 9.2 | Three subprocesses per file ([manifest.py:1620](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/manifest.py#L1620)) |
+| Source-state hashing | 8.5 | |
+| Constant definitions | 6.0 | Re-reads every source file |
+| Graph traversal, all kinds | about 2 | |
+
+- A `/build-context` runs at least three cold processes: `refresh.py --check` (108 s measured), the discovery run and the full run. That is about 5.5 minutes of tool time before any LLM call, which matches the four minutes reported earlier.
+- Warm runs ranged from 13.5 s to 197 s; the slowest had a 249-file fence.
+- The overall graph is 119 MB (239 MB folder), is rebuilt on every refresh ([refresh.py:117](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/refresh.py#L117)) and is read only for the SQL catalogue and the wiki.
+- The manifest averages about 18,000 tokens.
+
+## E. Findings ledger
+
+| ID | Severity | Finding and evidence | Root cause | Minimal fix | Validation |
+|---|---|---|---|---|---|
+| F1 | P0 | UI-to-API links: 6 of 222 call sites linked; 68 false "unresolved" entries come from Java `map.put("id", …)` | Client preset ([conventions.py:128](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/conventions.py#L128)) matches `axios.get(` but not `axios({url, method})`, and is not scoped by language; unresolved checks are `info` and dropped ([manifest.py:1750](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/manifest.py#L1750)) | Add the object form, scope rules to the preset's languages, report unresolved calls on affected APIs as a minor unknown | Linked share above 90% of 222; zero Java false positives |
+| F2 | P0 | Entity-to-table links: 0 of 46 `@TableName` entities; 44 mapper XML files invisible; `sql_uses` returns 0 | No MyBatis preset; SQL is read only from string literals in code | Add a preset, read SQL from mapper XML, and raise an unknown when a module has SQL objects but no table mapping | Tables appear for a DAO entity change; risk never drops |
+| F3 | P0 | Wrong primary service in 8 of 24 queries, giving zero recall for those | Service chosen by word overlap; semantic ranking is ignored once any name matches | Report the disagreement and the semantic top services as an unknown; the agent resolves it with `--service` or amend | Fence recall above 0.56 on the same 24 commits |
+| F4 | P1 | Name-reference traversal reaches 36–66% of a module's files at depth 3; typed edges reach 2–24% and added nothing beyond names in 7 cases | 65% of symbols share a simple name | Names for depth 1, typed edges for deeper hops, behind a setting | Fence size falls, recall does not |
+| F5 | P1 | INFERRED edges (score 0.85 and 0.65) are treated as facts | Confidence fields are never read | Show confidence in the evidence text; do not expand past low-confidence edges | Evidence text carries the score |
+| F6 | P1 | Cold run 111 s | Section D | Cache `config_files`; score services from the enriched graph instead of re-parsing; one batched `git log` | Cold run under 45 s, identical manifest |
+| F7 | P1 | Corpus gaps and inert threshold | Section C | Add SQL object documents from graph nodes; calibrate the threshold relative to the top score | Recall@10 not lower; SQL task lands on DDL |
+| F8 | P2 | `enrich_graph.py` rewrites the graph indented ([line 234](../stockflow/stockflow/brownfield-starter-kit/kit/tools/context/enrich_graph.py#L234)) | Graphify writes compact JSON | Write compact | Smaller file, same content |
+| F9 | P2 | Module names lose `-api`, producing `dolphinscheduler` and `dolphinscheduler-2` | Suffix stripping in discovery | Keep the suffix on collision | Unique, recognisable names |
+
+Reproduction: the scripts are in `C:\Users\296003\AppData\Local\Temp\claude\s\298310748575\scratchpad\` (`stages.py`, `bench.py`, `traverse.py`, `primary.py`, `determinism.sh`); each takes the repository path and writes nothing to it.
+
+## F. Roadmap
+
+| Priority | Item | Files | Effort | Risk | Rollback |
+|---|---|---|---|---|---|
+| P0 | F1 UI-to-API | `conventions.py`, `service_graph.py`, `manifest.py` | 1 day | More edges raise risk scores | Revert preset |
+| P0 | F2 ORM and mapper SQL | `conventions.py`, `common.py` | 2 days | Regex false matches | Preset off |
+| P0 | F3 service disagreement | `manifest.py` | 0.5 day | More clarify outcomes | Remove unknown |
+| P1 | F6 performance | `common.py`, `manifest.py` | 1.5 days | Stale cache within a process | Revert |
+| P1 | F4 traversal | `common.py`, `manifest.py` | 1 day | Lost recall; gated by benchmark | Setting back to current |
+| P1 | F5, F7 | `manifest.py`, `semantic_index.py` | 1.5 days | Index rebuild | `EMBED_VERSION` back |
+| P2 | F8, F9 | `enrich_graph.py`, `discover.py` | 0.5 day | Renamed services | Revert |
+| P3 | `callers` cross-check on seeds, `tests` comparison | Skill text only | 0.5 day | None | Remove text |
+
+## G. Recommendation
+
+- **Retain:** Graphify AST extraction and incremental update, the kit's enrichment, hybrid search, in-process traversal, deterministic regex linking, and the rule that agents only add seeds and raise risk.
+- **Optimise:** per-process overhead (F6) and traversal breadth (F4).
+- **Extend:** the three deterministic linkers (F1, F2) and the seeding cross-check (F3).
+- **Avoid:** `graphify query` as a retriever, the MCP server, a vector database, a model change.
+
+Limits of the evidence:
+- One repository, 24 commits, and the index was built after those commits.
+- No graded relevance, so no nDCG.
+- No ORM-column or unresolved-dependency scenario was among the commits.
+- The LLM stage was not timed.
+- The benchmark script can be rerun on Harbor and the production repository as is.
+
+I can publish this as a shareable page if you want to circulate it.
+
+Do you approve implementing the three P0 fixes (F1, F2, F3) on the `kit-graphify` branch first, each validated against the same 24-commit benchmark before the P1 items start?
