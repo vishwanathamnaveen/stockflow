@@ -285,3 +285,328 @@ The review's attribute → column objective is worth a later deterministic step:
 If you agree, I'll write the instruction change for context-builder-agent as a plan for your approval, as the kit-edit rule requires. The wiki module-grouping fix from the casper run is still waiting on your go-ahead as well.
 
 Stop says: Tokens this prompt: 244k (output 2.2k) · $0.110 | session 53.1M · $24.77 | report: artifacts/metrics/token-report.html
+--------------------------------------------------------------------------------------------------------------------------------------
+Act as a Principal AI Architect, GraphRAG specialist, Information Retrieval Engineer and enterprise Brownfield SDLC reviewer.
+
+Perform a comprehensive, evidence-driven audit of the existing AI-SDLC Brownfield Starter Kit to determine whether we are utilizing Graphify and semantic search to their fullest practical potential.
+
+The kit is intended to be used by multiple enterprise teams across different languages, frameworks, architectural patterns and repository sizes.
+
+### 1. Core objectives
+
+- Investigate the actual implementation, not just documentation.
+- Identify underutilized Graphify capabilities.
+- Compare our installed Graphify version against the latest stable release.
+- Evaluate the effectiveness of semantic retrieval and graph-based retrieval independently and together.
+- Identify redundant implementations, bottlenecks, correctness gaps and unnecessary complexity.
+- Recommend minimal, backward-compatible improvements supported by measurable evidence.
+
+### 2. Mandatory constraints
+
+- Do not modify the codebase or upgrade dependencies without approval.
+- Do not introduce new agents, artifact files, databases or infrastructure unless a compelling need is demonstrated.
+- Do not hardcode project-specific frameworks, file paths or architectural assumptions.
+- Preserve deterministic graph generation and relationship linking.
+- Do not allow LLM agents to create authoritative dependency edges.
+- Reuse existing tools, agents, commands, manifests, amend mechanisms and governance gates.
+- Prefer local-first execution and on-demand discovery.
+- Preserve existing behavior for teams using the kit.
+- Follow all repository-level instructions and kit-edit approval rules.
+
+### 3. Understand the current architecture
+
+Inspect the complete Brownfield workflow and identify:
+
+- Repository onboarding and technology detection.
+- Graphify installation, version pinning and invocation.
+- Graph generation, loading, validation and updating.
+- Custom relationship extraction and graph enrichment.
+- Semantic document generation and indexing.
+- Query processing and seed selection.
+- Dependency traversal and impact analysis.
+- Context Manifest generation.
+- Context-builder-agent responsibilities.
+- Confidence scoring and risk assessment.
+- Regression test selection.
+- Approval gates and final evaluation.
+
+Produce an actual execution flow showing the relevant source files, functions, inputs, outputs and dependencies.
+
+Distinguish between implemented capabilities, documented capabilities and planned capabilities.
+
+### 4. Audit the latest Graphify capabilities
+
+Investigate the official Graphify repository, latest stable release, changelog, documentation and relevant upstream source code.
+
+Official references:
+
+- https://github.com/Graphify-Labs/graphify
+- https://github.com/Graphify-Labs/graphify/releases/latest
+- https://graphify.com/changelog
+- https://docs.graphify.com/
+
+First identify our currently installed and pinned versions. Review all relevant releases between our version and the latest stable release.
+
+Investigate:
+
+- AST extraction accuracy across supported languages.
+- Cross-file and cross-module dependency resolution.
+- Call direction and reverse dependencies.
+- Callers, callees, definitions, call chains and importers.
+- Test-to-production-code relationships.
+- Query, path and explain capabilities.
+- Source-search cross-checking and missing-edge diagnostics.
+- Incremental extraction and cache invalidation.
+- Community detection and subsystem identification.
+- Query budgets, depth limits and exclusion filters.
+- Graph schema versioning and compatibility.
+- Edge provenance, confidence and source citations.
+- SQL extraction, stored procedures and database relationships.
+- Configuration files, documentation and API specifications.
+- Local MCP capabilities, including affected and shortest_path.
+
+For every capability establish:
+
+1. Whether the installed version supports it.
+2. Whether our kit already uses it directly or implements equivalent functionality.
+3. Whether adopting it would improve correctness, performance or maintainability.
+4. Whether it introduces dependencies, operational complexity or compatibility risks.
+
+Do not recommend a native Graphify command simply because it exists. Compare it against the equivalent functionality in our current implementation.
+
+### 5. Audit our custom relationship linking
+
+Investigate the existing deterministic relationships for:
+
+- Frontend calls to backend routes.
+- API controllers to services and repositories.
+- ORM entities to database tables.
+- Stored procedure invocations to definitions.
+- Database foreign keys.
+- Attribute-to-column and column-level dependencies.
+
+Determine whether recent Graphify improvements have made any custom logic redundant.
+
+Check for:
+
+- Ambiguous names across services or schemas.
+- Incorrect matches.
+- Missing links.
+- Unsupported dynamic calls and runtime SQL.
+- Evidence accuracy.
+- Unresolved relationship reporting.
+- Deterministic output across repeated executions.
+
+Preserve existing deterministic linking unless a native replacement is demonstrably more reliable.
+
+The existing context-builder-agent may investigate relevant unresolved relationships, add seeds through the amend mechanism and raise risk, but must not overwrite graph facts or lower risk.
+
+### 6. Audit semantic search comprehensively
+
+Inspect the actual retrieval pipeline and determine:
+
+**Indexing**
+
+- Which source files are indexed and excluded.
+- Whether configurations, SQL, migrations, tests and API contracts are represented.
+- Whether document boundaries preserve meaningful code context.
+- File-level versus AST symbol-level chunking.
+- Chunk size, overlap and metadata quality.
+- Embedding model suitability for code retrieval.
+- Duplicate, stale and missing documents.
+- Incremental indexing and deletion handling.
+
+**Retrieval**
+
+- Dense vector retrieval and keyword retrieval.
+- FAISS index configuration, if applicable.
+- BM25 and Reciprocal Rank Fusion, if applicable.
+- Query preprocessing and expansion.
+- Exact identifier, route, table and column matching.
+- Similarity thresholds and their impact on recall.
+- Top-K selection and candidate diversity.
+- Reranking and metadata filtering.
+- Mapping semantic documents back to canonical graph node IDs.
+
+Investigate whether relevant evidence is lost because of indexing exclusions, incorrect chunking, aggressive thresholds, ranking errors or graph-node mapping failures.
+
+Do not assume that changing the embedding model or introducing a vector database will solve retrieval problems.
+
+### 7. Audit Graphify and semantic search integration
+
+Determine whether we are effectively combining both retrieval mechanisms or merely executing them independently.
+
+Compare:
+
+- Graphify-only retrieval.
+- Keyword-only retrieval.
+- Dense semantic retrieval.
+- Hybrid keyword and vector retrieval.
+- Hybrid retrieval followed by graph expansion.
+- Graph-first retrieval followed by semantic ranking.
+- Current production pipeline.
+
+Investigate whether:
+
+- Exact symbol matches are used as high-confidence seeds.
+- Semantic retrieval discovers components that cannot be located through graph search alone.
+- Graph traversal identifies dependencies missed by semantic retrieval.
+- Edge types, direction, confidence and provenance influence traversal.
+- High-degree utility nodes cause unnecessary expansion.
+- Cross-service relationships remain discoverable without unrestricted traversal.
+- Graph-derived candidates are incorrectly discarded by semantic thresholds.
+- Relevant test files are retained separately from implementation context.
+- Duplicate and irrelevant candidates are removed before context assembly.
+
+Recommend the simplest approach that preserves high-impact dependency recall while keeping the context within a controlled budget.
+
+### 8. Investigate performance and scalability
+
+The previous production evaluation reported:
+
+- Two services: one API and one UI.
+- 9,169 graph nodes.
+- 27,350 graph edges.
+- 292 API operations.
+- 7,905 semantic documents.
+- Approximately four minutes per query.
+
+Profile the actual runtime instead of guessing the bottleneck.
+
+Measure time spent in:
+
+- Graph generation and loading.
+- Query embedding.
+- Vector and keyword search.
+- Rank fusion and reranking.
+- Seed resolution.
+- Graph traversal.
+- Relationship discovery.
+- Source-file reading.
+- Context assembly.
+- LLM calls.
+- Artifact generation and validation.
+
+Investigate cold-start versus warm-query latency, peak memory, disk usage, repeated processing and incremental refresh performance.
+
+Evaluate the previous issue where traversal beyond three hops retrieves excessive files.
+
+Consider typed edges, direction-aware traversal, visited-node tracking, bounded expansion and selective second-pass discovery before introducing more infrastructure.
+
+### 9. Design a reproducible benchmark
+
+Use existing test repositories and, where available, enterprise repositories such as Apache DolphinScheduler and Harbor.
+
+Include change requests covering:
+
+1. A localized bug fix.
+2. A frontend-to-backend feature enhancement.
+3. An ORM or database column change.
+4. A cross-service feature enhancement.
+5. A change involving an unresolved dependency.
+6. A change requiring targeted regression tests.
+
+Create independently validated ground truth for each scenario using source evidence, historical changes where relevant, and human-reviewed expected impact.
+
+Measure:
+
+- Precision@K.
+- Recall@K.
+- MRR.
+- nDCG@K where graded relevance is available.
+- Impacted-file precision and recall.
+- Critical dependency recall.
+- Relationship extraction precision and recall.
+- Evidence citation accuracy.
+- Unresolved dependency handling.
+- Regression test selection accuracy.
+- Context size and token consumption.
+- End-to-end latency.
+- Peak memory and disk consumption.
+- Deterministic reproducibility.
+
+Do not use the same retrieval pipeline or LLM-generated manifest as the ground truth.
+
+Compare configurations using the same repository commit, queries, ground truth and comparable context budgets.
+
+If benchmark execution is unavailable, clearly mark the results as unmeasured and provide a reproducible execution plan.
+
+### 10. Evaluate Graphify upgrade feasibility
+
+Before recommending an upgrade, investigate:
+
+- Dependency compatibility.
+- Graph JSON schema changes.
+- Node identifiers and relationship types.
+- Edge provenance and confidence fields.
+- AST cache schema changes.
+- Compatibility with custom enriched relationships.
+- Graph freshness and incremental update logic.
+- Existing wiki generation and citation validation.
+- Impact analysis, scope checks and risk scoring.
+- Backward compatibility and rollback strategy.
+
+Compare the installed version and latest stable version in isolated environments against the same repository commit.
+
+Verify that incremental refresh produces semantically equivalent graph results to a full rebuild, and that custom relationships are preserved.
+
+Do not upgrade the shared kit until the compatibility and regression results are reviewed.
+
+### 11. Required deliverables
+
+Provide the following sections:
+
+**A. Current-state architecture**
+
+Actual execution flow with source-file and line references.
+
+**B. Graphify utilization matrix**
+
+Capability | Installed version support | Current usage | Latest release improvement | Gap | Recommendation
+
+**C. Semantic retrieval audit**
+
+Current implementation, identified gaps, root causes and evidence.
+
+**D. Performance analysis**
+
+Measured bottlenecks, resource consumption and scalability limitations.
+
+**E. Findings ledger**
+
+For every finding include:
+
+- Finding ID and severity.
+- Source evidence.
+- Reproduction steps.
+- Root cause.
+- Business and technical impact.
+- Proposed minimal fix.
+- Validation criteria.
+
+**F. Prioritized improvement roadmap**
+
+Classify recommendations as:
+
+- P0: Correctness and missed-impact risks.
+- P1: Retrieval quality and performance.
+- P2: Maintainability improvements.
+- P3: Optional capabilities.
+
+For each recommendation include affected files, implementation effort, risks, expected benefit, acceptance tests and rollback approach.
+
+**G. Final architecture recommendation**
+
+Explain what to retain, reuse, optimize, replace or avoid.
+
+Explicitly identify any existing custom functionality that the latest Graphify version can safely replace.
+
+Finish with an approval-ready implementation plan.
+
+Do not implement changes until approval is provided.
+
+### Guiding principle
+
+Maximize retrieval accuracy and deterministic impact coverage while minimizing latency, token consumption, infrastructure dependencies and maintenance burden.
+
+The objective is not to use every Graphify feature. The objective is to use the capabilities that provide measurable value to a reusable enterprise Brownfield Starter Kit.
