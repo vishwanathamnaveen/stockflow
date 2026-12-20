@@ -82,8 +82,10 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
    `brownfield:` layout hold that draft. Check it against the repo (below), correct it with the human, and re-run
    `discover.py --write --force` only when the human wants the draft regenerated. Then fill the contract table:
    present / missing / will scaffold / needs a human.
-   - Deployables: one per build unit (`pom.xml` / `build.gradle(.kts)` module, `*.csproj`, `package.json` app,
-     `go.mod`, Python package / `pyproject.toml`); a repo that is one service gets `path: "."`.
+   - Each registry row is an analysis target. Review module groups together. Keep distinct build paths, owners,
+     test commands and layer descriptions. Check deployment hints against the actual deployment configuration.
+     Record `deployment` only for a confirmed workload. Keep existing IDs when a path already has a registry entry.
+     For a large layout use `discover.py --json` to inspect individual targets. A single root uses `path: "."`.
    - Per service: `path`, `package` (source folder: Python package, `src/main/java`, `src`, ...), the owner and
      description `discover.py` found in the repository or the user's values (descriptions feed the semantic index:
      never guess one; an owner is optional), `port` only
@@ -122,6 +124,8 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
    The embedding model (`BAAI/bge-small-en-v1.5`) downloads once, through the OS certificate store. Behind a proxy,
    set `HTTPS_PROXY` or `HF_ENDPOINT`; without access, a teammate runs `--export-model <zip>` and this repo
    `--model-cache <zip>`. Nothing else leaves the machine.
+   Run `python tools/context/discover.py --check` before building. Exit 2 means unresolved registry drift.
+   Report the affected paths. Continue independent inspection and keep setup incomplete until gaps are resolved.
 6. **Knowledge documents** (when `docs=` given or files exist): copy into `knowledge/` only after the user confirms they
    hold no personal or regulated data. Scanned PDFs need OCR first.
 7. **First build, in dependency order** (each stage reads the previous one's output; stop at the first failure):

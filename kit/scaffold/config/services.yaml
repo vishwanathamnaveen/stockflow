@@ -1,10 +1,13 @@
 # Service registry, read by every context tool. /setup-context proposes it from disk; a human confirms it.
-# One entry per deployable unit. Any language: the kit reads Python, Java, Kotlin, C#, TypeScript, JavaScript, Go,
+# One entry per analysis target. Any language: the kit reads Python, Java, Kotlin, C#, TypeScript, JavaScript, Go,
 # Ruby, PHP, Rust, Scala, Swift, Groovy and C/C++ (see docs/context-engine/starter-kit/LAYOUT-RECIPES.md).
 #
 #   path          folder of the service, relative to the repo root (default <brownfield.layout.services_root>/<name>;
 #                 "." for a single service at the repo root)
 #   package       source folder inside it: a Python import package, src/main/java, src, ... (optional)
+#   kind          candidate, frontend, plugin, library or module. Discovery labels are provisional.
+#   module_group  review related targets together while preserving separate paths and test commands
+#   deployment    optional reviewed workload ID. Multiple targets can share it. Omit if unknown.
 #   owner         team that signs off guarded changes; discovered from CODEOWNERS. Empty blocks nothing: the approver
 #                 of a guarded change then names who signs
 #   description   one business-language line; it feeds the semantic index. Discovered from the build file, OpenAPI

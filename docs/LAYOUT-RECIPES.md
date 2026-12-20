@@ -18,6 +18,52 @@ containers (parent POMs, workspace roots) from services and shared libraries (de
 business-rule tables. The recipes below show what it writes, and what to correct when a repo is unusual. Git is
 optional throughout.
 
+## From build folders to deployment boundaries
+
+Each `services` entry identifies a target for graphs, search and tests. Keep separate targets for plugins, libraries
+and layers whose owners or tests differ. `module_group` groups them for review. Large previews group more than
+20 targets. `python tools/context/discover.py --json` retains the individual paths and suggested commands.
+
+A process entry point can also be a migration job or a CLI. A local Dockerfile, a matching Compose service or
+a Kubernetes workload name adds evidence. Template filenames are hints. Discovery reads local files without
+rendering templates, executing builds or querying clusters. Confirm boundaries with the application owner.
+Set `deployment` only when a target maps to a known workload. The service graph counts unique declared IDs.
+For a shared library with several consumers, leave it unset and keep reviewing the consumer edges.
+
+For example, these two targets share a deployment and have distinct owners. The installed checker resolves
+YAML anchors. Retain existing IDs when grouping targets to preserve saved seeds, references and allowlists.
+
+```yaml
+orders_defaults: &orders
+  module_group: orders
+  deployment: order-processing
+  owner: order-team
+services:
+  orders-api:
+    <<: *orders
+    path: orders/api
+    kind: candidate
+    description: Accept orders and validate requests
+  orders-data:
+    <<: *orders
+    path: orders/data
+    kind: library
+    owner: storage-team
+    description: Store order records
+```
+
+After toolchain setup, run `python tools/context/discover.py --check` or add `--json` for automation.
+This reads the installed YAML using PyYAML. Exit 2 flags blocking differences, including missing declared
+modules, absent registered folders, duplicate targets or paths, and newly discovered unregistered units.
+Review source-free packaging and test-only folders separately. Standalone SQL, COBOL, shell and Terraform
+paths can need additional inventory even when the registry check passes. Discovery cannot prove complete
+coverage of dynamic builds, external services or symlinked directories. No registry check runs a test command.
+
+Use the existing target IDs on upgrades. New drafts retain meaningful path suffixes such as `orders-api`
+and `orders-ui`. Ordinary writes keep an existing registry and can fill empty owner and description fields.
+Review and back up manual changes before a forced replacement. To roll back grouping, restore the reviewed
+registry and layout together, then refresh derived artifacts.
+
 `.claude/config.yaml`:
 
 ```yaml

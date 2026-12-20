@@ -212,7 +212,7 @@ def input_files() -> list[Path]:
 
 
 def inputs_digest() -> str:
-    return data_digest({"files": files_digest(input_files()), "engine": CONTEXT_ENGINE_VERSION})
+    return data_digest({"files": files_digest(input_files()), "engine": CONTEXT_ENGINE_VERSION, "inventory": 1})
 
 
 def freshness() -> dict:
@@ -355,6 +355,8 @@ def build() -> dict:
         "built_at_commit": head_commit(), **source_state(), "inputs_digest": digest,
         "services": {name: {"port": cfg.get("port"), "package": cfg.get("package"), "owner": cfg.get("owner"),
                             "description": cfg.get("description"),
+                            "kind": cfg.get("kind", "unclassified"), "module_group": cfg.get("module_group"),
+                            "deployment": cfg.get("deployment"),
                             "database": cfg.get("database"),
                             "path": rel(service_dir(name)), "languages": sorted(symbol_index(name).languages),
                             "conventions": symbol_index(name).conventions}
@@ -368,9 +370,18 @@ def build() -> dict:
     }
 
 
+def inventory_summary(graph: dict) -> str:
+    rows = graph["services"]
+    deployments = {row["deployment"] for row in rows.values() if row.get("deployment")}
+    labels = "no deployment IDs declared"
+    if deployments:
+        labels = f"{len(deployments)} declared deployment" + ("s" if len(deployments) != 1 else "")
+    return f"{len(rows)} analysis target" + ("s" if len(rows) != 1 else "") + f", {labels}"
+
+
 def render_markdown(graph: dict) -> str:
     lines = ["# Service graph", "", f"Generated {graph['generated_at']} at commit `{graph['built_at_commit']}` by "
-             "`tools/context/service_graph.py`. Solid = REST, dotted = event.", "", "```mermaid", "flowchart LR"]
+             "`tools/context/service_graph.py`. Solid = REST, dotted = event.", "", inventory_summary(graph), "", "```mermaid", "flowchart LR"]
     for edge in graph["edges"]:
         if edge["type"] == "rest":
             lines.append(f"  {edge['source']} -->|{edge['api'].split(':', 1)[1]}| {edge['target']}")
@@ -402,7 +413,7 @@ def main() -> int:
     write_atomic(GRAPHS / "service-graph.json", json.dumps(graph, indent=2))
     write_atomic(GRAPHS / "SERVICE_GRAPH.md", render_markdown(graph))
     counts = Counter(e["type"] for e in graph["edges"])
-    print(f"service graph: {len(graph['services'])} services, {len(graph['apis'])} APIs, {len(graph['topics'])} topics, "
+    print(f"service graph: {inventory_summary(graph)}, {len(graph['apis'])} APIs, {len(graph['topics'])} topics, "
           f"edges {dict(counts)}, {len(graph['checks'])} checks -> {rel(GRAPHS)}/")
     return 0
 

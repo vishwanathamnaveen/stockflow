@@ -217,3 +217,153 @@ def test_d27_the_preview_reports_what_the_registry_already_says(tmp_path):
     text = discover.report(discover.plan(tmp_path))
     assert "description of orders (config/services.yaml, kept): Written by a person: orders." in text
     assert "owner: orders = team-orders (config/services.yaml, kept)" in text and "no owner found" not in text
+
+
+def test_roles_distinguish_plugins_from_deployment_evidence(tmp_path):
+    root = put(tmp_path, {
+        "payments/api/pom.xml": "<project/>",
+        "payments/api/src/main/java/API.java": "@SpringBootApplication class Api {}",
+        "payments/plugins/pay-card/pom.xml": "<project/>",
+        "payments/plugins/pay-card/src/main/java/Card.java": "class Card {}",
+        "payments/ui/package.json": "{}",
+        "payments/ui/src/main.ts": "export const run = true;",
+        "compose.yaml": "services:\n  api:\n    image: api\n  postgres:\n    image: db\n",
+        "k8s/api.yaml": "kind: Deployment\nmetadata:\n  name: api\n",
+        "tests/compose.yaml": "services:\n  pay-card:\n    image: fixture\n",
+    })
+    p = discover.plan(root)
+    assert p["inventory"]["targets"] == 3
+    assert p["inventory"]["groups"] == {"payments": ["payments-api", "pay-card", "payments-ui"]}
+    assert p["inventory"]["kinds"] == {"candidate": 1, "plugin": 1, "module": 1}
+    assert p["inventory"]["declared_deployments"] == []
+    assert p["inventory"]["deployment_hints"] == ["payments-api"]
+    assert set(p["services"][0]["deployment_hints"]) == {"compose.yaml", "k8s/api.yaml"}
+    assert "test_command" not in p["services"][2]
+    discover.write(root, p)
+    assert discover.main([str(root), "--check"]) == 0
+
+
+def test_ambiguous_deployment_name_never_selects_the_first_match(tmp_path):
+    put(tmp_path, {"foo/api/go.mod": "", "foo/api/lib.go": "package lib",
+                   "bar/api/go.mod": "", "bar/api/lib.go": "package lib",
+                   "compose.yml": "services:\n  api:\n    image: api\n"})
+    p = discover.plan(tmp_path)
+    assert p["inventory"]["deployment_hints"] == []
+    assert {s["name"] for s in p["services"]} == {"foo-api", "bar-api"}
+
+
+def test_nonempty_parent_stays_separate_and_does_not_inherit_child_contract(tmp_path):
+    root = put(tmp_path, {"pom.xml": "<project><modules><module>child</module></modules></project>",
+                          "src/main/java/Server.java": "class Server {}",
+                          "child/pom.xml": "<project/>", "child/src/main/java/C.java": "class C {}",
+                          "child/openapi.yaml": "openapi: 3.0.0"})
+    parent, child = discover.plan(root)["services"]
+    assert parent["files"] == child["files"] == 1
+    assert not parent["openapi"] and child["openapi"] == "child/openapi.yaml"
+
+
+def test_gradle_scripts_are_not_services_and_missing_modules_are_visible(tmp_path):
+    root = put(tmp_path, {"settings.gradle.kts": 'include(":mobile:ui", ":mobile:data", ":absent")',
+                          "mobile/ui/build.gradle.kts": "plugins {}",
+                          "mobile/ui/src/main/kotlin/Ui.kt": "class Ui",
+                          "mobile/data/build.gradle.kts": "plugins {}",
+                          "mobile/data/src/androidTest/Example.kt": "class Test"})
+    p = discover.plan(root)
+    assert [s["name"] for s in p["services"]] == ["mobile-ui"]
+    assert {f["issue"] for f in p["findings"]} == {"missing-module", "tests-only"}
+    discover.write(root, p)
+    assert discover.main([str(root), "--check"]) == 2
+
+
+def test_registry_check_reports_drift_without_writes(tmp_path, capsys):
+    root = put(tmp_path, {
+        "orders/go.mod": "", "orders/main.go": "package main\nfunc main(){}",
+        "added/go.mod": "", "added/main.go": "package main",
+        "empty/pom.xml": "<project/>", "batch/ledger.cbl": "IDENTIFICATION DIVISION.",
+        "migrations/one.sql": "create table t(id int);",
+        "config/services.yaml": "services:\n  orders: {path: orders}\n  duplicate: {path: ./orders}\n"
+                                "  gone: {path: missing}\n  empty: {path: empty}\n  bad: {path: ../escape}\n"
+                                "  batch: {path: batch}\n",
+    })
+    before = {f: f.read_bytes() for f in root.rglob("*") if f.is_file()}
+    assert discover.main([str(root), "--check", "--json"]) == 2
+    findings = json.loads(capsys.readouterr().out)["findings"]
+    assert {"missing-path", "duplicate-path", "empty", "unsupported", "outside-root",
+            "no-supported-source", "unregistered"} <= {f["issue"] for f in findings}
+    assert {f["path"] for f in findings if f["issue"] == "unsupported"} == {"batch", "migrations"}
+    assert {f: f.read_bytes() for f in root.rglob("*") if f.is_file()} == before
+
+
+def test_reviewed_yaml_anchors_preserve_layer_boundaries_and_names(tmp_path):
+    root = put(tmp_path, {"orders/ui/go.mod": "", "orders/ui/main.go": "package main",
+                          "orders/data/go.mod": "", "orders/data/source.go": "package data",
+                          "config/services.yaml": "defaults: &defaults\n  module_group: orders\n  deployment: checkout\n"
+                                                  "services:\n  legacy-ui:\n    <<: *defaults\n    path: orders/ui\n"
+                                                  "    owner: frontend\n  db:\n    <<: *defaults\n    path: orders/data\n"
+                                                  "    owner: backend\n",
+                          ".claude/config.yaml": "brownfield:\n  layout:\n    services_root: foo\n"})
+    p = discover.plan(root)
+    discover.check_registry(root, p)
+    assert not p["findings"]
+    assert p["inventory"]["declared_deployments"] == ["checkout"]
+    assert p["inventory"]["groups"] == {"orders": ["db", "legacy-ui"]}
+    assert {e["registered"]["owner"] for e in p["services"]} == {"frontend", "backend"}
+    assert discover.write(root, p) == []
+
+
+def test_inline_registry_never_replaced_and_duplicate_keys_block(tmp_path):
+    root = put(tmp_path, {"orders/go.mod": "", "orders/main.go": "package main",
+                          "config/services.yaml": "services: {old: {path: orders}, old: {path: orders}}"})
+    p = discover.plan(root)
+    discover.check_registry(root, p)
+    assert "duplicate-key" in {f["issue"] for f in p["findings"]}
+    assert discover.write(root, p) == []
+
+
+def test_legacy_id_preserved_after_new_sibling_and_bridge_build_reports_test_gap(tmp_path):
+    root = put(tmp_path, {"orders-api/pom.xml": "<project/>", "orders-api/src/main/java/Api.java": "class Api {}",
+                          "orders/pom.xml": "<project/>", "orders/src/main/java/Other.java": "class Other {}",
+                          "ui/pom.xml": "<project/>", "ui/package.json": "{}", "ui/src/main.ts": "export {}",
+                          "ui/index.html": "<html></html>",
+                          "config/services.yaml": "services:\n  orders:\n    path: orders-api\n"})
+    entries = {e["path"]: e for e in discover.plan(root)["services"]}
+    assert entries["orders-api"]["name"] == "orders"
+    assert entries["orders"]["name"] != "orders"
+    assert entries["ui"]["kind"] == "frontend"
+    assert "test_command" not in entries["ui"] and "JavaScript" in entries["ui"]["gap"]
+
+
+def test_registry_gaps_block_and_graph_counts_only_explicit_deployments(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import manifest
+    import service_graph
+
+    rows = {"one": {"deployment": "app"}, "two": {"deployment": "app"}, "gone": {}, "empty": {}}
+    (tmp_path / "one").mkdir()
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setattr(manifest, "registry", lambda: rows)
+    monkeypatch.setattr(manifest, "brownfield_config", lambda: {})
+    monkeypatch.setattr(manifest, "service_dir", lambda s: tmp_path / ("one" if s == "two" else s))
+    monkeypatch.setattr(manifest, "symbol_index", lambda s: SimpleNamespace(texts={} if s == "empty" else {"a": "x"}))
+    assert manifest.incomplete_targets() == ["two duplicates one", "gone missing", "empty has no readable source"]
+    assert service_graph.inventory_summary({"services": rows}) == "4 analysis targets, 1 declared deployment"
+
+
+def test_source_only_export_uses_its_reviewed_paths_and_ignores_release_entry_point(tmp_path):
+    root = put(tmp_path, {"config/services.yaml": "services:\n  a:\n    path: orders\n  b:\n    path: billing\n",
+                          "orders/X.java": "class X {}", "billing/Y.java": "class Y {}",
+                          "tools/release.py": "if __name__ == '__main__': main()"})
+    p = discover.plan(root)
+    assert {s["name"] for s in p["services"]} == {"a", "b"}
+    assert p["inventory"]["kinds"] == {"module": 2}
+    assert p["unassigned_source"] == {"python": 1}
+
+
+def test_grouped_preview_keeps_all_targets_and_does_not_invent_deployments(tmp_path):
+    for i in range(21):
+        put(tmp_path, {f"orders/layer-{i}/go.mod": "", f"orders/layer-{i}/data.go": "package data"})
+    plan = discover.plan(tmp_path)
+    text = discover.report(plan)
+    assert "orders (21)" in text and "discover.py --json" in text
+    assert len(plan["services"]) == 21 and plan["inventory"]["declared_deployments"] == []
+    assert discover.services_yaml(plan).count("    test_command:") == 21

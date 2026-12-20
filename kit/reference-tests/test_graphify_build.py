@@ -205,3 +205,8 @@ def test_g9_code_naming_sql_objects_links_to_procedures_and_tables(monkeypatch):
                     ("OrderRepo.run", "calls_procedure", "dbo.usp_CloseOrder()", "src/OrderRepo.cs:1"),
                     ("orders_dao.run", "calls_procedure", "dbo.usp_CloseOrder()", "src/orders_dao.py:1")}
     assert common.sql_reach("dbo.usp_CloseOrder") == ["orders (writes_to)"]
+
+
+def test_absent_registered_folder_fails_without_launching_graphify(tmp_path, capsys):
+    assert not graphify_all.build("unused", "removed", tmp_path / "absent", False, "unused", False)
+    assert "missing target" in capsys.readouterr().out

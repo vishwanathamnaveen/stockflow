@@ -176,9 +176,9 @@ def contents(report: dict[str, dict]) -> list[str]:
     graph_json = ROOT / "graphs" / "service-graph.json"
     if "service-graph" in report and graph_json.exists():
         graph = load_json(graph_json)
-        lines.append(f"  {'service-graph':<14} " + ", ".join(
+        lines.append(f"  {'service-graph':<14} {service_graph.inventory_summary(graph)}, " + ", ".join(
             _plural(len(graph.get(key) or []), word) for key, word in
-            (("services", "service"), ("apis", "API"), ("topics", "topic"), ("edges", "cross-service link"))))
+            (("apis", "API"), ("topics", "topic"), ("edges", "cross-service link"))))
     for name, folder, one, many in (("semantic-index", "semantic", "entry", "entries"),
                                     ("knowledge-base", "kb", "passage", "passages")):
         meta_path = ROOT / "graphs" / folder / "meta.json"

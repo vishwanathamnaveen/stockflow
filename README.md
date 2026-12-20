@@ -47,14 +47,16 @@ python brownfield-starter-kit/install.py <app> --apply  # install
 cd <app>
 python scripts/setup_toolchain.py                       # packages + model
 source .venv-context/bin/activate                       # Windows: .venv-context\Scripts\activate
+python tools/context/discover.py --check                # read-only registry check
 python tools/context/refresh.py --stale --tests         # graphs + indexes (exit 0 = ready)
 ```
 
-1. The preview must list one service per repo, and shows what the engine reads for each language. If the services
-   are wrong, fix section 2 before `--apply`.
+1. Review the analysis targets and module groups against the application layout. Confirm deployment boundaries
+   from the application's deployment configuration. After toolchain setup, run `python tools/context/discover.py --check`
+   before building graphs. See [layout recipes](docs/LAYOUT-RECIPES.md) for registry checks and overrides.
 2. Open `<app>` in Claude Code (`claude --model opus`) and run `/build-context "<request>"`.
 
-Nothing has to be filled in by hand. Each service's description is taken from its build file, OpenAPI file or
+Each target’s description is taken from its build file, OpenAPI file or
 README, and its owner from a `CODEOWNERS` file when the repository has one; both are in `config/services.yaml` if
 you want to change them.
 

@@ -178,7 +178,9 @@ def _identifier_links(text: str, services: list[str]) -> list[dict]:
 
 def _service_docs() -> list[dict]:
     return [{"id": f"service:{name}", "type": "service", "service": name, "title": name,
-             "text": f"{name} service: {cfg.get('description', '')} Owner {cfg.get('owner', '')}.", "links": []}
+             "text": (f"{name} {cfg.get('kind', 'service')}: {cfg.get('description', '')} Owner {cfg.get('owner', '')}."
+                      + (f" Module {cfg['module_group']}." if cfg.get("module_group") else "")
+                      + (f" Deployment {cfg['deployment']}." if cfg.get("deployment") else "")), "links": []}
             for name, cfg in registry().items()]
 
 

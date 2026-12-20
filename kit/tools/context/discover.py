@@ -6,9 +6,10 @@ already states (build file, OpenAPI file, README) and its owner from a CODEOWNER
     python tools/context/discover.py                 # print the plan for this repo (nothing written)
     python tools/context/discover.py --write         # write config/services.yaml + .claude/config.yaml layout
     python tools/context/discover.py --write --force # also replace an existing service registry
+    python tools/context/discover.py --check         # read-only registry check after setup (requires PyYAML)
     python tools/context/discover.py --json          # the plan as JSON
 
-The installer runs it on the target path, so a user only gives the application folder. Standard library only (runs
+The installer runs it on the target path, so a user only gives the application folder. Preview and drafting use only the standard library (runs
 before `pip install`). It reads build files, never runs them, and never moves or edits product code.
 
 What it recognises
@@ -31,7 +32,7 @@ import argparse
 import json
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
 
@@ -73,6 +74,8 @@ def walk(root: Path, max_depth: int = 25):
         except (PermissionError, OSError):
             continue
         for entry in entries:
+            if entry.is_symlink():
+                continue
             rel = entry.relative_to(root).as_posix()
             if entry.name in SKIP or _kit_path(rel) or entry.name.startswith(".") and entry.is_dir():
                 continue
@@ -85,7 +88,8 @@ def walk(root: Path, max_depth: int = 25):
 
 def _read(path: Path, limit: int = 400_000) -> str:
     try:
-        return path.read_text(encoding="utf-8", errors="replace")[:limit]
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            return stream.read(limit)
     except OSError:
         return ""
 
@@ -106,7 +110,7 @@ def find_units(root: Path, files: list[Path]) -> list[dict]:
     for folder, names in sorted(by_dir.items(), key=lambda kv: len(kv[0].parts)):
         key = folder.as_posix()
         if "pom.xml" in names:
-            pom = _read(folder / "pom.xml")
+            pom = re.sub(r"<!--.*?-->", "", _read(folder / "pom.xml"), flags=re.S)
             modules = re.findall(r"<module>\s*([^<\s]+)\s*</module>", pom)
             artifact = _pom_artifact(pom)
             units[key] = _unit(root, folder, "maven", modules=modules, artifact=artifact,
@@ -115,7 +119,9 @@ def find_units(root: Path, files: list[Path]) -> list[dict]:
                                jacoco="jacoco-maven-plugin" in pom)
         elif names & {"build.gradle", "build.gradle.kts"} or names & {"settings.gradle", "settings.gradle.kts"}:
             settings = _read(folder / "settings.gradle") + _read(folder / "settings.gradle.kts")
-            includes = [m.replace(":", "/").strip("/") for m in re.findall(r"""include\s*\(?\s*['"]([^'"]+)['"]""", settings)]
+            includes = [m.replace(":", "/").strip("/") for group in
+                        re.findall(r"(?m)^\s*include\b\s*(?:\(([^)]*)\)|([^\n]+))", settings)
+                        for m in re.findall(r"""['"]([^'"]+)['"]""", group[0] or group[1])]
             build = _read(folder / "build.gradle") + _read(folder / "build.gradle.kts")
             units[key] = _unit(root, folder, "gradle", modules=includes, aggregator=bool(includes) and not (folder / "src").is_dir(),
                                deps=re.findall(r"""project\(\s*['"]:?([^'"]+)['"]\s*\)""", build),
@@ -152,7 +158,7 @@ def find_units(root: Path, files: list[Path]) -> list[dict]:
             units[key] = _unit(root, folder, "bundler", artifact=folder.name)
     # Python services without build files: <dir>/<pkg>/__init__.py next to <dir>/tests/ (a common plain layout)
     for folder, names in by_dir.items():
-        if "__init__.py" in names and folder.parent.as_posix() not in units:
+        if folder != root and "__init__.py" in names and folder.parent.as_posix() not in units:
             parent = folder.parent
             if (parent / "__init__.py").exists():
                 continue                                    # a sub-package, not the top package
@@ -174,38 +180,54 @@ def _pom_artifact(pom: str) -> str | None:
 # --------------------------------------------------------------------------- classification
 
 
-def _languages(folder: Path, files: list[Path], nested: list[Path]) -> Counter:
-    counts = Counter()
-    for f in files:
-        if f.suffix.lower() in LANGUAGES and folder in f.parents and not any(n in f.parents for n in nested):
-            counts[LANGUAGES[f.suffix.lower()]] += 1
-    return counts
+# These artifacts may require investigation even without a supported code adapter.
+REVIEW_EXTENSIONS = {".sql", ".cbl", ".cob", ".cpy", ".sh", ".ps1", ".tf"}
 
 
 def _is_test_path(rel: str) -> bool:
-    return bool(re.search(r"(^|/)(tests?|__tests__|spec|src/test)(/|$)|Tests?\.(java|kt|cs)$|_test\.(go|py|rb)$|"
+    return bool(re.search(r"(^|/)(tests?|__tests__|spec|src/test|src/androidTest|src/testFixtures)(/|$)|Tests?\.(java|kt|cs)$|_test\.(go|py|rb)$|"
                           r"\.(test|spec)\.[jt]sx?$|(^|/)test_[^/]*\.py$", rel))
 
 
 def classify(root: Path, units: list[dict], files: list[Path]) -> list[dict]:
-    folders = {u["folder"] for u in units}
+    # Assign each file to its nearest build root once, even in deeply nested workspaces.
+    folders = {u["folder"]: u for u in units}
     for u in units:
-        nested = [f for f in folders if f != u["folder"] and u["folder"] in f.parents]
-        u["nested"] = nested
-        u["languages"] = _languages(u["folder"], files, nested)
-        own = [f for f in files if f.suffix.lower() in LANGUAGES and u["folder"] in f.parents
-               and not any(n in f.parents for n in nested)]
-        u["source_files"] = own
-        u["product_files"] = [f for f in own if not _is_test_path(f.relative_to(root).as_posix())]
-        texts = [_read(f, 60_000) for f in u["product_files"][:400]]
-        u["entry_point"] = any(ENTRY_POINTS.search(t) for t in texts)
-        u["main_point"] = any(MAIN_POINTS.search(t) for t in texts)
-    # containers: source only in child units (parent POM, workspace root, tooling requirements.txt at the root)
+        u.update(source_files=[], product_files=[], nested=[], review_files=[], contracts=[])
+        parent = next((folders[p] for p in u["folder"].parents if p in folders), None)
+        if parent:
+            parent["nested"].append(u["folder"])
+    for f in files:
+        unit = next((folders[p] for p in f.parents if p in folders), None)
+        if unit is None:
+            continue
+        rel = f.relative_to(unit["folder"]).as_posix()
+        ext = f.suffix.lower()
+        if re.match(r"^(openapi|swagger)[\w.-]*\.(json|ya?ml)$", f.name, re.I):
+            unit["contracts"].append(f)
+        if ext in REVIEW_EXTENSIONS and not _is_test_path(rel):
+            unit["review_files"].append(f)
+        if ext not in LANGUAGES or f.name in ("build.gradle.kts", "settings.gradle.kts"):
+            continue
+        # Documentation and release scripts at an aggregator root are not its product.
+        if unit.get("aggregator") and rel.startswith(("docs/", "tools/", "scripts/", "qa/")):
+            continue
+        unit["source_files"].append(f)
+        if not _is_test_path(rel):
+            unit["product_files"].append(f)
     for u in units:
-        u["container"] = bool(u["nested"]) and (u.get("aggregator") or len(u["product_files"]) == 0
-                                                or (u["path"] == "." and u["build"] == "python"
-                                                    and len(u["product_files"]) < 0.1 * sum(len(n["product_files"]) for n in units if n is not u)))
-    live = [u for u in units if not u["container"] and u["product_files"] or u.get("test_project")]
+        u["languages"] = Counter(LANGUAGES[f.suffix.lower()] for f in u["product_files"])
+        u["entry_point"] = u["main_point"] = False
+        for f in u["product_files"]:
+            text = _read(f, 60_000)
+            if ENTRY_POINTS.search(text) or MAIN_POINTS.search(text):
+                u.setdefault("entry_file", f.relative_to(root).as_posix())
+                u["entry_point"] = True
+                if MAIN_POINTS.search(text):
+                    u["main_point"] = True
+                    break
+        u["container"] = bool(u["nested"] or u.get("aggregator")) and not u["product_files"]
+    live = [u for u in units if u["product_files"] or u.get("test_project")]
     # .NET test projects belong to the project they reference
     for u in [u for u in live if u.get("test_project")]:
         owner = next((o for o in live if not o.get("test_project") and o["artifact"] in u.get("deps", [])), None)
@@ -229,7 +251,17 @@ def classify(root: Path, units: list[dict], files: list[Path]) -> list[dict]:
                                                         or set(u.get("py_packages", ())) & set(o.get("deps", [])))]
         u["dependents"] = [o["path"] for o in dependents]
         u["kind"] = "library" if (dependents and not u["main_point"]) or (
-            not u["entry_point"] and LIB_NAMES.match(Path(u["path"]).name or "")) else "service"
+            not u["entry_point"] and LIB_NAMES.match(Path(u["path"]).name or "")) else "module"
+        # A JVM distribution may package its web UI as a dependency.
+        if (("typescript" in u["languages"] or "javascript" in u["languages"])
+                and (u["folder"] / "package.json").is_file() and (u["folder"] / "index.html").is_file()
+                and not u["main_point"]):
+            u["kind"] = "frontend"
+        elif u["kind"] == "module":
+            if u["entry_point"]:
+                u["kind"] = "candidate"
+            elif any(re.search(r"(?:^|[-_])plugins?$", part, re.I) for part in Path(u["path"]).parts):
+                u["kind"] = "plugin"
     return live
 
 
@@ -262,6 +294,8 @@ def tests_for(u: dict, root: Path) -> dict:
     """Proposed test_command + coverage (the human confirms; the tool never runs builds during discovery)."""
     folder, lang = u["folder"], (u["languages"].most_common(1)[0][0] if u["languages"] else None)
     b = u["build"]
+    if lang in ("javascript", "typescript") and b in ("maven", "gradle") and (folder / "package.json").exists():
+        return {"gap": "UI sources with a JVM build wrapper. Confirm the JavaScript test script and coverage report."}
     if b == "maven":
         agg = _maven_root(u, root)
         mvn = "./mvnw" if (agg / "mvnw").exists() else "mvn"
@@ -292,6 +326,8 @@ def tests_for(u: dict, root: Path) -> dict:
             out["gap"] = "no JaCoCo plugin in the Gradle build: tests run, coverage stays missing until it is applied"
         return out
     if b == "npm":
+        if not u.get("runner") and not u.get("test_script"):
+            return {"gap": "No test script or supported runner declared in package.json."}
         if u.get("runner") == "vitest":
             return {"test_command": "npx vitest run --coverage --coverage.reporter=lcov", "coverage": {"format": "lcov", "path": "coverage/lcov.info"}}
         if u.get("runner") == "jest" or "jest" in (u.get("test_script") or ""):
@@ -500,7 +536,7 @@ def describe(root: Path, entry: dict) -> tuple[str, str]:
         text = find()
         if text:
             return text, source
-    kind = "shared library" if entry.get("kind") == "library" else "service"
+    kind = {"library": "shared library", "candidate": "service"}.get(entry["kind"], entry["kind"])
     language = (entry.get("language") or "unknown language").capitalize()
     build = f", built with {entry['build']}" if entry.get("build") else ""
     return f"{language} {kind}{build}: {entry.get('files', 0)} source files.", "the layout (no description found in the repository)"
@@ -514,18 +550,25 @@ def registered(root: Path) -> dict[str, dict]:
 
     def close() -> None:
         if name:
-            out[name] = out[block.get("path", name)] = {k: v for k, v in block.items() if k != "path"}
+            out[block.get("path", name)] = {**block, "name": name}
 
+    in_services = False
     for line in _read(root / "config" / "services.yaml").splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            if in_services:
+                break
+            in_services = line.startswith("services:")
+        if not in_services:
+            continue
         start = re.match(r"^  ([A-Za-z0-9_.-]+):\s*(#.*)?$", line)
         if start:
             close()
             name, block = start.group(1), {}
             continue
-        field = re.match(r"^    (path|owner|description):\s*(.*?)\s*$", line)
+        field = re.match(r"^    (path|owner|description|module_group|deployment):\s*(.*?)\s*$", line)
         if name and field:
             value = field.group(2)
-            value = value[1:-1] if value[:1] in "'\"" and value[-1:] == value[:1] else value.split(" #")[0].strip()
+            value = re.sub(r"""^(['"])(.*?)\1\s*(?:#.*)?$""", r"\2", value) if value.startswith(("'", '"')) else value.split(" #")[0].strip()
             if value and value.upper() != "TBD":
                 block[field.group(1)] = value
     close()
@@ -564,8 +607,14 @@ def owner_of(root: Path, service_path: str) -> str | None:
 
 def _name(u: dict, taken: set[str]) -> str:
     base = Path(u["path"]).name if u["path"] != "." else (u.get("artifact") or "app")
+    if base.lower() in {"ui", "api", "app", "web", "data", "domain"} and len(Path(u["path"]).parts) > 1:
+        parent = Path(u["path"]).parent.name
+        if parent.lower() not in {"apps", "services", "packages", "modules", "libs"}:
+            base = parent + "-" + base
     base = re.sub(r"[^a-z0-9-]+", "-", base.lower()).strip("-") or "app"
-    base = re.sub(r"-(service|svc|api|app)$", "", base) or base
+    base = re.sub(r"-(service|svc)$", "", base) or base
+    if base in {"on", "off", "yes", "no", "true", "false", "null"} or base[0].isdigit():
+        base = "unit-" + base
     name, i = base, 2
     while name in taken:
         name, i = f"{base}-{i}", i + 1
@@ -573,46 +622,154 @@ def _name(u: dict, taken: set[str]) -> str:
     return name
 
 
+def deployment_hints(root: Path, files: list[Path], entries: list[dict]) -> None:
+    """Local evidence only. Match unique source names, never shortened registry IDs."""
+    names = defaultdict(list)
+    for entry in entries:
+        folder = root / entry["path"]
+        names[folder.name.lower()].append(entry)
+        if (folder / "Dockerfile").is_file():
+            entry["deployment_hints"] = [(folder / "Dockerfile").relative_to(root).as_posix()]
+    for f in files:
+        if f.suffix.lower() not in (".yml", ".yaml") or _is_test_path(f.relative_to(root).as_posix()):
+            continue
+        text = _read(f)
+        labels = set()
+        if re.fullmatch(r"(?:docker-)?compose(?:[.-].*)?", f.stem):
+            section = re.search(r"(?m)^services:[ \t]*(?:#.*)?\n((?:[ \t].*\n?|\n)*)", text)
+            if section:
+                keys = re.findall(r"(?m)^( +)([\w.-]+):", section[1])
+                labels.update(name for indent, name in keys if indent == keys[0][0])
+        for doc in re.split(r"(?m)^---\s*$", text):
+            if re.search(r"(?m)^kind:\s*(Deployment|StatefulSet|DaemonSet)\s*$", doc):
+                name = re.search(r"(?m)^metadata:\s*\n(?:[ \t]+.*\n)*?[ \t]+name:\s*([\w.-]+)\s*$", doc)
+                if name:
+                    labels.add(name[1])
+                elif "{{" in doc:
+                    labels.add(re.sub(r"^(deployment|statefulset|daemonset)-", "", f.stem))
+        for label in sorted(labels):
+            targets = names.get(label.lower()) or names.get(label.lower() + "-server", [])
+            if len(targets) == 1:
+                hints = targets[0].setdefault("deployment_hints", [])
+                path = f.relative_to(root).as_posix()
+                if path not in hints:
+                    hints.append(path)
+    for entry in entries:
+        if entry.get("deployment_hints") and entry["kind"] == "module":
+            entry["kind"] = "candidate"
+
+
+def layout_findings(root: Path, raw: list[dict], files: list[Path]) -> list[dict]:
+    """Surface skipped and missing input without preventing analysis of independent units."""
+    findings = []
+    assigned = set()
+    for u in raw:
+        for module in u.get("modules", []):
+            if not isinstance(module, str) or re.search(r"[*?$!{}]", module):
+                continue
+            child = u["folder"] / module
+            if not child.is_dir():
+                findings.append({"issue": "missing-module", "path": f"{u['path']}/{module}", "blocking": True})
+        assigned.update(u["review_files"])
+        if u["product_files"] or u.get("test_project"):
+            continue
+        if u["review_files"]:
+            findings.append({"issue": "unsupported", "path": u["path"],
+                             "extensions": sorted({f.suffix for f in u["review_files"]})})
+        elif not u["container"]:
+            findings.append({"issue": "tests-only" if u["source_files"] else "empty", "path": u["path"]})
+    standalone = defaultdict(set)
+    for f in files:
+        if (f.suffix.lower() in REVIEW_EXTENSIONS and f not in assigned
+                and not _is_test_path(f.relative_to(root).as_posix())):
+            standalone[f.parent.relative_to(root).as_posix()].add(f.suffix)
+    findings.extend({"issue": "unsupported", "path": path, "extensions": sorted(exts)}
+                    for path, exts in sorted(standalone.items()))
+    return findings
+
+
+def inventory(entries: list[dict]) -> dict:
+    groups = defaultdict(list)
+    for s in entries:
+        groups[s["module_group"]].append(s["name"])
+    return {"targets": len(entries), "kinds": dict(Counter(s["kind"] for s in entries)),
+            "groups": dict(groups), "deployment_hints": [s["name"] for s in entries if s.get("deployment_hints")],
+            "declared_deployments": sorted({s["deployment"] for s in entries if s.get("deployment")})}
+
+
 def plan(root: Path) -> dict:
     root = root.resolve()
     files = list(walk(root))
     raw = find_units(root, files)
+    kept = registered(root)
+    # A source export may lack the build files while keeping reviewed target paths.
+    if not raw:
+        for path, cfg in kept.items():
+            folder = (root / path).resolve()
+            if cfg.get("path") and folder.is_relative_to(root) and folder.is_dir():
+                raw.append(_unit(root, folder, "manual", artifact=folder.name))
     units = classify(root, raw, files)
     libs = sorted((u for u in units if u["kind"] == "library"), key=lambda u: (-len(u["dependents"]), u["path"]))
     # the shared library: the one most depended on, else one named like a library (common, shared, core, ...)
     common = next((u for u in libs if u["dependents"]), None) or next(
         (u for u in libs if LIB_NAMES.match(Path(u["path"]).name or "")), None)
-    services, taken = [], {"common", "overall"}     # reserved target names
+    if common and common["path"] in kept:
+        common = None  # a reviewed target keeps its identity even when other modules depend on it
+    services, taken = [], {"common", "overall"} | {v["name"] for v in kept.values() if v.get("path")}
     for u in sorted(units, key=lambda u: u["path"]):
         if u is common:
             continue
         lang = u["languages"].most_common(1)[0][0] if u["languages"] else None
-        entry = {"name": _name(u, taken), "path": u["path"], "package": source_folder(u, root), "language": lang,
+        existing = kept.get(u["path"], {}).get("name")
+        entry = {"name": existing or _name(u, taken), "path": u["path"], "package": source_folder(u, root), "language": lang,
                  "languages": dict(u["languages"]), "build": u["build"], "kind": u["kind"],
                  "files": len(u["product_files"]), "tests": len(u["source_files"]) - len(u["product_files"]),
-                 "openapi": find_openapi(u["folder"], files, root), **tests_for(u, root)}
+                 "openapi": find_openapi(u["folder"], u["contracts"], root), **tests_for(u, root)}
+        if u.get("entry_file"):
+            entry["entry_file"] = u["entry_file"]
         services.append(entry)
     qa = find_test_cases(root, files, [u["folder"] for u in units])
     rules, rule_pattern = find_rules(root, files)
+    assigned = {f for u in raw for f in u["source_files"]}
     stray = Counter(LANGUAGES[f.suffix.lower()] for f in files if f.suffix.lower() in LANGUAGES
-                    and not any(u["folder"] == f.parent or u["folder"] in f.parents for u in raw if not u.get("container")))
+                    and f not in assigned and f.name not in ("build.gradle.kts", "settings.gradle.kts")
+                    and not _is_test_path(f.relative_to(root).as_posix()))
     out = {"root": root.as_posix(), "services": services, "test_cases": qa, "business_rules": rules,
            "business_rule_id_pattern": rule_pattern, "git": (root / ".git").exists(),
            "common": None if common is None else {"path": common["path"], "package": source_folder(common, root),
                                                   "used_by": common["dependents"]},
            "unassigned_source": dict(stray)}
-    if not services and not common and stray:
-        # no build file anywhere: the whole folder is one application
+    if not raw and stray:
+        # No build file anywhere. Retain a single fallback target and report entry-point evidence.
         lang = stray.most_common(1)[0][0]
-        out["services"] = [{"name": _name({"path": ".", "artifact": root.name}, set()), "path": ".", "package": None,
-                            "language": lang, "languages": dict(stray), "build": None, "kind": "service",
+        out["services"] = [{"name": kept.get(".", {}).get("name") or _name({"path": ".", "artifact": root.name}, taken), "path": ".", "package": None,
+                            "language": lang, "languages": dict(stray), "build": None, "kind": "module",
                             "files": sum(stray.values()), "tests": 0, "openapi": None,
                             "gap": "no build file: add test_command / coverage by hand"}]
-    kept = registered(root)
+        out["unassigned_source"] = {}
+        fallback = out["services"][0]
+        for f in files:
+            if f.suffix.lower() not in LANGUAGES or _is_test_path(f.relative_to(root).as_posix()):
+                continue
+            text = _read(f, 60_000)
+            if ENTRY_POINTS.search(text) or MAIN_POINTS.search(text):
+                fallback.update(kind="candidate", entry_file=f.relative_to(root).as_posix())
+                break
+    out["findings"] = layout_findings(root, raw, files)
+    deployment_hints(root, files, out["services"])
     for entry in out["services"]:
         entry["description"], entry["description_source"] = describe(root, entry)
         entry["owner"] = owner_of(root, entry["path"])
-        entry["registered"] = kept.get(entry["path"]) or kept.get(entry["name"]) or {}
+        saved = kept.get(entry["path"]) or kept.get(entry["name"]) or {}
+        if saved.get("path") and saved["path"] != entry["path"]:
+            saved = {}
+        entry["registered"] = saved
+        parts = Path(entry["path"]).parts
+        depth = 2 if parts and parts[0] in ("apps", "packages", "services", "modules", "libs") else 1
+        entry["module_group"] = saved.get("module_group") or Path(*parts[:depth]).as_posix()
+        if saved.get("deployment"):
+            entry["deployment"] = saved["deployment"]
+    out["inventory"] = inventory(out["services"])
     return out
 
 
@@ -627,7 +784,7 @@ def _q(value) -> str:
     if value is None:
         return "null"
     text = str(value)
-    if re.match(r"^[\w./*{}@:+-]+$", text) and not re.match(r"^(true|false|null|yes|no|on|off|~|\d+)$", text, re.I):
+    if re.match(r"^[a-zA-Z_./][\w./+-]*$", text) and not re.match(r"^(true|false|null|yes|no|on|off|~|\d+)$", text, re.I):
         return text
     return "'" + text.replace("'", "''") + "'"
 
@@ -642,10 +799,16 @@ def services_yaml(p: dict) -> str:
         lines.append(f"    path: {_q(s['path'])}")
         if s.get("package"):
             lines.append(f"    package: {_q(s['package'])}")
-        lines.append(f"    owner: {_quoted(s.get('owner') or '')}"
-                     + ("   # from CODEOWNERS" if s.get("owner") else "   # none declared in a CODEOWNERS file"))
-        kind = "shared library" if s["kind"] == "library" else "service"
-        lines.append(f"    description: {_quoted(s['description'])}")
+        prior = s.get("registered") or {}
+        origin = "kept from registry" if prior.get("owner") else (
+            "from CODEOWNERS" if s.get("owner") else "none declared in a CODEOWNERS file")
+        lines.append(f"    owner: {_quoted(prior.get('owner') or s.get('owner') or '')}   # {origin}")
+        kind = s["kind"]
+        lines.append(f"    kind: {kind}")
+        lines.append(f"    module_group: {_q(s['module_group'])}")
+        if s.get("deployment"):
+            lines.append(f"    deployment: {_quoted(s['deployment'])}")
+        lines.append(f"    description: {_quoted(prior.get('description') or s['description'])}")
         lines.append(f"    # description from {s['description_source']}; {kind}, {s['language'] or 'unknown language'}, "
                      f"{s['files']} source files, {s['tests']} test files")
         if s.get("test_command"):
@@ -683,7 +846,7 @@ def fill_placeholders(text: str, p: dict) -> str:
     for block in blocks:
         path = next((m.group(1).strip("'\"") for i in block["lines"]
                      for m in [re.match(r"^    path:\s*([^#\n]+?)\s*(#.*)?$", lines[i])] if m), None)
-        service = by_path.get(path) or by_name.get(block["name"])
+        service = by_path.get(path) if path else by_name.get(block["name"])
         if not service:
             continue
         for i in block["lines"]:
@@ -716,22 +879,50 @@ def patch_config(text: str, p: dict) -> str:
 
 def report(p: dict) -> str:
     out = [f"Layout of {p['root']}" + ("" if p["git"] else "   (no git: fine; history is unavailable)")]
-    out.append(f"{'service':<22} {'path':<34} {'language':<11} {'build':<8} {'source':<20} tests")
+    info = p["inventory"]
+    out.append(f"{info['targets']} analysis targets in {len(info['groups'])} module groups. "
+               f"Roles {info['kinds']}. Shared root counted separately.")
+    out.append(f"Deployment evidence for {len(info['deployment_hints'])} targets. "
+               f"Explicit deployment IDs: {info['declared_deployments'] or 'none recorded'}.")
     for s in p["services"]:
-        out.append(f"{s['name']:<22} {s['path']:<34} {str(s['language']):<11} {str(s['build']):<8} "
-                   f"{str(s.get('package') or '.'):<20} {s.get('test_command', '(pytest default)' if s['language'] == 'python' and not s.get('gap') else '-')}"
-                   + (f"   [{s['kind']}]" if s["kind"] != "service" else ""))
-        if s.get("gap"):
-            out.append(f"{'':<22} gap: {s['gap']}")
+        if s.get("deployment_hints") or s.get("entry_file"):
+            evidence = [s["entry_file"]] if s.get("entry_file") else []
+            out.append(f"  {s['name']} — {', '.join(evidence + s.get('deployment_hints', []))}")
+    for finding in p["findings"]:
+        level = "BLOCK" if finding.get("blocking") else "review"
+        out.append("  " + " ".join(filter(None, [level, finding["issue"], finding.get("target"),
+                                                 finding["path"], ", ".join(finding.get("extensions", []))])))
+    compact = len(p["services"]) > 20
+    if compact:
+        out.append("Module groups (use discover.py --json for every target, path, owner and test command)")
+        grouped = defaultdict(list)
+        for s in p["services"]:
+            grouped[s["module_group"]].append(s)
+        for group, members in grouped.items():
+            roles = Counter(s["kind"] for s in members)
+            owners = {s["registered"].get("owner") or s.get("owner") or "unassigned" for s in members}
+            out.append(f"  {group} ({len(members)}) {dict(roles)} — {', '.join(sorted(owners))}")
+        out += [f"  {s['name']} gap: {s['gap']}" for s in p["services"] if s.get("gap")]
+    else:
+        out.append(f"{'target':<22} {'path':<34} {'language':<11} {'build':<8} {'source':<20} tests")
+        for s in p["services"]:
+            out.append(f"{s['name']:<22} {s['path']:<34} {str(s['language']):<11} {str(s['build']):<8} "
+                       f"{str(s.get('package') or '.'):<20} {s.get('test_command', '(pytest default)' if s['language'] == 'python' and not s.get('gap') else '-')}"
+                       + f"   [{s['kind']}, group {s['module_group']}]")
+            if s.get("gap"):
+                out.append(f"{'':<22} gap: {s['gap']}")
     if p["common"]:
-        out.append(f"shared library: {p['common']['path']} (source {p['common']['package'] or '.'}, used by "
-                   f"{', '.join(p['common']['used_by']) or '-'})")
+        users = p["common"]["used_by"]
+        detail = f"{len(users)} targets" if compact else ", ".join(users) or "-"
+        out.append(f"shared library: {p['common']['path']} (source {p['common']['package'] or '.'}, used by {detail})")
     for t in p["test_cases"]:
         out.append(f"QA test cases: {t['path']} ({t['format']}, {t['files']} files)")
     if p["business_rules"]:
         out.append(f"business rules: {', '.join(p['business_rules'])} (ids {p['business_rule_id_pattern']})")
     if p["unassigned_source"]:
         out.append(f"source outside any build unit (not graphed): {p['unassigned_source']}")
+    if compact:
+        return "\n".join(out)
     owned, unowned = [], []
     for s in p["services"]:
         kept = s.get("registered") or {}
@@ -758,8 +949,11 @@ def report(p: dict) -> str:
 def write(root: Path, p: dict, force: bool = False) -> list[str]:
     written = []
     reg = root / "config" / "services.yaml"
-    existing = _read(reg) if reg.exists() else ""
-    empty = not re.search(r"(?m)^  [A-Za-z0-9_-]+:\s*$", existing)
+    existing = reg.read_text(encoding="utf-8") if reg.exists() else ""
+    # A populated inline, anchored or custom YAML mapping is never an empty scaffold.
+    content = [line for line in existing.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    empty = not content or (any(re.fullmatch(r"services:\s*(?:\{\})?\s*(?:#.*)?", line) for line in content)
+                            and all(line.startswith(("services:", "host:")) for line in content))
     if p["services"] and (force or empty):
         reg.parent.mkdir(parents=True, exist_ok=True)
         reg.write_text(services_yaml(p), encoding="utf-8")
@@ -770,13 +964,91 @@ def write(root: Path, p: dict, force: bool = False) -> list[str]:
             reg.write_text(filled, encoding="utf-8")
             written.append("config/services.yaml (descriptions and owners that were TBD or empty)")
     cfg = root / ".claude" / "config.yaml"
-    if cfg.exists() and "brownfield:" in _read(cfg):
-        text = _read(cfg)
+    if (empty or force) and cfg.exists() and "brownfield:" in _read(cfg):
+        text = cfg.read_text(encoding="utf-8")
         new = patch_config(text, p)
         if new != text:
             cfg.write_text(new, encoding="utf-8")
             written.append(".claude/config.yaml (brownfield layout, business rules, test cases)")
     return written
+
+
+def check_registry(root: Path, p: dict) -> None:
+    """Resolve the installed YAML, including anchors, without writing or running project commands."""
+    import yaml
+
+    def issue(kind, path, target=""):
+        p["findings"].append({"issue": kind, "path": str(path), "target": target, "blocking": True})
+
+    class RegistryLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            # Check literal duplicate keys before YAML merge keys are flattened.
+            keys = [key.value for key, _ in node.value if key.tag != "tag:yaml.org,2002:merge"]
+            for key, count in Counter(keys).items():
+                if count > 1:
+                    issue("duplicate-key", key)
+            return super().construct_mapping(node, deep)
+
+    def load(path):
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=RegistryLoader) or {}
+        if not isinstance(data, dict):
+            raise ValueError("expected a mapping")
+        return data
+
+    config = root / ".claude/config.yaml"
+    try:
+        rows = load(root / "config/services.yaml").get("services") or {}
+        settings = load(config) if config.exists() else {}
+        layout = ((settings.get("brownfield") or {}).get("layout") or {})
+        if not isinstance(rows, dict) or not isinstance(layout, dict):
+            raise ValueError("invalid services or layout")
+    except (ValueError, OSError, yaml.YAMLError, AttributeError, TypeError):
+        issue("missing-or-invalid-registry", "config/services.yaml or .claude/config.yaml")
+        return
+    if not rows:
+        issue("empty-registry", "config/services.yaml")
+    paths = {}
+    known = {s["path"]: s for s in p["services"]}
+    if p["common"]:
+        known[p["common"]["path"]] = p["common"]
+    targets = list(rows.items())
+    if layout.get("common_root"):
+        targets.append(("common", {"path": layout["common_root"], "package": layout.get("common_package")}))
+    for name, row in targets:
+        if (name in ("common", "overall") and name in rows) or not isinstance(name, str) or not isinstance(row, dict) or not all(
+                isinstance(row.get(k), (str, type(None))) for k in ("path", "package", "deployment", "module_group")):
+            issue("invalid-target", name)
+            continue
+        path = row.get("path") or f"{layout.get('services_root', 'services')}/{name}"
+        base = (root / path).resolve()
+        source = (base / (row.get("package") or ".")).resolve()
+        if not base.is_relative_to(root) or not source.is_relative_to(base):
+            issue("outside-root", path, name)
+            continue
+        rel = base.relative_to(root).as_posix()
+        if rel in paths:
+            issue("duplicate-path", rel, name)
+        paths[rel] = name
+        if not base.is_dir() or not source.is_dir():
+            issue("missing-path", source.relative_to(root).as_posix(), name)
+            continue
+        # Discovered targets already have product code. Validate custom roots and package overrides too.
+        if rel not in known or row.get("package") != known[rel].get("package"):
+            if not any(f.suffix.lower() in LANGUAGES and not _is_test_path(f.relative_to(base).as_posix())
+                       and f.name not in ("build.gradle.kts", "settings.gradle.kts") for f in walk(source)):
+                issue("no-supported-source", rel, name)
+        if rel in known and "name" in known[rel]:
+            entry = known[rel]
+            entry["name"] = name
+            entry["registered"] = {k: row[k] for k in ("description", "owner") if row.get(k)}
+            for key in ("deployment", "module_group"):
+                if row.get(key):
+                    entry[key] = row[key]
+    for path in sorted(known.keys() - paths.keys()):
+        if path == "." and known[path].get("build") is None and paths:
+            continue  # a fallback root may be partitioned into custom targets
+        issue("unregistered", path)
+    p["inventory"] = inventory(p["services"])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -785,9 +1057,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write", action="store_true", help="write config/services.yaml + the brownfield layout")
     parser.add_argument("--force", action="store_true", help="replace a service registry that already has services")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--check", action="store_true", help="check the installed registry read-only; exit 2 on drift")
     args = parser.parse_args(argv)
+    if args.check and (args.write or args.force):
+        parser.error("--check is read-only")
     root = Path(args.path).resolve()
     p = plan(root)
+    if args.check:
+        try:
+            check_registry(root, p)
+        except ImportError:
+            parser.error("--check needs the installed kit's PyYAML dependency")
     if args.json:
         print(json.dumps(p, indent=2, default=str))
     else:
@@ -795,7 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.write:
         done = write(root, p, args.force)
         print("\nwritten: " + (", ".join(done) or "nothing (registry already has services: --force replaces it)"))
-    return 0
+    return 2 if args.check and any(f.get("blocking") for f in p["findings"]) else 0
 
 
 if __name__ == "__main__":

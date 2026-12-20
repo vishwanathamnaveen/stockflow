@@ -131,6 +131,9 @@ def steps_for(graphify: str, name: str, *, update: bool, label: bool, backend: s
 
 
 def build(graphify: str, name: str, directory: Path, label: bool, backend: str, full: bool) -> bool:
+    if not directory.is_dir():
+        print(f"  FAIL  {name:<13} missing target {directory}. Check config/services.yaml")
+        return False
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     update = incremental(directory, full or label)

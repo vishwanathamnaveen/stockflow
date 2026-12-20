@@ -202,6 +202,8 @@ def resolve_service(terms: dict, explicit: str | None) -> tuple[str, dict[str, i
         if service in " ".join(terms["words"]):
             score += 5
         scores[service] = score
+    if not scores:
+        raise SystemExit("No analysis targets registered. Run python tools/context/discover.py --check")
     if explicit:
         return explicit, scores
     return max(scores.items(), key=lambda kv: kv[1])[0], scores
@@ -1189,6 +1191,26 @@ def next_actions(task_id: str, primary: str, components: dict, weights: dict, cr
     return rows
 
 
+def incomplete_targets() -> list[str]:
+    """Check the registry against the symbol indexes already loaded for routing."""
+    seen, problems = {}, []
+    for name, row in registry().items():
+        folder = service_dir(name)
+        if folder in seen:
+            problems.append(f"{name} duplicates {seen[folder]}")
+        elif not folder.is_dir():
+            problems.append(f"{name} missing")
+        elif row.get("package") and not (folder / row["package"]).is_dir():
+            problems.append(f"{name} missing source folder")
+        elif not symbol_index(name).texts:
+            problems.append(f"{name} has no readable source")
+        seen[folder] = name
+    shared = (brownfield_config().get("layout") or {}).get("common_root")
+    if shared and not (ROOT / shared).is_dir():
+        problems.append("configured shared root missing")
+    return problems
+
+
 def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str | None:
     """Require independent direct hits before challenging a weak, inferred service."""
     top = candidates[:3]
@@ -1661,6 +1683,11 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         unknowns.append({"id": "U-1", "severity": "blocking", "key": "seed_service_conflict",
                          "text": f"Weak name matches in {primary} disagree with the top three code hits in {competing}. "
                                  "Check both services and confirm with `--service` and `--seed`."})
+    gaps = incomplete_targets()
+    if gaps:
+        unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "blocking", "key": "incomplete_registry",
+                         "text": f"{len(gaps)} registry issue(s) prevent complete impact analysis. "
+                                 + ", ".join(gaps[:5]) + ". Run `python tools/context/discover.py --check`."})
     for token in seeds["unresolved"]:
         if new_topic_name(token):
             siblings = [h for h in sibling_handlers if f"({token.split('.')[0]}." in h]

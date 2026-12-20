@@ -31,8 +31,10 @@ library and a QA test-case folder side by side. The installer discovers the layo
 (`tools/context/discover.py`: Maven / Gradle modules, npm workspaces, .NET projects and their test projects, Go
 modules, Python packages, shared libraries, QA folders, business-rule tables) and writes `config/services.yaml` and the
 `brownfield:` layout. Each service's `description` is taken from its build file, OpenAPI file or README, and its
-`owner` from a `CODEOWNERS` file when there is one; nothing is left for you to fill in. Re-plan any time with
-`python tools/context/discover.py` (add `--write --force` to regenerate the registry).
+`owner` from a `CODEOWNERS` file when there is one. Use `python tools/context/discover.py` for a preview.
+After setup, run `python tools/context/discover.py --check` before building graphs and after a module moves.
+Resolve blocking differences against the reviewed inventory. Use `--write --force` only to replace the registry
+intentionally, since it can discard custom commands and overrides.
 
 What it does:
 
@@ -149,9 +151,8 @@ The context-bootstrap-agent does the following:
 1. **Preflight** (read-only): kit files, Python, interpreter.
 2. **Layout plan**: maps your repo onto the layout the tools read ([LAYOUT-RECIPES.md](LAYOUT-RECIPES.md)) and drafts
    `config/services.yaml` from disk.
-3. **Gate 1, you**: confirm the service list, the source folders, each service's test command and coverage report
-   (the agent proposes them from the build tool), where QA test cases live, and **one business-language description
-   per service**.
+3. **Gate 1, you**: confirm module groups, deployment evidence, source folders, per-target test commands,
+   coverage reports and QA locations. Review related descriptions together and keep target-specific exceptions.
    Descriptions feed the semantic index: the installer took each from the repository (build file, OpenAPI file,
    README); correct one here if it is wrong, and never let the agent guess one. Owners come from `CODEOWNERS`; an
    empty owner blocks nothing, and the approver of a `guarded` change names who signs for that service.
