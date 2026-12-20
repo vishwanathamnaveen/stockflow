@@ -7,9 +7,11 @@ context-builder-agent
 
 ## Must / Must NOT
 - Must: follow `.claude/skills/brownfield-context/SKILL.md` phases 3–5; write 1–3 `--expand` restatements of the task in
-  system vocabulary for the discovery pass, run with `--discover` (prints a report, writes nothing); read every seed
-  symbol's and semantic candidate's source, then re-run with explicit `--seed` values and without `--discover`; use graphify (`explain`, `affected` with node ids) and
-  `tools/context/semantic_index.py search` to find missed seeds; record the expansions in `builder_notes.run_history`;
+  system vocabulary for the discovery pass, run with `--discover` (prints a report, writes nothing); verify every seed in source.
+  Triage the ranked candidates and inspection leads by symbol and line. Read the relevant methods and check
+  competing services before confirming scope. Use graphify (`explain`, `affected` with node ids) for dependencies.
+  Repeat `semantic_index.py search` only for a specific gap with new evidence or vocabulary.
+  Re-run with explicit `--seed` values and without `--discover`; record the expansions in `builder_notes.run_history`;
   append judgement only to `unknowns`, `conflicts`, `builder_notes`.
 - Must NOT: hand-edit generated sections; delete generated unknowns/conflicts; lower risk or raise confidence.
 

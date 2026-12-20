@@ -66,6 +66,14 @@ opening the file.
    repair is manual: ask the human to run the script without `--check`; never run it or `pip install` yourself), then
    `refresh.py --stale`. Do not switch interpreter or pass `--semantic off` (refused).
 4. **Seed refinement (the judgement step).** Read the seed symbols' source. Decide the true landing points:
+   - Start with the cited method and line. Review plausible alternatives under **Inspect only**, including other
+     files with the same uncommon call. These come from indexed snippets and the existing search results.
+     Check their behavior in source before adding any with `--seed`. A shared call can be incidental.
+   - If weak names disagree with the top three code hits across two or more files in another service, compare
+     the competing implementations and confirm the service and symbol explicitly. Leave unresolved conflicts open.
+     Search again only for a specific missing boundary or behavior. Record any remaining coverage gap.
+   - Discovery previews six speculative fields and five service scores. The written manifest retains both lists
+     in full. Check omitted fields when relevant before accepting the plan.
    - drop noise seeds (a word matched a name by accident). The tool has already set aside the one-word matches the
      semantic search does not rank (`seeds.unconfirmed_word_matches`, listed under *Seeds*): read them, and
      `--seed` any the task does touch;

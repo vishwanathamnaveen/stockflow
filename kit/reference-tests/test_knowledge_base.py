@@ -269,6 +269,8 @@ def test_k8_torn_index_is_detected_and_a_rebuild_re_embeds_everything(env, monke
 
 def test_k9_refresh_reports_and_rebuilds_the_knowledge_base_only_when_documents_exist(env, monkeypatch):
     root, _ = env
+    monkeypatch.setattr(refresh, "targets", lambda: [])  # no application registry in the standalone kit
+    monkeypatch.setattr(common, "source_state_paths", lambda: [])
     monkeypatch.setattr(refresh, "_index_freshness", lambda: {"state": "fresh"})
     assert "knowledge-base" not in refresh.status([])
     calls = []

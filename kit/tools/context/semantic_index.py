@@ -489,6 +489,77 @@ def admission(hit: dict, identifiers: set[str], cfg: dict) -> str | None:
     return None
 
 
+def call_peers(docs: list[dict], anchor: str, seen: set[str]) -> list[dict]:
+    """Inspect uncommon zero-argument calls in Graphify snippets, never infer an edge.
+    Only inspect the in-memory index. Snippets can be truncated or contain comments.
+    """
+    def body(doc):
+        text = doc.get("text", "")
+        if doc["type"] == "code" and text.startswith(("method ", "function ")):
+            return text.partition("\nCode:")[2]
+        return ""
+
+    source = next((body(d) for d in docs if d["id"] == anchor), "")
+    calls = list(dict.fromkeys(re.findall(r"\.[A-Za-z_]\w{4,}\(\)", source)))[:3]
+    if not calls:
+        return []
+    # Stop tracking frequent calls. Retain at most one example per file and call.
+    matches = {call: {} for call in calls}
+    for doc in docs:
+        if not matches:
+            break
+        if not doc.get("links") or not any(call in doc.get("text", "") for call in matches):
+            continue
+        link = doc["links"][0]
+        if not link.get("file") or not link.get("symbol"):
+            continue
+        snippet = body(doc)
+        for call in list(matches):
+            if call in snippet:
+                matches[call].setdefault(link["file"], link)
+                if len(matches[call]) > 6:
+                    del matches[call]
+    result = []
+    for call, files in sorted(matches.items(), key=lambda item: len(item[1])):
+        for path, link in files.items():
+            if path not in seen:
+                result.append({**link, "call": call})
+                seen.add(path)
+                if len(result) == 3:
+                    return result
+    return result
+
+
+def review_alternatives(hits: list[dict], admitted: list[dict], identifiers: set[str], cfg: dict,
+                        peers: list[dict], limit: int = 5) -> list[dict]:
+    """Find other services in the existing fused pool, without voting them into scope.
+
+    Keep the original ranking intact. After call peers, add admitted hits only
+    from services with fewer than two files already represented.
+    """
+    files: dict[str, set[str]] = {}
+    for c in admitted + peers:
+        if c.get("file"):
+            files.setdefault(c["service"], set()).add(c["file"])
+    seen = {path for paths in files.values() for path in paths}
+    result = peers[:limit]
+    for hit in hits:
+        if len(result) >= limit:
+            break
+        if hit["type"] != "code" or not admission(hit, identifiers, cfg):
+            continue
+        for link in hit["links"]:
+            service, path = link["service"], link.get("file")
+            if not path or path in seen or not link.get("symbol") or len(files.get(service, ())) >= 2:
+                continue
+            result.append({"service": service, "symbol": link["symbol"], "file": path,
+                           "line": link.get("line"), "score": hit["dense"]})
+            seen.add(path)
+            files.setdefault(service, set()).add(path)
+            break
+    return result
+
+
 def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) -> tuple[list[dict], dict]:
     """Code symbols reached by the top hits: direct code hits, or symbols linked from rules/APIs/topics/config.
     Config hits also yield their file/key (trace `config_candidates`): inspection scope until a human or the
@@ -503,7 +574,8 @@ def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) ->
     config_out: dict[str, dict] = {}
     log = []
     admitted = 0
-    for rank, hit in enumerate(search(query, k=pool, expansions=expansions, types=SEED_TYPES)):
+    hits = search(query, k=pool, expansions=expansions, types=SEED_TYPES)
+    for rank, hit in enumerate(hits):
         if admitted >= k:
             break
         entry = {"rank": rank + 1, "id": hit["id"], "type": hit["type"], "service": hit["service"],
@@ -526,8 +598,8 @@ def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) ->
             key = f"{link['service']}:{link['symbol']}"
             if key not in out:
                 out[key] = {"service": link["service"], "symbol": link["symbol"], "file": link.get("file"),
-                            "score": hit["dense"], "rank": rank, "via": f"{hit['type']} {hit['title'][:70]}",
-                            "admitted_by": basis}
+                            "line": link.get("line"), "score": hit["dense"], "rank": rank,
+                            "via": f"{hit['type']} {hit['title'][:70]}", "admitted_by": basis}
                 added.append(key)
         outcome = "candidate" if added else ("already a candidate" if hit["links"] else "no linked code")
         log.append({**entry, "outcome": outcome, "admitted_by": basis, "candidates": added})
@@ -542,7 +614,16 @@ def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) ->
                         "admission": "exact identifier | dense >= min | BM25 top-N within margin; backfilled"},
              "hits": log,
              "config_candidates": sorted(config_out.values(), key=lambda c: c["rank"])}
-    return sorted(out.values(), key=lambda c: (c["rank"], -c["score"])), trace
+    candidates = sorted(out.values(), key=lambda c: (c["rank"], -c["score"]))
+    if candidates:
+        best = hits[candidates[0]["rank"]]
+        peers = []
+        if best["type"] == "code" and best["links"][0].get("graph_node"):
+            peers = call_peers(docs, best["id"], {c["file"] for c in candidates})
+        alternatives = review_alternatives(hits[len(log):], candidates, identifiers, cfg, peers)
+        if alternatives:
+            trace["review_only"] = alternatives
+    return candidates, trace
 
 
 def seed_candidates(query: str, k: int = 10, expansions: list[str] | None = None) -> list[dict]:

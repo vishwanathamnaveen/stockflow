@@ -22,8 +22,8 @@ What happens, and who does it:
 |---|---|---|---|
 | 1 | Intake: safety scan, type, id | task-intake-classifier | `change.md` (task text + intake) |
 | 2 | Freshness: `refresh.py --check` on every service | tool | stale graphs are refreshed first |
-| 3 | Discovery run: lexical + semantic seeds, graph expansion | `manifest.py --discover` (tool) | a printed seed report; nothing written |
-| 4 | Seed refinement: the agent reads the code and confirms the landing points (`--seed svc:symbol`), max 3 runs | context-manifest-builder | `context-manifest.yaml` + `change.md` blocks with `explicit_seeds`, written once |
+| 3 | Discovery run: lexical + semantic seeds, graph expansion | `manifest.py --discover` (tool) | a compact seed report with line numbers and up to five inspection leads |
+| 4 | Seed refinement: check the cited methods, resolve service disagreements and confirm the landing points (`--seed svc:symbol`), max 3 runs | context-manifest-builder | `context-manifest.yaml` + `change.md` blocks with `explicit_seeds`, written once |
 | 5 | Impact: direct, transitive, runtime, data, regression, plus the consumer effect per edge | impact-analyzer | `change.md` impact block + builder assessment |
 | 6 | Risk + workflow confirmed or **escalated** (never relaxed) | risk-workflow-selector | `builder_notes` |
 | 7 | Plan + ledger, then the mechanical plan check (files exist and are in scope, every acceptance criterion has a step) | context-builder-agent, `manifest.py --check-plan` | `change.md` Decision + Change plan (`Status: Ready`, `Pending Approval` or `Clarify`), `### Plan check`, `decision-ledger.md` |

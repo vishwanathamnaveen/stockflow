@@ -1189,6 +1189,20 @@ def next_actions(task_id: str, primary: str, components: dict, weights: dict, cr
     return rows
 
 
+def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str | None:
+    """Require independent direct hits before challenging a weak, inferred service."""
+    top = candidates[:3]
+    if (len(top) < 3 or seeds["identifiers"] or not seeds["evidence"]
+            or not all(weak_evidence(e) for e in seeds["evidence"])):
+        return None
+    other = top[0]["service"]
+    if other in (primary, "common") or any(c["service"] != other or not c["via"].startswith("code ") for c in top):
+        return None
+    if len({c["file"] for c in top if c.get("file")}) < 2 or len({c["rank"] for c in top}) != 3:
+        return None
+    return other
+
+
 def analyse(task: str, task_id: str, service: str | None, explicit: list[str], kind: str | None, mode: str,
             expansions: list[str] | None = None, semantic: str = "auto",
             revision: int = 0, scope_changes: list | None = None, answers: dict | None = None) -> dict:
@@ -1200,6 +1214,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     expansions = expansions or []
     candidates, semantic_note, semantic_trace = [], None, None
     required = semantic != "off" and semantic_required()
+    initial_primary = primary
     lexical_probe = resolve_seeds(primary, terms, explicit, task) if not explicit else None
     lexical_empty = bool(lexical_probe) and not lexical_probe["symbols"] and not lexical_probe["identifiers"]
     # required/on: runs with explicit seeds too, as a cross-check (candidates only become seeds when none were given)
@@ -1215,7 +1230,9 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             primary = max(votes, key=votes.get) if votes.get(max(votes, key=votes.get), 0) else primary
             service_scores = {**service_scores, **{f"semantic:{k}": round(v, 2) for k, v in votes.items()}}
     index = symbol_index(primary)
-    seeds = resolve_seeds(primary, terms, explicit, task)
+    seeds = lexical_probe if lexical_probe is not None and primary == initial_primary else resolve_seeds(
+        primary, terms, explicit, task)
+    competing = None if service or explicit else competing_service(primary, seeds, candidates)
     seeds["source"] = "explicit" if explicit else "lexical"
     if not explicit and not seeds["symbols"] and not seeds["identifiers"] and candidates:
         index_p = symbol_index(primary)
@@ -1640,6 +1657,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
 
     # ---- unknowns and conflicts
     unknowns = []
+    if competing:
+        unknowns.append({"id": "U-1", "severity": "blocking", "key": "seed_service_conflict",
+                         "text": f"Weak name matches in {primary} disagree with the top three code hits in {competing}. "
+                                 "Check both services and confirm with `--service` and `--seed`."})
     for token in seeds["unresolved"]:
         if new_topic_name(token):
             siblings = [h for h in sibling_handlers if f"({token.split('.')[0]}." in h]
@@ -1914,7 +1935,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         "seeds": {"source": seeds["source"], "explicit_seeds": explicit, "expansions": expansions,
                   "semantic_search": {"ran": bool(ran_semantic), "required": required,
                                       "candidates": len(candidates), "note": semantic_note},
-                  "semantic_candidates": [{k: c[k] for k in ("service", "symbol", "score", "via")} for c in candidates[:8]],
+                  "semantic_candidates": [{k: c[k] for k in ("service", "symbol", "score", "via", "line")
+                                           if c.get(k) is not None} for c in candidates[:8]],
                   "symbols": seeds["evidence"], "unconfirmed_word_matches": seeds["unconfirmed"],
                   "identifiers": seeds["identifiers"], "local_identifiers": seeds["local_identifiers"],
                   "candidate_fields": seeds["candidates"], "entities": seeds["entities"], "unresolved": seeds["unresolved"]},
@@ -2130,7 +2152,7 @@ def workflow_head(m: dict) -> list[str]:
 def seed_lines(m: dict, files: bool = False) -> list[str]:
     """Where the task lands in code, one line per finding: seeds with what matched, identifiers, semantic
     candidates, one-word matches set aside, candidate fields, new concepts, config keys. The `Seeds` list of
-    change.md, and (with each seed's file) of the discovery report."""
+    change.md, and (with each seed's file and a preview of candidate fields) of the discovery report."""
     out = []
     out += [f"- `{s['symbol']}`" + (f" ({s['file']})" if files and s.get("file") else "") + f" — {s['matched']}"
             for s in m["seeds"]["symbols"]] or ["- none resolved"]
@@ -2139,7 +2161,17 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
     if m["seeds"].get("semantic_candidates"):
         out.append(f"- semantic candidates (source `{m['seeds']['source']}`"
                    + (f", expansions: {'; '.join(m['seeds']['expansions'])}" if m["seeds"]["expansions"] else "") + "):")
-        out += [f"  - {c['score']:.2f} `{c['service']}:{c['symbol']}` via {c['via']}" for c in m["seeds"]["semantic_candidates"]]
+        for c in m["seeds"]["semantic_candidates"]:
+            location = f" L{c['line']}" if c.get("line") else ""
+            via = "" if c["via"].startswith("code ") else f" via {c['via']}"
+            out.append(f"  - {c['score']:.2f} `{c['service']}:{c['symbol']}`{location}{via}")
+    review = (m.get("retrieval") or {}).get("semantic_index", {}).get("review_only", [])
+    if review:
+        out.append("- Inspect only (outside seed selection):")
+        for c in review:
+            reason = c.get("call") or f"alternate hit {c['score']:.2f}"
+            location = f" L{c['line']}" if c.get("line") else ""
+            out.append(f"  - `{c['service']}:{c['symbol']}`{location} — {reason}")
     ss = m["seeds"].get("semantic_search") or {}
     out.append(f"- semantic search (FAISS + BM25): {'ran' if ss.get('ran') else 'not run'}"
                + (", required" if ss.get("required") else "") + f", {ss.get('candidates', 0)} candidates"
@@ -2149,8 +2181,11 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
     if m["seeds"].get("unconfirmed_word_matches"):
         out.append("- matched one task word but not ranked by the semantic search, so not seeds (confirm with `--seed`): "
                    + ", ".join(f"`{e['symbol']}` ({e['matched']})" for e in m["seeds"]["unconfirmed_word_matches"]))
-    if m["seeds"]["candidate_fields"]:
-        out.append(f"- candidate fields to confirm with `--seed`: {', '.join(f'`{i}`' for i in m['seeds']['candidate_fields'])}")
+    fields = m["seeds"]["candidate_fields"]
+    if fields:
+        shown = fields[:6] if files else fields
+        more = f" (+{len(fields) - len(shown)} in manifest seeds.candidate_fields)" if len(fields) > len(shown) else ""
+        out.append(f"- candidate fields to confirm with `--seed`: {', '.join(f'`{i}`' for i in shown)}{more}")
     if m["seeds"]["unresolved"]:
         out.append(f"- **unresolved (new concepts):** {', '.join(f'`{i}`' for i in m['seeds']['unresolved'])}")
     for c in (m.get("config") or {}).get("seed_keys") or []:
@@ -2175,7 +2210,9 @@ def discovery_report(m: dict) -> str:
            f"scope with these seeds: {len(d['direct'])} direct symbol(s), {len(d['transitive'])} transitive, "
            f"{len(m['files'])} file(s), {len(m['apis'])} API(s), {len(d['cross_service'])} cross-service edge(s)"]
     if len(scores) > 1:
-        out.append(f"service scores: {scores}")
+        top = dict(sorted(scores.items(), key=lambda item: -item[1])[:5])
+        more = f" (+{len(scores) - len(top)} in manifest intake.service_scores)" if len(scores) > len(top) else ""
+        out.append(f"service scores: {top}{more}")
     out += ["", f"Seeds (source {m['seeds']['source']}):"] + seed_lines(m, files=True)
     serious = [u for u in m["unknowns"] if u.get("severity") in ("blocking", "major")]
     if serious:

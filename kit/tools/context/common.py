@@ -817,6 +817,11 @@ class SymbolIndex:
         self.conventions = conventions.select(cfg.get("conventions", "auto"), self.languages,
                                               list(self.texts.values()), ROOT)
         self._apply_conventions(conventions)
+        # Graphify nodes are resolved repeatedly during enrichment and traversal.
+        # Keep all overloads in source order for the existing line disambiguation.
+        self._by_file_name: dict[tuple[str, str], list[Symbol]] = {}
+        for symbol in self.symbols:
+            self._by_file_name.setdefault((symbol.file, symbol.name), []).append(symbol)
 
     def _index_file(self, path: Path) -> None:
         language = language_of(path)
@@ -899,7 +904,7 @@ class SymbolIndex:
         """The symbol a graphify node stands for: same file and name, disambiguated by the node's line
         (several classes in one file each have an `__init__`)."""
         name = node["label"].strip(".").rstrip("()")
-        candidates = [s for s in self.symbols if s.file == file and s.name == name]
+        candidates = self._by_file_name.get((file, name), [])
         line = str(node.get("source_location") or "").lstrip("L")
         if len(candidates) > 1 and line.isdigit():
             inside = [s for s in candidates if s.start <= int(line) <= s.end]

@@ -107,3 +107,16 @@ def test_d7_replay_has_no_seed_scores_without_confirmed_seeds():
     assert row["confirmed"] == 0 and row["seed_recall"] is None and row["seed_precision"] is None
     assert "scope_recall" not in row                                     # no episode: no scope scores
     assert "| CR-1 | 1 / — |" in evaluate.replay_md([row])
+
+
+def test_discovery_shortens_only_suggestions_and_keeps_review_separate():
+    m = fake_manifest()
+    m["seeds"]["candidate_fields"] = [f"field{i}" for i in range(10)]
+    m["retrieval"] = {"semantic_index": {"review_only": [
+        {"service": "other", "symbol": "normalize", "line": 23, "call": ".lower()"}]}}
+    report = manifest.discovery_report(m)
+    assert "field9" not in report and "+4 in manifest" in report
+    assert "field9" in "\n".join(manifest.seed_lines(m))
+    assert "via code svc:Resolver.resolve" not in report
+    assert "Inspect only" in report and "other:normalize" in report and "L23" in report
+    assert m["seeds"]["symbols"] == [SEED]
