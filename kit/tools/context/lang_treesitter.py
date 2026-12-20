@@ -430,6 +430,43 @@ def _arrow_name(node, src: bytes) -> str | None:
     return None
 
 
+def _axios_objects(root, src: bytes) -> list[dict]:
+    """Reuse the JS/TS syntax tree. Only top-level options belong to the request."""
+    calls, stack = [], [root]
+    while stack:
+        node = stack.pop()
+        stack.extend(reversed(node.named_children))
+        if node.type != "call_expression":
+            continue
+        fn = node.child_by_field_name("function")
+        args = node.child_by_field_name("arguments")
+        if not fn or not args or _text(fn, src) not in ("axios", "axios.request"):
+            continue
+        obj = next((n for n in args.named_children if n.type != "comment"), None)
+        if not obj or obj.type != "object":
+            continue
+        options = {"method": "GET"}
+        for field in obj.named_children:
+            if field.type == "comment":
+                continue
+            key = field.child_by_field_name("key")
+            if field.type == "spread_element" or (key and key.type == "computed_property_name"):
+                options = {"method": None, "url": None, "baseURL": None}
+                continue
+            name = _text(key or field, src).strip("'\"")
+            if name not in ("url", "method", "baseURL"):
+                continue
+            value = field.child_by_field_name("value")
+            literal = value and value.type in ("string", "template_string")
+            options[name] = _text(value, src)[1:-1] if literal else None
+        url, method = options.get("url"), options["method"]
+        if "baseURL" in options and url and not re.match(r"^(?:https?:)?//", url):
+            base = options["baseURL"]
+            url = base.rstrip("/") + "/" + url.lstrip("/") if base else None
+        calls.append({"url": url, "method": method.upper() if method else None, "line": node.start_point[0] + 1})
+    return calls
+
+
 def extract(text: str, language: str) -> dict:
     """Parse one file. Returns {"symbols": [dict], "module_doc": str, "class_fields": {class: [field]}}."""
     spec = SPECS[language]
@@ -501,7 +538,10 @@ def extract(text: str, language: str) -> dict:
                                                       "file_scoped_namespace_declaration", "import_list", "header"):
             module_doc = _doc_text(_text(child, src))
         break
-    return {"symbols": symbols, "module_doc": module_doc, "class_fields": class_fields}
+    out = {"symbols": symbols, "module_doc": module_doc, "class_fields": class_fields}
+    if language in ("typescript", "tsx", "javascript") and "axios" in text:
+        out["axios_objects"] = _axios_objects(tree.root_node, src)
+    return out
 
 
 def _doc_text(text: str) -> str:

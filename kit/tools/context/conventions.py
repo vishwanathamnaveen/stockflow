@@ -128,7 +128,8 @@ PRESETS: dict[str, dict] = {
     "web-client": {
         "detect": r"\bfetch\(|\baxios\b|\bHttpClient\b|\$\.(?:get|post|ajax)\(",
         "languages": ["typescript", "tsx", "javascript"],
-        "clients": [{"on": "source", "match": r"\bfetch\(\s*['\"`](?P<url>(?:/|\$\{|https?:)[^'\"`]*)['\"`]\s*"
+        "clients": [{"on": "axios_object"},
+                    {"on": "source", "match": r"\bfetch\(\s*['\"`](?P<url>(?:/|\$\{|https?:)[^'\"`]*)['\"`]\s*"
                                               r"(?:,\s*\{(?:[^{}]|\{[^{}]*\})*?\bmethod\s*:\s*['\"`](?P<method>\w+))?"},
                     {"on": "source", "match": r"(?:\b(?:axios|http|httpClient|api|apiClient|client|request)|\bthis\.http"
                                               r"|(?<![\w$])\$)\." + HTTP + r"(?:<[^>()]*>)?\(\s*['\"`]"
@@ -290,7 +291,12 @@ def select(declared, languages: set[str], texts: list[str], root: Path) -> list[
 
 def rules(names: list[str], root: Path, kind: str) -> list[dict]:
     presets = all_presets(root)
-    return [dict(r, preset=n) for n in names for r in presets[n].get(kind, [])]
+    return [dict(r, preset=n, languages=r.get("languages", presets[n].get("languages", [])))
+            for n in names for r in presets[n].get(kind, [])]
+
+
+def for_language(rules: list[dict], language: str) -> list[dict]:
+    return [r for r in rules if not r.get("languages") or language in r["languages"]]
 
 
 def natives(names: list[str], root: Path) -> set[str]:
@@ -450,15 +456,35 @@ def client_target(sym, client_rules: list[dict]) -> str | None:
     return None
 
 
-def source_calls(file_text: str, client_rules: list[dict]) -> list[dict]:
+def source_calls(file_text: str, client_rules: list[dict], axios_objects=()) -> list[dict]:
     out = []
     for rule in client_rules:
+        if rule.get("on") == "axios_object":
+            for obj in axios_objects:
+                url, method = obj["url"], obj["method"]
+                if not url or not method or "$" in method or re.fullmatch(r"\$\{[^}]+}", url):
+                    out.append({"method": method or "unknown", "path": "<dynamic>", "line": obj["line"],
+                                "host": None, "relative": True, "unresolved": "dynamic Axios URL or method"})
+                    continue
+                path, host = url_path_and_host(url)
+                out.append({"method": method, "path": path, "line": obj["line"], "host": host,
+                            "relative": not re.match(r"^(?:\w+:)?//", url)})
+            continue
         if rule.get("on") != "source":
             continue
         for m in re.finditer(rule["match"], file_text):
             verb = _group(m, "verb")
             method = (_group(m, "method") or VERBS.get((verb or "").lower()) or rule.get("method") or "GET").upper()
             url = _group(m, "url") or _group(m, "path") or ""
+            if verb in ("put", "delete"):
+                # Spring RestTemplate and ordinary Java maps share these method names.
+                receiver = re.search(r"(\w+)\s*$", file_text[max(0, m.start()-120):m.start()])
+                if not receiver or not re.match(r"^(?:/|https?://|\$\{)", url):
+                    continue
+                name = receiver[1]
+                if not (re.search(r"(?:restTemplate|restClient|httpClient)$", name, re.I)
+                        or re.search(r"\bRest(?:Template|Operations)\s+" + re.escape(name) + r"\b", file_text)):
+                    continue
             path, host = url_path_and_host(url)
             out.append({"method": method, "path": path, "host": _group(m, "target") or host,
                         "line": _line_of(file_text, m.start()),

@@ -807,6 +807,7 @@ class SymbolIndex:
         self.class_fields: dict[str, list[str]] = {}
         self.module_docs: dict[str, str] = {}         # file -> module docstring
         self.tables: dict[str, str] = {}              # class name -> table
+        self.axios_objects: dict[str, list[dict]] = {}
         self.texts: dict[str, str] = {}               # file -> source text
         self.languages: set[str] = set()
         self.unparsed: list[str] = []                 # files no adapter could read (reported, never guessed)
@@ -837,6 +838,8 @@ class SymbolIndex:
             return
         file = rel(path)
         self.texts[file] = text
+        if out.get("axios_objects"):
+            self.axios_objects[file] = out["axios_objects"]
         self.languages.add(language)
         self.module_docs[file] = out.get("module_doc") or ""
         for s in out["symbols"]:
@@ -871,7 +874,7 @@ class SymbolIndex:
                 self.handlers.setdefault(topic, sym.qualname)
         if any(r.get("on") == "source" for r in route_rules):
             for file, text in self.texts.items():
-                for found in conventions.source_routes(text, route_rules):
+                for found in conventions.source_routes(text, conventions.for_language(route_rules, language_of(file))):
                     target = self._handler_symbol(file, found)
                     if target is not None and target.route is None:
                         target.route = (found["method"], found["path"])
@@ -1030,7 +1033,7 @@ def rest_calls(service: str) -> list[dict]:
     for sym in index.product_symbols():                      # declarative clients: Feign-style interfaces
         if sym.kind != "class":
             continue
-        target = _resolve_target(conventions.client_target(sym, client_rules))
+        target = _resolve_target(conventions.client_target(sym, conventions.for_language(client_rules, sym.language)))
         if not target:
             continue
         for method in (s for s in index.product_symbols() if s.file == sym.file and s.qualname.startswith(sym.qualname + ".")):
@@ -1040,13 +1043,15 @@ def rest_calls(service: str) -> list[dict]:
     for file, text in sorted(index.texts.items()):             # imperative calls with the target in the URL
         if is_test_path(file):
             continue
-        for found in conventions.source_calls(text, client_rules):
+        rules = conventions.for_language(client_rules, language_of(file))
+        for found in conventions.source_calls(text, rules, index.axios_objects.get(file, ())):
             target = _resolve_target(found["host"])
             if target == service or not (target or found.get("relative")):
                 continue   # target None: a relative URL (UI -> API), matched to a route by path in service_graph.py
             sym = index.enclosing(file, found["line"])
             calls.append({"client": sym.qualname if sym else Path(file).stem, "target": target,
-                          "method": found["method"], "path": found["path"], "file": file, "line": found["line"]})
+                          "method": found["method"], "path": found["path"], "file": file, "line": found["line"],
+                          **({"unresolved": found["unresolved"]} if found.get("unresolved") else {})})
     return calls
 
 

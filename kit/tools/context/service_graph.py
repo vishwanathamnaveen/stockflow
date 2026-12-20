@@ -128,6 +128,16 @@ def match_api(apis: list[dict], service: str, method: str, path: str) -> dict | 
     return None
 
 
+def compatible_constraints(template: str, parts: list[str]) -> bool:
+    """Allow known numeric Spring constraints. Never execute regexes from a repository."""
+    for expected, actual in zip(template.strip("/").split("/"), parts):
+        if expected.startswith("{") and ":" in expected and actual != "{p}":
+            constraint = expected.split(":", 1)[1].rstrip("}")
+            if constraint not in (r"[0-9]+", r"\d+", r"\\d+") or not re.fullmatch("[0-9]+", actual):
+                return False
+    return True
+
+
 def match_relative(apis: list[dict], method: str, path: str) -> list[dict]:
     """The routes a relative URL (browser fetch, axios, HttpClient) can stand for, any service. Parameters written as
     ${id}, {id}, :id or %s match any path parameter; the path is tried as written, then without one or two leading
@@ -136,12 +146,15 @@ def match_relative(apis: list[dict], method: str, path: str) -> list[dict]:
     path = re.sub(r"\$\{[^}]*\}|\{[^}]*\}|(?<=/):\w+|%[sdu]", "{p}", path.split("?")[0].split("#")[0]).rstrip("/")
     parts = [p for p in path.split("/") if p]
     for drop in range(min(3, len(parts))):
+        if drop and not re.fullmatch(r"api|v[0-9]+|gateway|{p}", parts[drop-1], re.I):
+            break  # stripping arbitrary resource names can link to an unrelated endpoint
         rest = parts[drop:]
         if not any(p != "{p}" for p in rest):
             break                                        # nothing literal left to match on
         candidate = "/" + "/".join(rest)
         hits = [a for a in apis if (method == "ANY" or a["method"] == method)
-                and openapi_path_regex(a["path"].rstrip("/") or "/").match(candidate)]
+                and openapi_path_regex(a["path"].rstrip("/") or "/").match(candidate)
+                and compatible_constraints(a["path"], rest)]
         if hits:
             fewest = min(a["path"].count("{") for a in hits)
             return [a for a in hits if a["path"].count("{") == fewest]
@@ -212,7 +225,7 @@ def input_files() -> list[Path]:
 
 
 def inputs_digest() -> str:
-    return data_digest({"files": files_digest(input_files()), "engine": CONTEXT_ENGINE_VERSION, "inventory": 1})
+    return data_digest({"files": files_digest(input_files()), "engine": CONTEXT_ENGINE_VERSION, "inventory": 1, "clients": 2})
 
 
 def freshness() -> dict:
@@ -249,11 +262,12 @@ def build() -> dict:
     for service in services:
         for call in _rest_calls(service):
             if call["target"] is None:                   # relative URL: UI -> API by path
-                hits = match_relative(apis, call["method"], call["path"])
+                hits = [] if call.get("unresolved") else match_relative(apis, call["method"], call["path"])
                 if len(hits) != 1:
                     checks.append({"severity": "info", "kind": "ui_call_unresolved", "services": [service],
+                                   "client": call["client"], "candidates": [a["id"] for a in hits],
                                    "message": f"{service} {call['client']} calls {call['method']} {call['path']}: "
-                                              + ("matches no known route" if not hits else "matches several routes: "
+                                              + (call.get("unresolved", "matches no known route") if not hits else "matches several routes: "
                                                  + ", ".join(a["id"] for a in hits[:5])),
                                    "evidence": f"{call['file']}:{call['line']}"})
                     continue

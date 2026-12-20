@@ -1388,7 +1388,9 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         for edge in (e for e in graph["edges"] if e["type"] == "rest" and e["api"] == api["id"]):
             consumer = edge["source"]
             cidx = symbol_index(consumer)
-            client = [s for s in cidx.find(edge["client"]) if not s.is_test]
+            caller_file, _, line = edge["location"].rpartition(":")
+            client = [s for s in cidx.find(edge["client"]) if not s.is_test and s.file == caller_file
+                      and (not line.isdigit() or s.start <= int(line) <= s.end)]
             reach = cidx.dependents(client, depth) if client else {}
             entry = sorted({(api_for(consumer, s) or {}).get("id") or s.label() for s, lvl, _ in reach.values()
                             if not s.is_test and (api_for(consumer, s) or s.qualname in handler_topics(consumer).values())})
@@ -1795,7 +1797,13 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     rollout = rollout_order(must_change, secondary, primary, graph, files, apis, publishes)
     touched_topics = {p["topic"] for p in publishes} | {h["topic"] for h in handled}
     touched_services = {primary} | {c["service"] for c in cross}
+    affected_apis = {a["id"] for a in apis}
     for check in graph["checks"]:
+        if check["kind"] == "ui_call_unresolved":
+            site = check["evidence"]
+            if affected_apis.intersection(check.get("candidates", [])) or site.rsplit(":", 1)[0] in files:
+                unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "major", "key": f"ui_call:{site}",
+                                 "text": f"{check['message']} ({site}). Verify the client and route."})
         if check["severity"] == "info":
             continue
         if set(check.get("topics", [])) & touched_topics or (not check.get("topics") and set(check.get("services", [])) & touched_services) \
