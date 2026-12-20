@@ -1,0 +1,98 @@
+# Declared agent boundaries. Nothing enforces them mechanically in Claude Code: no tool reads this file and the
+# kit's hooks (.claude/hooks/, Cursor format) do not run. Agents must keep to their allowlist; the checks that
+# catch a breach are change-judge (diff vs manifest), `manifest.py --verify-scope` and the human diff review.
+# Paths are repo-relative globs. Empty write: [] means the agent must not write product files.
+# The brownfield entries use two placeholders:
+#   <service path>   the `path:` of a service in config/services.yaml (default: <brownfield.layout.services_root>/<name>)
+#   <common root>    brownfield.layout.common_root (the shared library), when the repo has one
+
+version: 1
+
+defaults:
+  deny_secrets: true
+  deny_phi_in_audit: true
+  max_iterations: 3
+
+agents:
+  orchestrator-agent:
+    write: [artifacts/audit/**]
+    deny: ["**/*.{java,ts,tsx,py,sql}", docs/harness/**]
+  requirements-agent:
+    write: [artifacts/intake/**, artifacts/brd/**, artifacts/audit/**]
+    deny: ["**/*.{java,ts,tsx,py}"]
+  business-analyst-agent:
+    write: [docs/sprint*/userstory/**, docs/stories/**, docs/ux/**, artifacts/audit/**]
+    deny: ["**/*.{java,ts,tsx,sql}"]
+  reverse-engineering-agent:
+    write: [docs/reverse/**, artifacts/reverse/**, artifacts/audit/**]
+  planner-agent:
+    write: [.claude/plans/**, docs/sprint*/**, artifacts/sprints/**, docs/forward/**, docs/bounded-context/**, artifacts/audit/**]
+    deny: ["**/*.{java,ts,tsx}"]
+  backend-agent:
+    write: ["${modules.api}/**", "${modules.source}/**", contracts/openapi/**, artifacts/**, docs/**]
+    deny: ["${modules.ui}/**", docs/harness/**, docs/test-cases-br-coverage.md]
+  frontend-agent:
+    write: ["${modules.ui}/**", docs/sprint*/wiring/**, docs/figma/**, artifacts/**, docs/**]
+    deny: ["${modules.api}/**", docs/harness/**, docs/test-cases-br-coverage.md]
+  api-agent:
+    write: [contracts/**, docs/api/**, artifacts/audit/**]
+  infra-agent:
+    write: ["${modules.infra}/**", .github/workflows/**, artifacts/audit/**]
+  data-agent:
+    write: ["${modules.api}/**/db/**", "**/migration/**", docs/data-migration/**, docs/migration/**, artifacts/migration/**, artifacts/audit/**]
+  context-builder-agent:          # /build-context: evidence only, no product code
+    write: [artifacts/changes/**, artifacts/audit/**, graphs/**, "**/graphify-out/**", var/quality/**]
+    deny: ["<service path>/**", "<common root>/**", contracts/**, config/**, docs/harness/**]
+    # the only writes under a service are the tools' graphify-out/
+  context-bootstrap-agent:        # /setup-context: the inputs the tools need and the built artifacts, never product code
+    write: [config/**, contracts/events.yaml, docs/business-rules.md, .graphifyignore, .gitignore, .claude/config.yaml,
+            knowledge/**, graphs/**, "**/graphify-out/**", var/**, artifacts/audit/**]
+    deny: ["<service path>/**", "<common root>/**", tools/**, scripts/**, docs/harness/**]
+    # Python repos only: also pytest.ini and .coveragerc at the root, when missing
+  change-agent:                   # /implement-change: only the files the manifest lists, plus tests
+    write: ["<service path of each must-change service>/**", "contracts/openapi/<must-change service>.json",
+            artifacts/changes/**, artifacts/memory/**, artifacts/audit/**, graphs/**, "**/graphify-out/**", var/quality/**]
+    deny: [docs/harness/**, config/**, "<common root>/**", .github/workflows/**]
+    deny_gate_files: "build files and test, coverage and CI configuration, unless the manifest lists the file"
+    must_match_manifest: "artifacts/changes/<task-id>/context-manifest.yaml#files"
+    # when brownfield.enabled_services lists services, only those services
+  change-judge:                   # independent reviewer in /implement-change: read-only, returns its verdict
+    write: []
+  goldfish-reviewer:              # fresh-context reviewer of a document before its human gate: read-only
+    write: []
+  decision-ledger-writer:
+    write: [artifacts/changes/**, artifacts/memory/**]
+  quality-agent:
+    write: [docs/quality/**, docs/sprint*/kpi-validations/**, evals/product/results/**, docs/test-cases-br-coverage.md, artifacts/audit/**,
+            artifacts/evaluation/**, "artifacts/changes/*/change.md", "artifacts/changes/*/decision-ledger.md",
+            "artifacts/changes/*/evaluation.md"]   # scorecard step of /implement-change, /evaluate-change, /evaluate-pilot
+    deny: [docs/test-cases.md, "**/*Test.java", "**/*.spec.ts", "**/*.test.ts"]
+    deny_gate_files: [pom.xml, "**/jacoco.xml", .github/workflows/**]
+  br-coverage-validator:
+    write: [docs/test-cases-br-coverage.md, artifacts/audit/**]
+    deny: [docs/test-cases.md, docs/test-matrix.md, "**/*Test.java", "**/*.spec.ts", "**/*.test.ts", "**/*.py"]
+  eval-agent:
+    write: [evals/**]
+    deny: ["**/*.{java,ts,tsx}", artifacts/audit/**]
+  test-agent:
+    write: ["**/*Test.java", "**/*.spec.ts", "**/*.test.ts", docs/**/*.feature, docs/test-cases.md, docs/test-cases/**, docs/test-matrix.md, docs/quality/api-validation/**, artifacts/api-validation/**, artifacts/test-results*.md, artifacts/audit/**]
+    deny: [docs/test-cases-br-coverage.md]
+  documentation-agent:
+    write: [docs/**, artifacts/**, artifacts/audit/**]
+    deny: ["**/*.{java,ts,tsx}", docs/harness/**, docs/test-cases-br-coverage.md]
+  code-review-agent:
+    write: [artifacts/audit/**, artifacts/code-reviews/**]
+    deny: ["**/*.{java,ts,tsx,py,sql}"]
+  security-agent:
+    write: [artifacts/security/**, docs/compliance/**, artifacts/audit/**]
+    deny: ["**/*.{java,ts,tsx}"]
+  sre-agent:
+    write: [docs/sre/**, docs/runbooks/**, docs/performance/**, artifacts/perf/**, artifacts/audit/**]
+  release-agent:
+    write: [docs/release/**, artifacts/audit/**]
+  handoff-agent:
+    write: [docs/handoffs/**, artifacts/audit/**]
+  harness-updater:
+    write: [docs/harness/progress.md, docs/harness/decisions.md]
+  audit-trail-writer:
+    write: [artifacts/audit/**]

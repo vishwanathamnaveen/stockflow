@@ -1,0 +1,50 @@
+{%- macro tree(items) -%}
+<ul>
+{%- for item in items %}
+  <li{% if item.page_id == current %} class="here"{% endif %}><a href="{{ item.file }}" title="{{ item.title }}">{{ item.nav_title or item.title }}</a>
+  {%- if item.narrative == "fresh" %}<span class="tag ai" title="has an AI-written explanation">AI</span>{% endif %}
+  {%- if item.children %}{{ tree(item.children) }}{% endif %}</li>
+{%- endfor %}
+</ul>
+{%- endmacro -%}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="brownfield starter kit: tools/context/wiki.py">
+<title>{{ title }} · {{ site_title }}</title>
+<link rel="stylesheet" href="wiki.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">{{ site_title }}</a>
+  <div class="search">
+    <input id="q" type="search" placeholder="Search the wiki" autocomplete="off" aria-label="Search the wiki">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div id="banner" hidden></div>
+<div class="layout">
+  <nav class="side" aria-label="Pages">{{ tree(nav) }}</nav>
+  <main class="article">
+    {{ body | safe }}
+    <footer class="meta">
+      Generation <code>{{ meta.generation }}</code> · snapshot <code>{{ meta.snapshot }}</code> ·
+      base commit <code>{{ meta.base_commit }}</code>{% if meta.working_tree %} (working tree differed){% endif %} ·
+      built {{ meta.built_at }} · {{ entry.evidence_count }} evidence records on this page
+    </footer>
+  </main>
+  <aside id="source" class="source" hidden aria-live="polite">
+    <button id="close" type="button" aria-label="Close source panel">&times;</button>
+    <div id="source-head"></div>
+    <pre id="source-body"></pre>
+  </aside>
+</div>
+<script type="application/json" id="evidence">{{ evidence | safe }}</script>
+<script src="../../../status.js" onerror="void 0"></script>
+<script src="search-index.js"></script>
+<script src="../../../assets/{{ mermaid }}"></script>
+<script src="wiki.js"></script>
+</body>
+</html>

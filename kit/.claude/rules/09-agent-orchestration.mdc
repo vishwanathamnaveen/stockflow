@@ -1,0 +1,15 @@
+---
+description: Agent orchestration for command spine
+alwaysApply: true
+---
+
+# Agent Orchestration
+
+- Slash commands → orchestrator role (the main session, following `orchestrator-agent.md`) → primary agent → role
+  files in `.claude/subagents/` (instructions the primary agent carries out itself). A subagent cannot launch
+  subagents: independent reviewers (brownfield: change-judge, code-review-agent, security-agent) are launched by the
+  main session, never by the agent whose work they review.
+- Execute spine: `/implement-api` → `/implement-ui` → `/expand-test-coverage` → **[human: test-package Approved]** → `/run-tests` → `/run-eval` → `/close-eval-gaps` → `/review-changes` → `/application-summary`.
+- Plan → Act → Validate → Refine (max 3 ceiling).
+- After resolve-before-ask, register remaining gaps as Open DQ. Do not invent. Do not STOP except human gates (BRD Accepted, plan Approved, test-package Approved).
+- Human gates: BRD Accepted; plan Approved; test-package Approved before `/run-tests`. Agents cannot self-approve.

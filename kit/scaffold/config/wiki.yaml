@@ -1,0 +1,20 @@
+# Repository wiki steering (tools/context/wiki.py, /build-wiki). Optional: every key has a default; delete what you
+# do not change. This selects and bounds pages and tells the documentation agent what a page is for. It cannot add
+# facts: pages show only what the context engine computed, and explanations are validated against that evidence.
+wiki:
+  level: simple                    # simple: overview, service pages and guides, long tables shortened, no config-key
+                                   #   tables, short explanations for overview + service pages only
+                                   # detailed: also module and flow pages, full tables, explanations for narrative_kinds
+                                   # one-off override: /build-wiki level=detailed (wiki.py build --level detailed)
+  title: null                      # site title; default "<folder name> wiki"
+  exclude_pages: []                # page-id globs never generated, e.g. ["services.gateway", "flows.gateway.*"]
+  purposes: {}                     # page id -> what its explanation should help a reader do, e.g.
+                                   #   services.orders: "Explain how an order moves from PENDING to SHIPPED."
+  module_pages_min_files: 8        # level detailed: services with at least this many source files get module pages
+  flow_depth: 5                    # level detailed: call levels followed from an entry point (interface -> impl is one)
+  max_flow_nodes: 25               # level detailed
+  max_flow_pages: 40               # level detailed
+  keep_generations: 3              # published generations kept under artifacts/wiki/generations/
+  exclude_paths: []                # source globs never cited (var/, .git/, .env, keys and wiki output never are)
+  narrative_kinds: [application, service, flow]   # pages `/build-wiki` asks explanations for (also: module, guide);
+                                                  # level simple keeps only application and service

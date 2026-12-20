@@ -1,0 +1,184 @@
+"""Build graphify knowledge graphs: one per service, one for the shared library (brownfield.layout.common_root,
+when the repo has one) and one for the whole application (repo root).
+
+    python scripts/graphify_all.py                   # every service + common + overall
+    python scripts/graphify_all.py orders overall    # a subset
+    python scripts/graphify_all.py --full            # full extraction even where an incremental update would do
+    python scripts/graphify_all.py --label           # name communities with an LLM (claude CLI); implies --full
+
+Each target gets <target>/graphify-out/:
+  graph.json             the knowledge graph (nodes, edges, communities), enriched by
+                         tools/context/enrich_graph.py with signature, docstring, route, events, BRs, tests;
+                         communities named by tools/context/community_names.py ("Shipment: persistence + services")
+  GRAPH_REPORT.md        god nodes, surprising connections, communities, import cycles
+  graph.html             interactive force-directed graph
+  GRAPH_TREE.html        collapsible file -> symbol tree
+  <name>-callflow.html   Mermaid architecture / call-flow diagrams
+  wiki/index.md          graphify's Markdown wiki (communities, most connected classes, their relations): a
+                         token-free map for agents; rewritten on every build
+
+Extraction is local AST parsing with graphify's tree-sitter grammars (about 40 languages, no API key); with the
+[sql] extra, .sql files add tables, views, routines, foreign keys and reads_from edges. A target whose graph was built
+by this engine version is updated incrementally (`graphify update`: only changed files are re-parsed, same nodes and
+edges as a full build; community numbers may differ, names do not); a first build, an engine upgrade, --full or
+--label runs the full extraction. When a service lives at the repository root, its graph *is* the overall graph, so
+`overall` is skipped. Communities are named locally from the code they hold (config/communities.yaml renames one);
+--label instead sends community summaries to the configured LLM backend for the names.
+Query a graph with e.g. `graphify query "how is an order approved?" --graph <target>/graphify-out/graph.json`.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import yaml
+
+from _paths import COMMON, ROOT, has_common, registry, service_dir
+from common import CONTEXT_ENGINE_VERSION, SKIP_PARTS
+
+PROJECT = (yaml.safe_load((ROOT / ".claude" / "config.yaml").read_text(encoding="utf-8")) or {}).get("project", {}).get(
+    "name", ROOT.name) if (ROOT / ".claude" / "config.yaml").exists() else ROOT.name
+
+
+def targets() -> dict[str, Path]:
+    found = {"common": COMMON} if has_common() else {}
+    for name in registry():
+        found[name] = service_dir(name)
+    if not any(Path(d).resolve() == ROOT.resolve() for d in found.values()):
+        found["overall"] = ROOT
+    return found
+
+
+def _graphify() -> str:
+    exe = shutil.which("graphify", path=str(Path(sys.executable).parent)) or shutil.which("graphify")
+    if exe is None:
+        raise SystemExit("graphify is not installed in this environment: use the toolchain environment's python; "
+                         "`python scripts/setup_toolchain.py --check` diagnoses it (a human runs the script "
+                         "without --check to repair)")
+    return exe
+
+
+def built_version(directory: Path) -> int | None:
+    """The context-engine version stamped into the target's graph by enrich_graph.py (None: no graph or unreadable)."""
+    path = directory / "graphify-out" / "graph.json"
+    try:
+        graph = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return ((graph.get("graph") or {}).get("context_enrichment") or {}).get("version")
+
+
+def incremental(directory: Path, full: bool) -> bool:
+    """`graphify update` is enough when this engine version built the graph: it re-parses only changed files and
+    yields the same nodes and edges as a full extraction. A first build or an engine upgrade (new extractors, such as
+    the [sql] grammar, must see unchanged files too) runs the full extraction."""
+    return not full and built_version(directory) == CONTEXT_ENGINE_VERSION
+
+
+def sql_files_without_grammar(directory: Path) -> int:
+    """.sql files graphify will skip because tree-sitter-sql is not installed (it skips them silently)."""
+    if importlib.util.find_spec("tree_sitter_sql") is not None:
+        return 0
+    count = 0
+    for _root, dirs, files in os.walk(directory):
+        dirs[:] = [d for d in dirs if d not in SKIP_PARTS]   # never walk node_modules, build output, venvs
+        count += sum(1 for f in files if f.lower().endswith(".sql"))
+    return count
+
+
+# Files kept out of the code graph. Excluded at extraction, where graphify records the patterns and every later
+# `update` re-applies them.
+# - Documents (Markdown headings): `extract --code-only` skips them but `update` included them before graphify 0.9.101
+#   and still can through graphify's hooks; documents belong to the knowledge base.
+# - YAML: graphify 0.9.95+ graphs it as code, so every CI-workflow and config key becomes a node. The kit reads
+#   configuration through its own config reader (configuration keys in the manifest and wiki).
+DOC_EXCLUDES = ("*.md", "*.mdx", "*.qmd", "*.skill", "*.yml", "*.yaml")
+
+
+def steps_for(graphify: str, name: str, *, update: bool, label: bool, backend: str) -> tuple[list[list[str]], set[int]]:
+    """The commands a target's build runs, in order, and the indexes of the optional ones (viewers and exports: the
+    graph, report and names are already written when they run, so a failure there only warns)."""
+    naming = [f"--backend={backend}"] if label else ["--no-label"]
+    excludes = [arg for pattern in DOC_EXCLUDES for arg in ("--exclude", pattern)]
+    extract = ([[graphify, "update", ".", "--force"]] if update else   # --force: accept fewer nodes (deleted code)
+               [[graphify, "extract", ".", "--code-only", "--force", *excludes],
+                [graphify, "cluster-only", ".", *naming]])               # `update` clusters by itself (no LLM)
+    steps = [
+        *extract,
+        # graphify stores no signatures/docstrings/end lines: add them (+ routes, events, BRs, tests) to graph.json
+        [sys.executable, str(ROOT / "tools" / "context" / "enrich_graph.py"), name],
+        # "Community N" -> a name from the enriched nodes (feature + layers); --label keeps the LLM names
+        [sys.executable, str(ROOT / "tools" / "context" / "community_names.py"), name,
+         *(["--keep-labels"] if label else [])],
+    ]
+    first_optional = len(steps)
+    steps += [
+        # graph.html again, now with the names (cluster-only / update wrote it before they existed)
+        [graphify, "export", "html", "--graph", "graphify-out/graph.json", "--labels", "graphify-out/.graphify_labels.json"],
+        [graphify, "tree", "--graph", "graphify-out/graph.json", "--output", "graphify-out/GRAPH_TREE.html",
+         "--label", f"{PROJECT}-{name}"],
+        [graphify, "export", "callflow-html", "."],
+        [graphify, "export", "wiki", "--graph", "graphify-out/graph.json", "--labels", "graphify-out/.graphify_labels.json"],
+    ]
+    return steps, set(range(first_optional, len(steps)))
+
+
+def build(graphify: str, name: str, directory: Path, label: bool, backend: str, full: bool) -> bool:
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    update = incremental(directory, full or label)
+    skipped_sql = sql_files_without_grammar(directory)
+    if skipped_sql:
+        print(f"  warn  {name:<13} {skipped_sql} .sql file(s) left out of the graph: tree-sitter-sql is not installed "
+              "(graphifyy[sql] in tools/context/requirements.txt; `python scripts/setup_toolchain.py --check`)")
+    steps, optional = steps_for(graphify, name, update=update, label=label, backend=backend)
+    started = time.monotonic()
+    for i, cmd in enumerate(steps):
+        if cmd[1:3] == ["export", "wiki"]:   # graphify adds articles but never removes them: start from empty
+            shutil.rmtree(directory / "graphify-out" / "wiki", ignore_errors=True)
+        result = subprocess.run(cmd, cwd=directory, env=env, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace")
+        if result.returncode != 0 and i in optional:
+            print(f"  warn  {name:<13} {' '.join(cmd[1:3])} failed (graph and names are written)\n"
+                  f"{result.stdout}{result.stderr}")
+            continue
+        if result.returncode != 0:
+            print(f"  FAIL  {name:<13} {' '.join(cmd[1:3])}\n{result.stdout}{result.stderr}")
+            return False
+    report = (directory / "graphify-out" / "GRAPH_REPORT.md").read_text(encoding="utf-8")
+    summary = next((line[2:] for line in report.splitlines() if line.startswith("- ") and "nodes" in line), "")
+    print(f"  OK    {name:<13} {summary.replace(' · ', ', ')} "
+          f"({'incremental' if update else 'full'}, {time.monotonic() - started:.0f}s)")
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("names", nargs="*", help="subset of targets (service names, 'common', 'overall')")
+    parser.add_argument("--full", action="store_true", help="full extraction even where an incremental update would do")
+    parser.add_argument("--label", action="store_true", help="name communities with an LLM backend (implies --full)")
+    parser.add_argument("--backend", default="claude-cli", help="LLM backend for --label (default: claude-cli)")
+    args = parser.parse_args()
+
+    selected = targets()
+    if args.names:
+        unknown = set(args.names) - set(selected) - {"overall"}   # overall: absent when a service is the root
+        if unknown:
+            raise SystemExit(f"unknown targets: {', '.join(sorted(unknown))}; choose from {', '.join(selected)}")
+        selected = {k: v for k, v in selected.items() if k in args.names}
+
+    graphify = _graphify()
+    failed = [name for name, directory in selected.items() if not build(graphify, name, directory, args.label, args.backend, args.full)]
+    print("\nFAILED: " + ", ".join(failed) if failed else "\nall graphs built")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brownfield Starter Kit — Stakeholder Playbook</title>
+<style>
+  :root {
+    --teal-900: #0b3b3c; --teal-700: #0f5e5f; --teal-500: #1a8a8b; --teal-100: #e3f2f2; --teal-50: #f2f9f9;
+    --ink: #1d2626; --muted: #566464; --line: #d6e2e2; --bg: #ffffff; --panel: #f7fafa;
+    --green: #1f7a3d; --green-bg: #e6f4ea; --amber: #8a5a00; --amber-bg: #fff4dc;
+    --red: #a32020; --red-bg: #fde8e8; --blue: #1f4f8a; --blue-bg: #e7effa; --grey-bg: #eef1f1;
+    --radius: 10px; --shadow: 0 1px 3px rgba(0,0,0,.06), 0 4px 14px rgba(0,0,0,.04);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+  body { margin: 0; font: 15.5px/1.6 "Aptos", "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--ink);
+         background: var(--bg); }
+  code, kbd { font: 13.5px/1.4 "Cascadia Code", Consolas, "SF Mono", monospace; background: var(--grey-bg);
+              padding: 1px 5px; border-radius: 4px; }
+  pre { font: 13.5px/1.55 "Cascadia Code", Consolas, monospace; background: #0f2324; color: #e6f2f2;
+        padding: 14px 16px; border-radius: var(--radius); overflow-x: auto; margin: 12px 0; }
+  pre .c { color: #8fb3b3; }
+  a { color: var(--teal-700); }
+  h1, h2, h3, h4 { line-height: 1.25; color: var(--teal-900); }
+  h2 { font-size: 1.65rem; margin: 0 0 6px; }
+  h3 { font-size: 1.15rem; margin: 26px 0 8px; }
+  h4 { font-size: 1rem; margin: 14px 0 6px; }
+  p { margin: 8px 0; }
+  /* top navigation */
+  header.top { position: sticky; top: 0; z-index: 10; background: var(--teal-900); color: #d9ecec;
+               display: flex; align-items: center; gap: 20px; padding: 0 32px; flex-wrap: wrap; }
+  header.top .brand { font-weight: 700; color: #fff; padding: 14px 0; white-space: nowrap; }
+  header.top .brand span { font-weight: 400; color: #9cc4c4; font-size: .82rem; margin-left: 6px; }
+  header.top nav { display: flex; gap: 4px; flex-wrap: wrap; }
+  header.top nav a { color: #d9ecec; text-decoration: none; padding: 8px 13px; border-radius: 7px; font-size: .92rem;
+                     white-space: nowrap; }
+  header.top nav a:hover { background: rgba(255,255,255,.08); }
+  header.top nav a.active { background: var(--teal-500); color: #fff; }
+  main { padding: 0 48px 60px; max-width: 1160px; margin: 0 auto; }
+  .tabpane { display: none; }
+  .tabpane.active { display: block; }
+  section { padding: 36px 0 10px; border-bottom: 1px solid var(--line); }
+  .tabpane section:last-child { border-bottom: 0; }
+  .lede { color: var(--muted); font-size: 1.02rem; margin-bottom: 14px; max-width: 820px; }
+  .hero { background: linear-gradient(135deg, var(--teal-900), var(--teal-700)); color: #fff; margin: 0 -48px;
+          padding: 48px 48px 40px; }
+  .hero h1 { color: #fff; font-size: 2.1rem; margin: 0 0 10px; }
+  .hero p { color: #d4eaea; font-size: 1.08rem; max-width: 820px; }
+  .hero .meta { font-size: .85rem; color: #9fcaca; margin-top: 16px; }
+  .hero .btns { margin-top: 18px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 8px 14px; border-radius: 8px; background: #fff; color: var(--teal-900);
+         text-decoration: none; font-weight: 600; font-size: .9rem; border: 0; cursor: pointer; font-family: inherit; }
+  .btn.ghost { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.5); }
+  .grid { display: grid; gap: 14px; }
+  .g2 { grid-template-columns: repeat(2, 1fr); } .g3 { grid-template-columns: repeat(3, 1fr); }
+  .card { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px;
+          box-shadow: var(--shadow); }
+  .card h4 { margin-top: 0; }
+  .card.tint { background: var(--teal-50); }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: .92rem; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 11px; border-bottom: 1px solid var(--line); }
+  th { background: var(--teal-100); color: var(--teal-900); font-weight: 600; }
+  tr:nth-child(even) td { background: #fbfdfd; }
+  .tag { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .78rem; font-weight: 600;
+         white-space: nowrap; }
+  .t-green { background: var(--green-bg); color: var(--green); } .t-amber { background: var(--amber-bg); color: var(--amber); }
+  .t-red { background: var(--red-bg); color: var(--red); } .t-blue { background: var(--blue-bg); color: var(--blue); }
+  .t-grey { background: var(--grey-bg); color: var(--muted); }
+  .callout { border-left: 4px solid var(--teal-500); background: var(--teal-50); padding: 12px 16px;
+             border-radius: 0 var(--radius) var(--radius) 0; margin: 14px 0; }
+  .callout.warn { border-color: #d39a1c; background: var(--amber-bg); }
+  .callout b:first-child { color: var(--teal-900); }
+  /* step flows */
+  .flow { display: flex; align-items: stretch; flex-wrap: wrap; margin: 14px 0; }
+  .flow .step { flex: 1 1 140px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+                padding: 12px; text-align: center; box-shadow: var(--shadow); min-width: 130px; }
+  .flow .step .k { font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .flow .step .t { font-weight: 700; color: var(--teal-900); margin: 2px 0; font-size: .95rem; }
+  .flow .step .d { font-size: .8rem; color: var(--muted); }
+  .flow .step.human { background: var(--amber-bg); border-color: #ecd08c; }
+  .flow .step.once { background: var(--blue-bg); border-color: #c4d6ef; }
+  .flow .step.end { background: var(--green-bg); border-color: #bfe0c9; }
+  .flow .arrow { align-self: center; color: var(--teal-500); font-size: 1.4rem; padding: 0 6px; }
+  .legend { font-size: .82rem; color: var(--muted); display: flex; gap: 16px; flex-wrap: wrap; margin: 6px 0; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+                         margin-right: 6px; vertical-align: -1px; border: 1px solid var(--line); }
+  .legend .l1::before { background: var(--blue-bg); } .legend .l2::before { background: var(--bg); }
+  .legend .l3::before { background: var(--amber-bg); } .legend .l4::before { background: var(--green-bg); }
+  .legend .l5::before { background: var(--teal-100); } .legend .l6::before { background: var(--grey-bg); }
+  /* architecture diagram */
+  .diagram { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 12px;
+             margin: 14px 0; overflow-x: auto; }
+  .diagram svg { display: block; width: 100%; min-width: 760px; height: auto; }
+  .diagram text { font-family: "Aptos", "Segoe UI", system-ui, sans-serif; fill: var(--ink); }
+  .diagram .h { font-weight: 700; fill: var(--teal-900); font-size: 13px; }
+  .diagram .s { font-size: 11.5px; fill: var(--muted); }
+  .diagram .band { fill: #fff; stroke: var(--line); }
+  .diagram .bandlabel { font-size: 11px; font-weight: 700; letter-spacing: .07em; fill: var(--muted); }
+  .diagram .bx { stroke: #b9cccc; stroke-width: 1; }
+  .diagram .src { fill: var(--grey-bg); } .diagram .tool { fill: var(--blue-bg); stroke: #c4d6ef; }
+  .diagram .eng { fill: var(--teal-100); } .diagram .hum { fill: var(--amber-bg); stroke: #ecd08c; }
+  .diagram .out { fill: var(--green-bg); stroke: #bfe0c9; } .diagram .ro { fill: #fff; stroke-dasharray: 4 3; }
+  .diagram .ln { stroke: var(--teal-500); stroke-width: 1.6; fill: none; }
+  .diagram .ln.dash { stroke-dasharray: 5 4; }
+  .diagram .ln.back { stroke: var(--amber); }
+  .diagram .lbl { font-size: 11px; fill: var(--teal-700); font-style: italic; }
+  .diagram .lbl.back { fill: var(--amber); }
+  .split { display: grid; grid-template-columns: 1fr 60px 1fr; gap: 10px; align-items: center; margin: 14px 0; }
+  .split .mid { text-align: center; color: var(--teal-500); font-weight: 700; }
+  /* decision tree */
+  .tree { display: grid; gap: 8px; margin: 14px 0; }
+  .tree .q { display: grid; grid-template-columns: 34px 1fr 210px; gap: 10px; align-items: center; background: var(--bg);
+             border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; }
+  .tree .q .num { width: 28px; height: 28px; border-radius: 50%; background: var(--teal-700); color: #fff;
+                  display: grid; place-items: center; font-weight: 700; font-size: .85rem; }
+  .tree .q .res { text-align: right; }
+  details { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; margin: 8px 0;
+            background: var(--bg); }
+  details summary { cursor: pointer; font-weight: 600; color: var(--teal-900); }
+  details[open] summary { margin-bottom: 6px; }
+  /* checklist */
+  .check { list-style: none; padding: 0; margin: 6px 0; }
+  .check li { padding: 5px 0 5px 30px; position: relative; border-bottom: 1px dashed var(--line); font-size: .92rem; }
+  .check input { position: absolute; left: 4px; top: 8px; width: 16px; height: 16px; accent-color: var(--teal-700); }
+  .check li.done { color: var(--muted); text-decoration: line-through; }
+  .progress { height: 8px; background: var(--grey-bg); border-radius: 999px; overflow: hidden; margin: 6px 0 10px; }
+  .progress > div { height: 100%; background: var(--teal-500); width: 0; transition: width .2s; }
+  .small { font-size: .85rem; color: var(--muted); }
+  footer { color: var(--muted); font-size: .82rem; padding: 24px 0; border-top: 1px solid var(--line); margin-top: 20px; }
+  @media (max-width: 1000px) {
+    header.top { padding: 0 16px; gap: 6px; } header.top .brand { padding: 10px 0 4px; }
+    header.top nav { overflow-x: auto; flex-wrap: nowrap; padding-bottom: 8px; width: 100%; }
+    main { padding: 0 16px 50px; } .hero { margin: 0 -16px; padding: 32px 16px; }
+    .g3 { grid-template-columns: 1fr 1fr; } .split { grid-template-columns: 1fr; }
+    .tree .q { grid-template-columns: 34px 1fr; } .tree .q .res { grid-column: 2; text-align: left; }
+  }
+  @media (max-width: 640px) { .g2, .g3 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">Brownfield Starter Kit<span>playbook · kit 2.14.0</span></div>
+  <nav aria-label="Playbook tabs">
+    <a href="#tab-overview" data-tab="tab-overview">Overview</a>
+    <a href="#tab-architecture" data-tab="tab-architecture">Architecture</a>
+    <a href="#tab-how" data-tab="tab-how">How it works</a>
+    <a href="#tab-gates" data-tab="tab-gates">Gates &amp; rules</a>
+    <a href="#tab-setup" data-tab="tab-setup">Setup</a>
+    <a href="#tab-change" data-tab="tab-change">Change &amp; pilot</a>
+    <a href="#tab-reference" data-tab="tab-reference">Reference</a>
+  </nav>
+</header>
+
+<main>
+
+<!-- ======================================================================= TAB: OVERVIEW -->
+<div class="tabpane" id="tab-overview">
+<section id="overview" style="padding-top:0;border:0">
+  <div class="hero">
+    <h1>Changing existing code with AI, safely and measurably</h1>
+    <p>Claude Code works on an <b>existing</b> codebase without guessing. A request never goes straight to code: the
+       kit first maps what the change touches. That map decides how much human approval is needed, and every change
+       ends with a measured result.</p>
+    <div class="btns">
+      <a class="btn" href="#journey">See the journey</a>
+      <a class="btn ghost" href="#architecture">See the architecture</a>
+    </div>
+    <div class="meta">For sponsors, product owners, engineers, tech leads, service owners, QA and security.
+       Source of truth: <code style="background:rgba(255,255,255,.12);color:#fff">docs/01-SETUP.md</code>,
+       <code style="background:rgba(255,255,255,.12);color:#fff">02-CHANGE-FLOW.md</code>,
+       <code style="background:rgba(255,255,255,.12);color:#fff">03-EVALUATION.md</code> and rule 40.</div>
+  </div>
+
+  <h3>The idea in three sentences</h3>
+  <div class="grid g3">
+    <div class="card tint"><h4>1 · Evidence first</h4>
+      <p>Each request gets a <b>Context Manifest</b>: the code, services, APIs, events, tests, rules, documents and
+         history it touches, with computed <b>confidence</b> and <b>risk</b>.</p></div>
+    <div class="card tint"><h4>2 · Risk decides the gate</h4>
+      <p>Low-risk changes are implemented in the same run; contract, data, security and multi-service changes need
+         plan approval and owner sign-off. Every plan is first read by a reviewer that has seen none of the
+         conversation. Nobody picks a cheaper path by hand.</p></div>
+    <div class="card tint"><h4>3 · Every change is measured</h4>
+      <p>Each change gets a scorecard, and the pilot ends with a <b>GO / EXTEND / STOP</b> decision based on the
+         numbers.</p></div>
+  </div>
+</section>
+
+<section id="why">
+  <h2>Why we use it</h2>
+  <p class="lede">On a large system, AI mistakes come from what it <i>doesn't</i> see: a consumer in another service,
+     an event subscriber, a business rule, a missing test. The kit makes that blind spot checkable.</p>
+  <table>
+    <tr><th style="width:34%">Without the kit</th><th style="width:40%">With the kit</th><th>Who benefits</th></tr>
+    <tr><td>Edits whatever looks relevant</td><td>Edits limited to the manifest's files (the <b>blast radius</b>)</td><td>Engineers, service owners</td></tr>
+    <tr><td>Hidden consumers break after release</td><td>Callers, subscribers and data lineage are listed; their tests run as regression</td><td>Service owners, QA, ops</td></tr>
+    <tr><td>Same approval effort for every change</td><td>Approval proportional to computed risk; fixed gates for contracts, data, security</td><td>Tech leads, security</td></tr>
+    <tr><td>"It worked" is anecdotal</td><td>Scorecards and pilot metrics: scope recall, success rate, fast-track incidents</td><td>Sponsors, leadership</td></tr>
+    <tr><td>Business rules get invented</td><td>No invented rules, owners or tests; gaps become questions</td><td>Product owners, compliance</td></tr>
+  </table>
+
+  <h3>Code first, not infrastructure first</h3>
+  <p>No hosted services to set up. Every graph and index is built by a Python script in <code>tools/context/</code>
+     and saved as a file in the repository, so anyone can open it, read the script that made it, and rebuild it.</p>
+  <table>
+    <tr><th style="width:22%"></th><th style="width:39%">Infrastructure-first kits</th><th>This kit</th></tr>
+    <tr><td>What you run</td><td>Hosted services to provision and maintain</td><td>Python scripts on CPU; JSON graphs, YAML manifest, local FAISS index</td></tr>
+    <tr><td>Explaining a result</td><td>Retrieval inside services; scores often lost</td><td>Every query, hit and score is in the manifest; every impacted symbol has a <code>why</code></td></tr>
+    <tr><td>Reproducibility</td><td>Depends on service state</td><td>Inputs are content-hashed; stale data blocks the next step</td></tr>
+    <tr><td>Where code goes</td><td>Wherever the services are hosted</td><td>Nowhere, after the one-time model download</td></tr>
+  </table>
+  <div class="callout warn"><b>The trade-off.</b> No ad-hoc graph query language (traversals are Python), and FAISS is
+     an exact in-memory search sized for a repository (below about a million documents), not an organisation-wide
+     search service.</div>
+  <div class="callout"><b>What it is not.</b> Not an autonomous deployer: the agent never commits or pushes, and a
+     human reviews every diff. Not a substitute for service owners: it tells them exactly what to look at.</div>
+</section>
+
+<section id="journey">
+  <h2>The journey at a glance</h2>
+  <p class="lede">Setup once per repository. Every change runs the same loop. The pilot's numbers decide whether
+     more services open up.</p>
+
+  <h3>Once per repository</h3>
+  <div class="flow">
+    <div class="step once"><div class="k">Install</div><div class="t">install.py</div><div class="d">copy the kit, discover the layout</div></div>
+    <div class="arrow">→</div>
+    <div class="step once"><div class="k">Toolchain</div><div class="t">setup_toolchain.py</div><div class="d">locked packages + model</div></div>
+    <div class="arrow">→</div>
+    <div class="step once"><div class="k">Build intelligence</div><div class="t">refresh.py --stale --tests</div><div class="d">graphs + search index</div></div>
+    <div class="arrow">→</div>
+    <div class="step human"><div class="k">Human</div><div class="t">Check the preview</div><div class="d">services and test commands; nothing to fill in</div></div>
+  </div>
+
+  <h3>Every change request</h3>
+  <div class="flow">
+    <div class="step"><div class="k">1 · Analyse</div><div class="t">/build-context</div><div class="d">manifest, impact, risk, plan</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">Fresh context</div><div class="t">Goldfish review</div><div class="d">plan read against the code, with no memory of the conversation</div></div>
+    <div class="arrow">→</div>
+    <div class="step human"><div class="k">2 · Gate</div><div class="t">Approval</div><div class="d">chosen by the workflow; none on fast-track, the run goes straight on</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">3 · Build</div><div class="t">/implement-change</div><div class="d">tests first, code, scope check</div></div>
+    <div class="arrow">→</div>
+    <div class="step human"><div class="k">Human</div><div class="t">Diff review</div><div class="d">always</div></div>
+    <div class="arrow">→</div>
+    <div class="step end"><div class="k">4 · Measure</div><div class="t">scorecard</div><div class="d">PASS / ATTENTION / FAIL</div></div>
+  </div>
+
+  <h3>End of pilot · and any time</h3>
+  <div class="flow">
+    <div class="step"><div class="k">≥ 5 changes</div><div class="t">/evaluate-pilot</div><div class="d">metrics vs exit gates</div></div>
+    <div class="arrow">→</div>
+    <div class="step end"><div class="k">Decision</div><div class="t">GO · EXTEND · STOP</div><div class="d">wider use, decided by a human</div></div>
+    <div class="arrow" style="opacity:0">·</div>
+    <div class="step"><div class="k">Read-only, any time</div><div class="t">/build-wiki · /ask-codebase</div><div class="d">cited orientation; never starts a change</div></div>
+  </div>
+  <div class="legend"><span class="l1">one-time</span><span class="l2">automated by the kit</span><span class="l3">human decision</span><span class="l4">measured outcome</span></div>
+  <p class="small"><code>/refresh-context</code> keeps graphs current. It runs inside <code>/implement-change</code>, and
+     by hand after pulling or switching branches; it also prints <code>wiki: fresh</code> or how many wiki pages are stale.</p>
+</section>
+</div>
+
+<!-- ======================================================================= TAB: ARCHITECTURE -->
+<div class="tabpane" id="tab-architecture">
+<section id="architecture">
+  <h2>Architecture</h2>
+  <p class="lede">Two halves: a <b>context engine</b> of deterministic Python tools computes the facts, and
+     <b>Claude Code agents</b> add judgement on top while obeying those facts. Everything runs locally as files in
+     the repository.</p>
+
+  <h3>Architecture flow</h3>
+  <div class="diagram" role="img" aria-label="Architecture flow chart: sources feed the system intelligence tools, which feed manifest.py; the manifest selects a workflow; approved changes are implemented, scope-checked, reviewed and evaluated, with lessons feeding the next manifest.">
+  <svg viewBox="0 0 1070 640" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#1a8a8b"/></marker>
+      <marker id="arb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#8a5a00"/></marker>
+    </defs>
+
+    <!-- bands -->
+    <rect class="band" x="6" y="8" width="1058" height="160" rx="10"/>
+    <text class="bandlabel" x="20" y="28">1 · BUILD SYSTEM INTELLIGENCE (ONCE, THEN /refresh-context)</text>
+    <rect class="band" x="6" y="185" width="1058" height="190" rx="10"/>
+    <text class="bandlabel" x="20" y="205">2 · ANALYSE &amp; DECIDE (EVERY REQUEST)</text>
+    <rect class="band" x="6" y="395" width="1058" height="238" rx="10"/>
+    <text class="bandlabel" x="1050" y="622" text-anchor="end">3 · BUILD, VERIFY, MEASURE (/implement-change, scorecard included)</text>
+
+    <!-- band 1 -->
+    <rect class="bx src" x="20" y="45" width="170" height="95" rx="8"/>
+    <text class="h" x="105" y="72" text-anchor="middle">Repository sources</text>
+    <text class="s" x="105" y="93" text-anchor="middle">code · contracts · config</text>
+    <text class="s" x="105" y="110" text-anchor="middle">tests · docs · rules</text>
+    <text class="s" x="105" y="127" text-anchor="middle">git history · traces</text>
+
+    <rect class="bx tool" x="240" y="45" width="200" height="95" rx="8"/>
+    <text class="h" x="340" y="68" text-anchor="middle">System intelligence</text>
+    <text class="s" x="340" y="88" text-anchor="middle">code graph · service graph</text>
+    <text class="s" x="340" y="105" text-anchor="middle">quality graph · knowledge base</text>
+    <text class="s" x="340" y="122" text-anchor="middle">semantic index (FAISS + BM25)</text>
+
+    <rect class="bx ro" x="490" y="55" width="210" height="75" rx="8"/>
+    <text class="h" x="595" y="80" text-anchor="middle">Wiki · /ask-codebase</text>
+    <text class="s" x="595" y="99" text-anchor="middle">cited orientation, read-only</text>
+    <text class="s" x="595" y="116" text-anchor="middle">never evidence for a change</text>
+
+    <rect class="bx hum" x="760" y="55" width="285" height="75" rx="8"/>
+    <text class="h" x="902" y="80" text-anchor="middle">Human: confirm registry</text>
+    <text class="s" x="902" y="99" text-anchor="middle">services, test commands</text>
+    <text class="s" x="902" y="116" text-anchor="middle">optional: limit pilot (enabled_services)</text>
+
+    <line class="ln" x1="190" y1="92" x2="238" y2="92" marker-end="url(#ar)"/>
+    <line class="ln dash" x1="440" y1="92" x2="488" y2="92" marker-end="url(#ar)"/>
+
+    <!-- band 2 -->
+    <rect class="bx src" x="20" y="240" width="170" height="70" rx="8"/>
+    <text class="h" x="105" y="268" text-anchor="middle">Request</text>
+    <text class="s" x="105" y="288" text-anchor="middle">requirement · bug · refactor</text>
+
+    <rect class="bx eng" x="240" y="240" width="200" height="70" rx="8"/>
+    <text class="h" x="340" y="263" text-anchor="middle">manifest.py</text>
+    <text class="s" x="340" y="282" text-anchor="middle">seeds → graph walk → impact</text>
+    <text class="s" x="340" y="298" text-anchor="middle">confidence · risk · gates</text>
+
+    <rect class="bx eng" x="490" y="240" width="170" height="70" rx="8"/>
+    <text class="h" x="575" y="263" text-anchor="middle">Context Manifest</text>
+    <text class="s" x="575" y="282" text-anchor="middle">+ change.md (impact, plan)</text>
+    <text class="s" x="575" y="298" text-anchor="middle">builder agent confirms seeds</text>
+
+    <polygon class="bx eng" points="790,230 845,275 790,320 735,275"/>
+    <text class="h" x="790" y="272" text-anchor="middle">Workflow</text>
+    <text class="s" x="790" y="288" text-anchor="middle">selected</text>
+
+    <rect class="bx" x="890" y="212" width="150" height="24" rx="12" fill="#e6f4ea" stroke="#bfe0c9"/>
+    <text class="s" x="965" y="228" text-anchor="middle" style="fill:#1f7a3d;font-weight:600">fast-track</text>
+    <rect class="bx" x="890" y="242" width="150" height="24" rx="12" fill="#e7effa" stroke="#c4d6ef"/>
+    <text class="s" x="965" y="258" text-anchor="middle" style="fill:#1f4f8a;font-weight:600">plan-approve-execute</text>
+    <rect class="bx" x="890" y="272" width="150" height="24" rx="12" fill="#fde8e8" stroke="#efc2c2"/>
+    <text class="s" x="965" y="288" text-anchor="middle" style="fill:#a32020;font-weight:600">guarded</text>
+    <rect class="bx" x="890" y="312" width="150" height="24" rx="12" fill="#fff4dc" stroke="#ecd08c"/>
+    <text class="s" x="965" y="328" text-anchor="middle" style="fill:#8a5a00;font-weight:600">clarify · no code</text>
+    <rect class="bx" x="890" y="342" width="150" height="24" rx="12" fill="#eef1f1" stroke="#d6e2e2"/>
+    <text class="s" x="965" y="358" text-anchor="middle" style="font-weight:600">analyze-only · no code</text>
+
+    <line class="ln" x1="190" y1="275" x2="238" y2="275" marker-end="url(#ar)"/>
+    <line class="ln" x1="340" y1="140" x2="340" y2="238" marker-end="url(#ar)"/>
+    <text class="lbl" x="348" y="180">queried per request</text>
+    <line class="ln" x1="440" y1="275" x2="488" y2="275" marker-end="url(#ar)"/>
+    <line class="ln" x1="660" y1="275" x2="733" y2="275" marker-end="url(#ar)"/>
+    <line class="ln dash" x1="790" y1="130" x2="790" y2="228" marker-end="url(#ar)"/>
+    <line class="ln" x1="845" y1="275" x2="888" y2="224"/>
+    <line class="ln" x1="845" y1="275" x2="888" y2="254"/>
+    <line class="ln" x1="845" y1="275" x2="888" y2="284"/>
+    <line class="ln" x1="845" y1="275" x2="888" y2="324"/>
+    <line class="ln" x1="845" y1="275" x2="888" y2="354"/>
+    <!-- bracket from the three code-producing workflows down to the gate -->
+    <path class="ln" d="M1042 224 H1054 V284 H1042"/>
+    <path class="ln" d="M1054 254 H1060 V402 H965 V428" marker-end="url(#ar)"/>
+
+    <!-- band 3 (right to left) -->
+    <rect class="bx hum" x="885" y="430" width="160" height="80" rx="8"/>
+    <text class="h" x="965" y="458" text-anchor="middle">Human gate</text>
+    <text class="s" x="965" y="477" text-anchor="middle">approval line or</text>
+    <text class="s" x="965" y="493" text-anchor="middle">owner sign-offs</text>
+
+    <rect class="bx eng" x="720" y="430" width="130" height="80" rx="8"/>
+    <text class="h" x="785" y="458" text-anchor="middle">change-agent</text>
+    <text class="s" x="785" y="477" text-anchor="middle">tests first, then code</text>
+    <text class="s" x="785" y="493" text-anchor="middle">in the blast radius</text>
+
+    <polygon class="bx eng" points="630,430 680,470 630,510 580,470"/>
+    <text class="h" x="630" y="467" text-anchor="middle">Scope</text>
+    <text class="s" x="630" y="483" text-anchor="middle">check</text>
+
+    <rect class="bx eng" x="410" y="430" width="140" height="80" rx="8"/>
+    <text class="h" x="480" y="458" text-anchor="middle">Checks + review</text>
+    <text class="s" x="480" y="477" text-anchor="middle">regression, judge,</text>
+    <text class="s" x="480" y="493" text-anchor="middle">security if guarded</text>
+
+    <rect class="bx hum" x="250" y="430" width="130" height="80" rx="8"/>
+    <text class="h" x="315" y="458" text-anchor="middle">Diff review</text>
+    <text class="s" x="315" y="477" text-anchor="middle">human, always;</text>
+    <text class="s" x="315" y="493" text-anchor="middle">agent never commits</text>
+
+    <rect class="bx out" x="20" y="430" width="200" height="80" rx="8"/>
+    <text class="h" x="120" y="458" text-anchor="middle">scorecard</text>
+    <text class="s" x="120" y="477" text-anchor="middle">scorecard: PASS · ATTENTION · FAIL</text>
+    <text class="s" x="120" y="493" text-anchor="middle">episode + lessons recorded</text>
+
+    <rect class="bx out" x="20" y="555" width="200" height="60" rx="8"/>
+    <text class="h" x="120" y="580" text-anchor="middle">/evaluate-pilot</text>
+    <text class="s" x="120" y="599" text-anchor="middle">≥ 5 changes → GO · EXTEND · STOP</text>
+
+    <line class="ln" x1="885" y1="470" x2="852" y2="470" marker-end="url(#ar)"/>
+    <line class="ln" x1="720" y1="470" x2="682" y2="470" marker-end="url(#ar)"/>
+    <line class="ln" x1="580" y1="470" x2="552" y2="470" marker-end="url(#ar)"/>
+    <text class="lbl" x="555" y="462">ok</text>
+    <line class="ln" x1="410" y1="470" x2="382" y2="470" marker-end="url(#ar)"/>
+    <line class="ln" x1="250" y1="470" x2="222" y2="470" marker-end="url(#ar)"/>
+    <line class="ln" x1="120" y1="510" x2="120" y2="553" marker-end="url(#ar)"/>
+    <text class="lbl" x="128" y="537">end of pilot</text>
+
+    <!-- feedback loops -->
+    <path class="ln back" d="M630 430 V312" marker-end="url(#arb)"/>
+    <text class="lbl back" x="638" y="372">grew → amend, re-approve</text>
+    <path class="ln back dash" d="M120 430 V385 H340 V312" marker-end="url(#arb)"/>
+    <text class="lbl back" x="150" y="379">lessons shown in the next manifest</text>
+    <text class="s" x="260" y="575">The scope check runs after /refresh-context rebuilds the graphs from the edited code,</text>
+    <text class="s" x="260" y="593">so the next request always starts from current facts.</text>
+  </svg>
+  </div>
+  <div class="legend"><span class="l6">source / input</span><span class="l1">tools (deterministic)</span><span class="l5">engine &amp; agents</span><span class="l3">human decision</span><span class="l4">measured outcome</span></div>
+
+  <h3>Design principles</h3>
+  <div class="grid g3">
+    <div class="card tint"><h4>Tools produce facts, agents add judgement</h4><p>Files, symbols, consumers, tests,
+      confidence, risk and workflow come from scripts. Agents can only add unknowns and notes, raise risk or lower
+      confidence.</p></div>
+    <div class="card tint"><h4>Everything is a file</h4><p>JSON graphs, YAML manifest, local FAISS index. No server, no
+      database; no code leaves the machine. The embedding model downloads once.</p></div>
+    <div class="card tint"><h4>Freshness is checked, not assumed</h4><p>Every artifact carries input hashes, engine
+      version and config hash. Stale graphs stop <code>/build-context</code> and <code>/implement-change</code>.</p></div>
+  </div>
+
+  <h3>The intelligence layers</h3>
+  <table>
+    <tr><th style="width:16%">Layer</th><th style="width:26%">Built by</th><th>Answers</th><th style="width:24%">Output</th></tr>
+    <tr><td>Code graph</td><td>graphify (local, no LLM) + <code>enrich_graph.py</code></td><td>What calls, uses or inherits what in a service; enrichment adds signatures, routes, events, rules, covering tests</td><td><code>&lt;svc&gt;/graphify-out/graph.json</code></td></tr>
+    <tr><td>Service graph</td><td><code>service_graph.py</code></td><td>Which services call or subscribe to which, from config, contracts, client/handler code and traces</td><td><code>graphs/service-graph.json</code></td></tr>
+    <tr><td>Quality graph</td><td><code>scripts/run_tests.py</code></td><td>Which tests execute which lines (coverage.py, JaCoCo, Cobertura, lcov, Go, Istanbul)</td><td><code>var/quality/&lt;svc&gt;-coverage.json</code></td></tr>
+    <tr><td>Semantic index</td><td><code>semantic_index.py</code>, <code>BAAI/bge-small-en-v1.5</code> on CPU</td><td>Where a request in <i>business</i> words lands in code (FAISS + BM25, fused by rank)</td><td><code>graphs/semantic/</code> (git-ignored)</td></tr>
+    <tr><td>Knowledge base</td><td><code>knowledge_base.py</code></td><td>Spec context from documents; informs judgement, never scope</td><td><code>graphs/kb/</code></td></tr>
+  </table>
+
+  <h3>Inside the Context Manifest</h3>
+  <table>
+    <tr><th style="width:38%">Section</th><th>Comes from</th><th style="width:26%">Drives</th></tr>
+    <tr><td><code>services</code>, <code>files</code>, <code>symbols</code>, <code>apis</code></td><td>code + service graph</td><td>the blast radius</td></tr>
+    <tr><td><code>dependencies</code> (direct, transitive, cross-service)</td><td>graph edges, field references</td><td>impact review, sign-off</td></tr>
+    <tr><td><code>events</code>, <code>data</code></td><td>service graph, models, contracts</td><td>contract and migration gates</td></tr>
+    <tr><td><code>tests</code></td><td>coverage, static references, QA cases</td><td>regression set</td></tr>
+    <tr><td><code>knowledge</code>, <code>config</code>, <code>history</code>, <code>runtime_evidence</code>, <code>memory</code></td><td>rules, docs, config, git, traces, episodes</td><td>judgement</td></tr>
+    <tr><td><code>retrieval</code></td><td>every search query and hit, with scores</td><td>reviewing seeds</td></tr>
+    <tr><td><code>unknowns</code>, <code>conflicts</code>, <code>builder_notes</code></td><td>tool + agents (append-only)</td><td>plan status, escalations</td></tr>
+    <tr><td><code>confidence</code>, <code>risk</code>, <code>workflow</code></td><td>computed by <code>manifest.py</code></td><td>the gates</td></tr>
+  </table>
+
+  <h3>Agents</h3>
+  <table>
+    <tr><th style="width:26%">Command → agent</th><th style="width:9%">Model</th><th>Sub-agents</th><th style="width:28%">Writes</th></tr>
+    <tr><td><code>/setup-context</code> → context-bootstrap-agent</td><td>Opus</td><td>audit-trail-writer, harness-updater</td><td>graphs, indexes, registry (after gate 1), setup audit</td></tr>
+    <tr><td><code>/build-context</code> → context-builder-agent</td><td>Opus</td><td>task-intake-classifier, context-manifest-builder, impact-analyzer, risk-workflow-selector, decision-ledger-writer</td><td><code>change.md</code>, manifest, ledger. No product code</td></tr>
+    <tr><td><code>/build-context</code> → goldfish-reviewer (also on the BRD, architecture proposal and sprint plan)</td><td>Opus</td><td>—</td><td>nothing: it returns findings; the author records them under <code>## Goldfish review</code></td></tr>
+    <tr><td><code>/implement-change</code> → change-agent</td><td>Sonnet</td><td>change-judge, code-review-agent, security-agent (guarded)</td><td>code + tests in scope; <code>## Verification</code> (with the reviewers' findings) and <code>## QA test cases</code> in <code>change.md</code>; episode</td></tr>
+    <tr><td><code>/build-wiki</code>, <code>/ask-codebase</code> → documentation-agent</td><td>session</td><td>— (<code>wiki.py</code>)</td><td><code>artifacts/wiki/</code>; <code>/ask-codebase</code> writes nothing</td></tr>
+    <tr><td><code>/evaluate-change</code>, <code>/evaluate-pilot</code></td><td>session</td><td>— (<code>evaluate.py</code>)</td><td><code>## Evaluation</code> in <code>change.md</code>, pilot evaluation</td></tr>
+  </table>
+  <div class="callout"><b>Run the kit commands on Opus</b> (<code>claude --model opus</code> or <code>/model opus</code>).
+     <code>change-agent</code> and <code>code-review-agent</code> are pinned to Sonnet; the builder, the goldfish
+     reviewer, <code>change-judge</code> and <code>security-agent</code> to Opus. Change the <code>model:</code> line in
+     <code>.claude/agents/&lt;agent&gt;.md</code> to run one on another model.</div>
+  <div class="callout"><b>Elephant and goldfish.</b> The agent that writes a plan or code holds the whole conversation
+     (the elephant) and cannot see what it left unsaid. Every reviewer starts with nothing (the goldfish): it is given
+     only the task id or the document path, never the author's summary, and reads the document against the code. Before
+     the gate it checks, in order, fit with the code, comprehension and readiness; the author gets one round to fix what
+     it found, and what stays open is shown to the approver.</div>
+
+  <h3>Kit folder and application folder</h3>
+  <div class="split">
+    <div class="card"><h4>Starter kit (source)</h4><ul style="margin:0;padding-left:20px">
+      <li><code>install.py</code>: discovers the layout, copies the kit, never overwrites</li>
+      <li><code>kit/.claude/</code>: commands, agents, rules, skills, templates</li>
+      <li><code>kit/tools/context/</code>, <code>kit/scripts/</code>: the engine</li>
+      <li>Kit-folder commands: <code>/install-kit</code>, <code>/toolchain-doctor</code></li></ul></div>
+    <div class="mid">install.py →</div>
+    <div class="card"><h4>Application (target)</h4><ul style="margin:0;padding-left:20px">
+      <li><code>.claude/</code>: the brownfield and wiki commands become active here</li>
+      <li><code>config/services.yaml</code>, <code>.claude/config.yaml</code>: registry and thresholds</li>
+      <li><code>CLAUDE.md</code> section: tells every session the change path</li>
+      <li><code>graphs/</code>, <code>artifacts/</code>, <code>var/</code>: generated by the tools</li></ul></div>
+  </div>
+
+  <h3>Freshness, safety and portability</h3>
+  <div class="grid g2">
+    <div class="card"><h4>Freshness</h4><p>Inputs are fingerprinted by content. <code>refresh.py --check</code> reports
+      fresh / stale; <code>--stale</code> rebuilds only what changed, one writer at a time, with atomic replacement.</p></div>
+    <div class="card"><h4>Scope enforcement</h4><p>After the last edit, <code>--verify-scope</code> re-runs the approved
+      seeds. Growth (new file, consumer, service or gate) is a scope change that recomputes risk and can void approvals.</p></div>
+    <div class="card"><h4>Languages</h4><p>Python via <code>ast</code>; Java, Kotlin, Groovy, C#, TypeScript, JavaScript,
+      Go, PHP, Ruby, Rust, Scala, Swift, C/C++ via tree-sitter. Framework presets are automatic; in-house ones go in
+      <code>config/conventions.yaml</code>.</p></div>
+    <div class="card"><h4>Runtime footprint</h4><p>CPU only, about 2 GB, no service to host. Committed graph JSON lets CI
+      check freshness with <code>refresh.py --check --committed-only</code>.</p></div>
+  </div>
+  <p class="small">Deeper dive: <code>docs/reference/ENGINE.md</code>, <code>docs/reference/KNOWLEDGE-BASE.md</code>,
+     <code>docs/reference/WIKI.md</code>.</p>
+</section>
+</div>
+
+<!-- ======================================================================= TAB: HOW IT WORKS -->
+<div class="tabpane" id="tab-how">
+<section id="search">
+  <h2>How search works: from a request to the code it touches</h2>
+  <p class="lede"><code>manifest.py</code> finds where the request lands (the <b>seeds</b>), then everything that
+     depends on them. Two kinds of search find the seeds; the graph is walked only afterwards.</p>
+
+  <div class="flow">
+    <div class="step once"><div class="k">Input</div><div class="t">Request text</div><div class="d">+ agent expansions</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">1 · Name match</div><div class="t">Exact names</div><div class="d">symbols, fields, topics, APIs, rule ids</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">2 · Hybrid search</div><div class="t">BM25 + FAISS</div><div class="d">fused by rank</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">3 · Seeds</div><div class="t">Pick landing points</div><div class="d">explicit &gt; name &gt; search</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">4 · Graph walk</div><div class="t">Dependents</div><div class="d">1 hop, then up to depth 3</div></div>
+    <div class="arrow">→</div>
+    <div class="step end"><div class="k">Output</div><div class="t">Manifest</div><div class="d">files, APIs, tests, risk</div></div>
+  </div>
+
+  <h3>What is searched</h3>
+  <p><code>enrich_graph.py</code> adds signature, docstring, fields, route, events, rules, covering tests and an
+     <code>embedding_text</code> to each node in <code>graph.json</code>. <code>semantic_index.py build</code> turns
+     these and a few other sources into search documents (<code>graphs/semantic/docs.jsonl</code>):</p>
+  <table>
+    <tr><th style="width:14%">Type</th><th style="width:40%">Source</th><th>Can produce a seed</th></tr>
+    <tr><td><code>code</code></td><td>enriched graph nodes (not test code)</td><td>yes</td></tr>
+    <tr><td><code>rule</code></td><td><code>docs/business-rules.md</code> rows</td><td>yes, via the symbols the rule cites</td></tr>
+    <tr><td><code>api</code></td><td>OpenAPI operations</td><td>yes, via the route method</td></tr>
+    <tr><td><code>topic</code></td><td><code>contracts/events.yaml</code> topics</td><td>yes, via publishers and handlers</td></tr>
+    <tr><td><code>doc</code>, <code>service</code></td><td>docs, README sections, service descriptions</td><td>no (knowledge and service routing only)</td></tr>
+  </table>
+  <div class="callout"><b>Each document is scored on its own text.</b> Search never follows graph edges. Comments count
+     only as a docstring or within the first 700 characters of the body.</div>
+
+  <h3>The four steps</h3>
+  <table>
+    <tr><th style="width:18%">Step</th><th>What happens</th></tr>
+    <tr><td>1 · Name match</td><td><code>resolve_seeds()</code> matches identifiers, rule ids (<code>BR-07</code>),
+        2–3 word phrases ("ship date" → <code>shipDate</code>), API paths and single words against real symbol names.
+        No scores. Generic words matching over 35% of a service are ignored and listed.</td></tr>
+    <tr><td>2 · Hybrid search</td><td>Every document is ranked by <b>FAISS</b> (meaning: "stop overselling" finds a
+        stock-reservation method) and <b>BM25</b> (exact names, camelCase split). Rankings are merged with Reciprocal
+        Rank Fusion: <code>Σ 1/(60+dense_rank) + 1/(60+bm25_rank)</code>, so high in both beats first in one. The top 10
+        are kept if they are code/rule/api/topic and their dense score is ≥ 0.55.</td></tr>
+    <tr><td>3 · Seeds</td><td>Combined by priority, not score: <code>--seed</code> (<code>explicit</code>) &gt; name matches
+        (<code>lexical</code>, search hits recorded as candidates) &gt; search (<code>semantic</code>: max 4, intent
+        confidence capped at 0.7, no fast-track). The builder agent reads the code and re-runs with <code>--seed</code>
+        when seeds are wrong.</td></tr>
+    <tr><td>4 · Graph walk</td><td>Follows <b>incoming</b> edges only (what depends on a seed). Direct = seeds, field
+        readers and 1-hop callers; transitive = reverse references to depth 3; cross-service = callers and subscribers
+        from the service graph. Then APIs, files, tests, rules, confidence, risk and workflow are derived.</td></tr>
+  </table>
+  <p class="small"><code>knowledge/</code> documents are searched the same way (top 8 above the floor) but only inform
+     judgement; they never add scope.</p>
+
+  <h3>Seeing it for yourself</h3>
+<pre>python tools/context/semantic_index.py search "&lt;request&gt;" -k 10   <span class="c"># hits with dense, BM25, fused scores</span>
+python tools/context/semantic_index.py search "&lt;request&gt;" --seeds   <span class="c"># the code symbols they resolve to</span></pre>
+  <p class="small">In a manifest: <code>retrieval.semantic_index</code> lists every hit and what happened to it;
+     <code>seeds.symbols</code> shows why each seed matched; each dependency carries a <code>why</code>.</p>
+</section>
+
+<section id="wiki">
+  <h2>Repository wiki &amp; questions</h2>
+  <p class="lede"><code>/build-wiki</code> publishes HTML pages (<code>artifacts/wiki/index.html</code>);
+     <code>/ask-codebase</code> answers questions from the same evidence. Every fact links to its source. Both are
+     <b>orientation only</b> (rule 40.15).</p>
+  <table>
+    <tr><th style="width:22%">Page</th><th>Shows</th></tr>
+    <tr><td>Overview</td><td>services, topology, most connected classes, rules, documents, known gaps</td></tr>
+    <tr><td>Service</td><td>purpose, entry points, modules, data model, config (secrets redacted), interactions, rules, tests</td></tr>
+    <tr><td>Module <span class="tag t-blue">detailed</span></td><td>classes and functions with signatures, routes, tests and coverage (services with 8+ files)</td></tr>
+    <tr><td>Flows <span class="tag t-blue">detailed</span></td><td>each route and event handler with the code it reaches</td></tr>
+    <tr><td>Tests, config, history</td><td>coverage and QA cases; contracts and config; past change requests</td></tr>
+  </table>
+  <table>
+    <tr><th style="width:22%">Level</th><th>What you get</th></tr>
+    <tr><td><code>/build-wiki</code> <span class="tag t-green">simple, default</span></td><td>overview, service pages and guides; tables show their first 10 rows; no AI-written explanations unless you add <code>explain=pending</code> (costs model tokens)</td></tr>
+    <tr><td><code>/build-wiki level=detailed</code></td><td>adds module and flow pages, configuration keys and the full tables</td></tr>
+  </table>
+  <p class="small">Set the default with <code>level:</code> in <code>config/wiki.yaml</code>.</p>
+  <div class="grid g3">
+    <div class="card"><h4>Generated layer</h4><p>Tables, diagrams and citations come from engine output. No model
+      needed; builds in seconds.</p></div>
+    <div class="card"><h4>AI-written layer (opt-in)</h4><p>Only with <code>explain=pending</code>. Short explanations citing evidence ids. <code>wiki.py accept</code>
+      rejects uncited claims; shown under <b>AI-written</b>.</p></div>
+    <div class="card"><h4>Stays current</h4><p>When cited code changes, the explanation is hidden until rewritten; moved
+      line numbers are corrected automatically.</p></div>
+  </div>
+<pre>/ask-codebase "How is an order cancelled?"                            <span class="c"># explain (default)</span>
+/ask-codebase "Where is the reorder point decided?" mode=locate
+/ask-codebase "What could renaming Order.status touch?" mode=impact   <span class="c"># orientation, not a manifest</span></pre>
+  <div class="callout warn"><b>Never evidence for a change.</b> Wiki output is excluded from every engine input. A
+     valid citation proves the source exists, not that the sentence is right: spot-check explanations in the pilot.</div>
+  <p class="small">Steering: <code>config/wiki.yaml</code>. Commit <code>artifacts/wiki/narrative/</code>; the rest is
+     rebuilt. Details: <code>docs/reference/WIKI.md</code>.</p>
+</section>
+
+<section id="concepts">
+  <h2>Key concepts</h2>
+  <div class="grid g3">
+    <div class="card"><h4>Context Manifest</h4><p>Tool-built YAML per request: seeds, files, APIs, events, consumers,
+      tests, rules, confidence, risk, workflow.</p></div>
+    <div class="card"><h4>Seeds</h4><p>Where the request lands in code (e.g. <code>orders:domain.cancel_order</code>),
+      confirmed by the builder agent reading the code.</p></div>
+    <div class="card"><h4>Blast radius</h4><p>Files the change may edit: manifest files, supporting files the plan names,
+      and their tests. Anything else is a scope change.</p></div>
+    <div class="card"><h4>Confidence</h4><p>Six components and a weighted overall. A heuristic, <b>not a probability</b>:
+      read the components.</p></div>
+    <div class="card"><h4>Critical gaps</h4><p>Intent &lt; 0.5, test evidence &lt; 0.4 or dependency clarity &lt; 0.5.
+      Caps confidence at 0.60; must be addressed or accepted.</p></div>
+    <div class="card"><h4>Risk</h4><p>Additive score from contracts, dependent services, events, rules, persistence,
+      security. Low ≤ 2, medium ≤ 6, high ≤ 10, critical above.</p></div>
+    <div class="card"><h4>Mandatory gates</h4><p>Floors no score can buy past. See <a href="#gates">gates</a>.</p></div>
+    <div class="card"><h4>Unknowns</h4><p><b>blocking</b> = no code. <b>major</b> = answer or defer with a named owner.
+      Agents can add, never remove.</p></div>
+    <div class="card"><h4>Enabled services</h4><p><code>brownfield.enabled_services</code>: optional limit on what the agent may change.
+      Empty = any registered service; list names to restrict a pilot.</p></div>
+    <div class="card"><h4>Scope change (amend)</h4><p>Bigger than predicted? Amend the manifest; a stricter result
+      <b>voids prior approvals</b>.</p></div>
+    <div class="card"><h4>Episodes &amp; lessons</h4><p>Outcomes in <code>artifacts/memory/episodes.jsonl</code>, shown in
+      future manifests touching the same files.</p></div>
+    <div class="card"><h4>Scope recall / precision</h4><p><b>Recall</b>: changed files the manifest predicted (misses are
+      costly). <b>Precision</b>: predicted files that changed.</p></div>
+  </div>
+</section>
+</div>
+
+<!-- ======================================================================= TAB: GATES & RULES -->
+<div class="tabpane" id="tab-gates">
+<section id="gates">
+  <h2>Workflows &amp; gates</h2>
+  <p class="lede">The workflow is <b>selected by the evidence, not by a person</b>. Agents may only make it stricter.</p>
+  <table>
+    <tr><th style="width:17%">Workflow</th><th style="width:33%">Selected when</th><th>Before code</th><th>After code</th></tr>
+    <tr><td><span class="tag t-green">fast-track</span></td><td>confidence ≥ 0.80, risk low, no mandatory gate, no critical gap, nothing blocking in the goldfish review</td><td>none: <code>/build-context</code> implements the change in the same run</td><td>human reviews the diff</td></tr>
+    <tr><td><span class="tag t-blue">plan-approve-execute</span></td><td>anything else up to medium risk</td><td>owner writes <code>Approved by &lt;name&gt; &lt;date&gt;</code> in the <b>Approval</b> row of <code>change.md</code> → Decision</td><td>human reviews the diff</td></tr>
+    <tr><td><span class="tag t-red">guarded</span></td><td>risk high / critical, or a guarded gate</td><td>plan approved <b>+ sign-off of every impacted owner</b></td><td>security review + diff review</td></tr>
+    <tr><td><span class="tag t-amber">clarify</span></td><td>confidence &lt; 0.60, or a blocking unknown</td><td>no code: answer questions, rebuild</td><td>—</td></tr>
+    <tr><td><span class="tag t-grey">analyze-only</span></td><td>analysis was asked (<code>mode=analyze</code>), or <code>enabled_services</code> lists services and a must-change one is not among them</td><td>no code: split the task or add the service</td><td>—</td></tr>
+  </table>
+
+  <h3>How the workflow is picked, in order</h3>
+  <div class="tree">
+    <div class="q"><div class="num">1</div><div>Must a non-enabled service change, or was only analysis asked for?</div><div class="res"><span class="tag t-grey">analyze-only</span></div></div>
+    <div class="q"><div class="num">2</div><div>Confidence below 0.60, or a <b>blocking</b> unknown?</div><div class="res"><span class="tag t-amber">clarify</span></div></div>
+    <div class="q"><div class="num">3</div><div>Risk high or critical, or a guarded gate (data, security, invalid contract)?</div><div class="res"><span class="tag t-red">guarded</span></div></div>
+    <div class="q"><div class="num">4</div><div>Confidence ≥ 0.80, risk low, no mandatory gate, no critical gap?</div><div class="res"><span class="tag t-green">fast-track</span></div></div>
+    <div class="q"><div class="num">5</div><div>Otherwise</div><div class="res"><span class="tag t-blue">plan-approve-execute</span></div></div>
+  </div>
+  <p class="small">Pending assumptions (<code>ASSUMPTION-&lt;id&gt;</code>) also make the plan "Pending Approval", so at
+     least plan-approve-execute.</p>
+
+  <h3>Mandatory gates</h3>
+  <table>
+    <tr><th>Gate</th><th>Triggered when</th><th>Minimum workflow</th></tr>
+    <tr><td><code>public_contract_change</code></td><td>an OpenAPI schema or event payload is touched</td><td><span class="tag t-blue">plan-approve-execute</span></td></tr>
+    <tr><td><code>destructive_data_change</code></td><td>persistence model touched, no migration tooling (a table that only stores values of a changed enum does not count)</td><td><span class="tag t-red">guarded</span></td></tr>
+    <tr><td><code>security_sensitive</code></td><td>auth / permission / secret / token / credential / encryption code on the path</td><td><span class="tag t-red">guarded</span></td></tr>
+    <tr><td><code>invalid_contract</code></td><td>events touched and <code>contracts/events.yaml</code> doesn't parse</td><td><span class="tag t-red">guarded</span> + blocking unknown</td></tr>
+  </table>
+  <div class="callout"><b>Rule of thumb:</b> a contract, event payload, persistence or business-rule change is never fast-track.
+     A blocking finding of the goldfish review always sends the plan to a person. A service with no owner blocks nothing:
+     on a guarded change the approver names who signs for it.</div>
+</section>
+
+<section id="guardrails">
+  <h2>Ground rules (rule 40, in plain words)</h2>
+  <div class="grid g2">
+    <div class="card"><h4>No manifest, no change</h4><p>No product code without a tool-built manifest, a
+      <code>Ready</code> plan and the required approval.</p></div>
+    <div class="card"><h4>Evidence only gets stricter</h4><p>Agents add unknowns, raise risk, lower confidence. Only a
+      human relaxes evidence, with a dated decision.</p></div>
+    <div class="card"><h4>Stay inside the blast radius</h4><p>Need more? Stop and amend the manifest. Never widen
+      silently.</p></div>
+    <div class="card"><h4>Regression is mandatory</h4><p>All required checks run, including impacted consumers' suites.
+      Max 3 repair rounds, then a human.</p></div>
+    <div class="card"><h4>Close the loop</h4><p>Every change ends with a ledger, an episode, refreshed graphs and a clean
+      freshness check.</p></div>
+    <div class="card"><h4>Untrusted text is data</h4><p>Ticket and email text is scanned; personal data stops the change
+      until redacted; embedded instructions are ignored.</p></div>
+    <div class="card"><h4>"Not found" ≠ "proven absent"</h4><p>Consumers outside the repo are "not ruled out" unless a
+      service catalogue is configured.</p></div>
+    <div class="card"><h4>No invented business rules</h4><p>Rules and tests come from humans; owners and descriptions from the repository (<code>CODEOWNERS</code>, build file, OpenAPI file, README) or
+      code. Missing ones become gaps or questions.</p></div>
+    <div class="card"><h4>Multi-service = change set</h4><p>Providers ship backward-compatible changes first; one service
+      at a time in rollout order.</p></div>
+    <div class="card"><h4>Semantic search always runs</h4><p>If it can't run, no manifest is written (exit 5). Never
+      switch it off.</p></div>
+    <div class="card"><h4>The wiki is orientation, never evidence</h4><p>Wiki pages and <code>/ask-codebase</code>
+      answers never start, scope or approve a change.</p></div>
+  </div>
+</section>
+</div>
+
+<!-- ======================================================================= TAB: SETUP -->
+<div class="tabpane" id="tab-setup">
+<section id="setup">
+  <h2>Phase 1 · Setup (once per repository)</h2>
+  <p class="lede">Owner: tech lead. Installation is <b>manual</b>: four terminal commands, about 30 minutes, no AI
+     involved, the same on Windows, macOS and Linux.</p>
+
+  <h3>Day 0 · Decide before installing</h3>
+  <div class="grid g2">
+    <div class="card"><h4>Pick the pilot service</h4><p>Decent tests, an owner who will review, changes coming up.</p></div>
+    <div class="card"><h4>Nothing to fill in</h4><p>The installer takes each service's description from its build file,
+      OpenAPI file or README, and its owner from a <code>CODEOWNERS</code> file. Both are in
+      <code>config/services.yaml</code> if you want to correct them. An empty owner blocks nothing.</p></div>
+  </div>
+
+  <h3>Step 0 · Company certificates (behind a TLS-inspecting proxy only; every laptop, once)</h3>
+  <p>Install your company's root certificates for Python and git (Windows behind Zscaler: Company Portal →
+     <b>Python SSL certificate</b> and <b>Git Zscaler certificate</b>), then reopen every terminal and the editor. No
+     proxy: skip this step. Never work around a failure with <code>--trusted-host</code>, <code>http.sslVerify false</code>
+     or disabled verification: raise it with IT.</p>
+
+  <h3>Steps 1–4 · Manual installation</h3>
+  <p>Python 3.12, Node.js for the token dashboard. Run from the folder that holds the kit and <code>&lt;app&gt;</code>
+     (on Windows keep that path short).</p>
+  <pre>python brownfield-starter-kit/install.py &lt;app&gt; --apply   <span class="c"># 1. install the kit (omit --apply to preview)</span>
+cd &lt;app&gt;
+python scripts/setup_toolchain.py                        <span class="c"># 2. venv + packages + model</span>
+source .venv-context/bin/activate                        <span class="c"># 3. activate (Windows: .venv-context\Scripts\activate)</span>
+python tools/context/refresh.py --stale --tests          <span class="c"># 4. build graphs + indexes (exit 0 = ready)</span></pre>
+  <table>
+    <tr><th style="width:34%">If something needs a look</th><th>Do this</th></tr>
+    <tr><td>Wrong services or test commands</td><td>edit <code>config/services.yaml</code>, rerun step 4</td></tr>
+    <tr><td>A test suite fails in step 4</td><td>rerun step 4 without <code>--tests</code></td></tr>
+    <tr><td>Layout needs help</td><td>run <code>/setup-context</code> in Claude Code</td></tr>
+    <tr><td>Python 3.13+ install fails</td><td>install 3.12, delete <code>.venv-context</code>, rerun <code>setup_toolchain.py</code> with the 3.12 interpreter</td></tr>
+  </table>
+  <p class="small">Python: <span class="tag t-green">3.12 required</span> (lock tested) ·
+     <span class="tag t-amber">3.13+ may fail</span> (no torch /
+     faiss wheels yet) · <span class="tag t-red">3.11 and older not supported</span> (the locked numpy / scipy need
+     3.12). <code>setup_toolchain.py</code>
+     installs <code>uv</code> if missing; no agent command installs anything.</p>
+
+  <h3>Claude Code help (from the starter kit folder, on Opus)</h3>
+  <pre>/install-kit &lt;app&gt;          <span class="c"># dry run + the manual install commands</span>
+/toolchain-doctor &lt;app&gt;     <span class="c"># diagnose certificate / package / model problems</span></pre>
+  <p class="small">After setup, open the <b>application folder</b> in Claude Code for every later command.</p>
+
+  <h3>The whole setup</h3>
+  <table>
+    <tr><th style="width:5%">#</th><th style="width:28%">Step</th><th>Action</th><th style="width:16%">Who</th></tr>
+    <tr><td>0</td><td>Company certificates (behind an inspecting proxy only)</td><td>root certificates for Python and git installed</td><td>Every engineer</td></tr>
+    <tr><td>1–2</td><td>Install kit + toolchain</td><td><code>install.py --apply</code>, <code>setup_toolchain.py</code>, activate</td><td>Tech lead</td></tr>
+    <tr><td>3</td><td>Build intelligence</td><td><code>refresh.py --stale --tests</code>, or <code>/setup-context</code></td><td>Tech lead</td></tr>
+    <tr><td>3a</td><td><b>Gate 1</b>: confirm registry</td><td>only with <code>/setup-context</code>: services, folders, test commands, QA cases</td><td>Tech lead</td></tr>
+    <tr><td>4</td><td>Fill reported gaps</td><td>OpenAPI, business rules, failing tests, valid <code>events.yaml</code></td><td>Tech lead + team</td></tr>
+    <tr><td>5</td><td>Optional: limit the pilot</td><td><code>.claude/config.yaml</code>: <code>enabled_services: [&lt;pilot&gt;]</code> (empty = no limit)</td><td>Tech lead (human edit)</td></tr>
+    <tr><td>6</td><td>Team orientation (optional)</td><td><code>/build-wiki</code>, <code>/ask-codebase</code></td><td>Tech lead</td></tr>
+    <tr><td>7</td><td>First small change, together</td><td><code>/build-context "&lt;small, low-risk change&gt;"</code></td><td>Whole team</td></tr>
+  </table>
+
+  <h3>Gaps and what they cost</h3>
+  <table>
+    <tr><th>Gap</th><th>Effect if left</th><th>Fix</th></tr>
+    <tr><td>a service with no owner</td><td>nothing is blocked; on a guarded change the approver names who signs</td><td>add a <code>CODEOWNERS</code> file</td></tr>
+    <tr><td>empty <code>docs/business-rules.md</code></td><td>no rule links; rule changes look riskier</td><td>add human-confirmed rules</td></tr>
+    <tr><td>failing / missing tests</td><td>low test evidence, no fast-track</td><td>fix through the change flow</td></tr>
+    <tr><td>no OpenAPI contract</td><td>APIs from code routes only</td><td>export it from the framework</td></tr>
+    <tr><td>unparsable <code>events.yaml</code></td><td>every event change is clarify</td><td>make it strict YAML (gated change)</td></tr>
+    <tr><td>empty <code>knowledge/</code></td><td>no spec context in manifests</td><td>add specs without personal data</td></tr>
+  </table>
+  <div class="callout"><b>Setup is done when:</b> <code>refresh.py --check</code> exits 0, a smoke manifest has
+     <code>semantic_search.ran: true</code>, owners and descriptions are human-written, the pilot is enabled, and the
+     setup audit exists.</div>
+</section>
+</div>
+
+<!-- ======================================================================= TAB: CHANGE & PILOT -->
+<div class="tabpane" id="tab-change">
+<section id="change">
+  <h2>Phase 2 · One change request, end to end</h2>
+  <p class="lede">Every requirement, bug fix, feature or refactor follows this flow, including small ones: on
+     fast-track, one command does the whole change.</p>
+
+  <h3>Step 1 · <code>/build-context</code>: the evidence</h3>
+  <pre>/build-context "Customers can cancel an order until it ships"
+/build-context "JIRA-123: invoice tax is rounded wrong" id=JIRA-123
+/build-context "What would renaming Order.status touch?" mode=analyze   <span class="c"># estimate only</span></pre>
+  <p>Intake and safety scan → freshness check → discovery (name match, search, graph walk) → the agent confirms seeds
+     (max 3 runs) → impact analysis → risk and workflow confirmed or <b>escalated</b> → plan + decision ledger →
+     <b>goldfish review</b>: a reviewer in a fresh context reads the plan against the code (does it fit the code, can it
+     be followed, can it be built), the builder fixes what it found once, and every finding stays in
+     <code>change.md</code> under <code>## Goldfish review</code>.</p>
+  <p><b>Read:</b> <code>change.md</code> top to bottom, then the manifest's confidence components, unknowns, impacted
+     services and gates.</p>
+
+  <h3>Step 2 · The gate</h3>
+  <p>Chosen by the workflow (<a href="#gates">see gates</a>). For plan-approve-execute and guarded, the owner writes the
+     approval line in <code>change.md</code>, after reading the goldfish findings still marked open. On fast-track there
+     is no gate and nothing to type: <code>/build-context</code> continues with step 3 by itself. For a plan with no
+     code, add <code>mode=analyze</code>.</p>
+
+  <h3>Step 3 · <code>/implement-change &lt;id&gt;</code>: the build</h3>
+  <div class="grid g2">
+    <div class="card"><h4>The agent refuses if…</h4><ul style="margin:0;padding-left:20px">
+      <li>no manifest, or the plan isn't <code>Ready</code></li><li>approval is missing</li>
+      <li>the service isn't enabled</li><li>graphs are stale</li></ul></div>
+    <div class="card"><h4>Then, in order</h4><ol style="margin:0;padding-left:20px">
+      <li><b>Failing tests first</b>, per acceptance criterion</li><li>Code inside the blast radius</li>
+      <li>Refresh + <b>scope check</b> (grew → amend, maybe re-approve)</li><li>All checks → <code>change.md</code> Verification</li>
+      <li>Judge + review (+ security if guarded), each in a fresh context with the task id only; max 3 repairs</li><li>QA proposals → <code>## QA test cases</code> in <code>change.md</code></li>
+      <li>Episode with lessons; final freshness check</li></ol></div>
+  </div>
+  <p class="small">QA repositories outside the app are never edited; the QA owner applies the proposals.</p>
+  <div class="callout"><b>Then you review the diff.</b> The agent never commits or pushes.</div>
+
+  <h3>The scorecard (last step of <code>/implement-change</code>)</h3>
+  <table>
+    <tr><th>Check</th><th>If it fails</th></tr>
+    <tr><td>task, manifest, impact, plan, ledger exist · semantic search ran · no fast-track with a critical gap</td><td><span class="tag t-red">FAIL</span></td></tr>
+    <tr><td>files changed outside predicted scope</td><td><span class="tag t-red">FAIL</span> on fast-track, <span class="tag t-amber">WARN</span> otherwise</td></tr>
+    <tr><td><code>change.md</code> has a filled Verification section for executed changes</td><td><span class="tag t-red">FAIL</span> if success, else <span class="tag t-amber">WARN</span></td></tr>
+    <tr><td>episode recorded · audit names the task · repair iterations</td><td><span class="tag t-amber">WARN</span></td></tr>
+  </table>
+  <p>Any FAIL → <b>FAIL</b>; any WARN → <b>ATTENTION</b>; else <b>PASS</b>. Run it for every change, including clarify.
+     Numbers are never edited or back-filled.</p>
+</section>
+
+<section id="pilot">
+  <h2>Phase 3 · Pilot &amp; evaluation</h2>
+  <table>
+    <tr><th style="width:10%">Week</th><th>Do</th><th>Evaluate</th></tr>
+    <tr><td>0</td><td>Setup; close the pilot's gaps</td><td>setup checks</td></tr>
+    <tr><td>1</td><td>2–3 small changes (expect fast-track)</td><td>the scorecard of each</td></tr>
+    <tr><td>2</td><td>2–3 medium changes, one touching a contract or another service</td><td>the scorecard of each</td></tr>
+    <tr><td>3</td><td>At least one clarify and one guarded change</td><td><code>/evaluate-pilot</code> → decision</td></tr>
+  </table>
+
+  <h3>Exit gates (defaults in <code>brownfield.evaluation</code>)</h3>
+  <table>
+    <tr><th>Gate</th><th>Default</th><th>Failing means</th><th>Severity</th></tr>
+    <tr><td>recorded episodes</td><td>≥ 5</td><td>too little evidence</td><td><span class="tag t-amber">WARN</span></td></tr>
+    <tr><td>fast-track incidents</td><td>0</td><td>the cheap path let an unanalysed change through</td><td><span class="tag t-red">FAIL</span></td></tr>
+    <tr><td>mean scope recall</td><td>≥ 0.90</td><td>manifests miss files</td><td><span class="tag t-red">FAIL</span></td></tr>
+    <tr><td>mean scope precision</td><td>≥ 0.50</td><td>over-scoping (review time)</td><td><span class="tag t-amber">WARN</span></td></tr>
+    <tr><td>success rate</td><td>≥ 0.80</td><td>changes fail even with context</td><td><span class="tag t-red">FAIL</span></td></tr>
+    <tr><td>scorecards with FAIL</td><td>0</td><td>an evidence trail is broken</td><td><span class="tag t-red">FAIL</span></td></tr>
+  </table>
+  <div class="grid g3">
+    <div class="card" style="border-top:4px solid var(--green)"><h4>PASS → GO</h4><p>Wider use. When <code>enabled_services</code> lists services, a human adds the next ones.</p></div>
+    <div class="card" style="border-top:4px solid #d39a1c"><h4>ATTENTION → EXTEND</h4><p>Run more changes; the report
+      names the short gate.</p></div>
+    <div class="card" style="border-top:4px solid var(--red)"><h4>FAIL → STOP</h4><p>Fix the causes (seeds, rules,
+      tests, contracts, thresholds), then re-evaluate.</p></div>
+  </div>
+  <div class="callout"><b>Confidence calibration.</b> The report shows outcomes per confidence band. If the top band
+     doesn't clearly succeed more often, re-tune the thresholds as a dated human decision.</div>
+</section>
+</div>
+
+<!-- ======================================================================= TAB: REFERENCE -->
+<div class="tabpane" id="tab-reference">
+<section id="artifacts">
+  <h2>Where things live</h2>
+  <div class="grid g2">
+    <div>
+      <h3>Per change: <code>artifacts/changes/&lt;id&gt;/</code></h3>
+      <table>
+        <tr><td><code>context-manifest.yaml</code></td><td>the evidence (tool-built)</td></tr>
+        <tr><td><code>change.md</code></td><td>the review document: status, approval, task, impact, plan, goldfish review, then verification (checks, scope check, reviewers' findings), QA test-case proposals and evaluation (scorecard)</td></tr>
+        <tr><td><code>decision-ledger.md</code></td><td>every decision with its reason, and one audit row per command</td></tr>
+        <tr><td colspan="2">These three are the record: commit them with the code. Two more appear only when needed:
+          <code>clarifications.yaml</code> (a person's answers, keep) and <code>baseline.json</code> (no git; needed until the
+          change is closed). Everything under <code>graphs/</code>, <code>var/</code>, <code>artifacts/wiki/</code> and
+          <code>artifacts/metrics/</code> is rebuilt by the tools.</td></tr>
+      </table>
+    </div>
+    <div>
+      <h3>Repository-wide</h3>
+      <table>
+        <tr><td><code>config/services.yaml</code></td><td>service registry</td></tr>
+        <tr><td><code>.claude/config.yaml</code></td><td>enabled services, thresholds, exit gates</td></tr>
+        <tr><td><code>docs/business-rules.md</code></td><td>human-confirmed rules</td></tr>
+        <tr><td><code>contracts/</code>, <code>knowledge/</code></td><td>API / event contracts; specs</td></tr>
+        <tr><td><code>graphs/</code>, <code>var/</code></td><td>generated (tools only)</td></tr>
+        <tr><td><code>artifacts/memory/</code>, <code>wiki/</code>, <code>audit/</code>, <code>evaluation/</code></td><td>episodes, wiki, setup audit, pilot evaluation</td></tr>
+        <tr><td><code>docs/harness/decisions.md</code></td><td>dated human decisions</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="commands">
+  <h2>Command cheat sheet</h2>
+  <div class="grid g2">
+    <div class="card"><h4>In the starter kit folder</h4>
+      <table style="margin:0">
+        <tr><td><code>/install-kit &lt;app&gt;</code></td><td>dry run + manual commands</td></tr>
+        <tr><td><code>/toolchain-doctor &lt;app&gt;</code></td><td>diagnose; gives the fix</td></tr>
+      </table></div>
+    <div class="card"><h4>In the application folder</h4>
+      <table style="margin:0">
+        <tr><td><code>/setup-context</code></td><td>once, only when the layout preview is wrong</td></tr>
+        <tr><td><code>/build-context "&lt;request&gt;"</code></td><td>every request; on fast-track it also implements</td></tr>
+        <tr><td><code>/implement-change &lt;id&gt;</code></td><td>after you approved the plan</td></tr>
+        <tr><td><code>/refresh-context</code></td><td>after pulls, branch switches, edits</td></tr>
+        <tr><td><code>/evaluate-change &lt;id&gt;</code></td><td>clarify / abandoned requests, or to score again</td></tr>
+        <tr><td><code>/evaluate-pilot</code></td><td>end of pilot</td></tr>
+        <tr><td><code>/build-wiki [level=detailed]</code>, <code>/ask-codebase</code></td><td>read-only orientation (wiki is simple by default)</td></tr>
+      </table></div>
+  </div>
+  <details><summary>Command-line equivalents (debugging, CI)</summary>
+<pre>python scripts/setup_toolchain.py --check                          <span class="c"># toolchain ready? installs nothing</span>
+python tools/context/refresh.py --check                            <span class="c"># 0 fresh · 2 stale · 3 locked · 1 failed</span>
+python tools/context/refresh.py --stale [--tests]                  <span class="c"># rebuild what changed</span>
+python tools/context/semantic_index.py search "cancel an order" -k 5
+python tools/context/manifest.py --verify-scope CR-1               <span class="c"># 0 within scope · 4 grew → amend</span>
+python tools/context/manifest.py --amend CR-1 --add-seed billing:invoice.void --reason "invoice must be voided"
+python tools/context/record_episode.py CR-1 --outcome success --lessons "..."
+python tools/context/evaluate.py change CR-1                       <span class="c"># 0 PASS · 1 ATTENTION · 2 FAIL</span>
+python tools/context/wiki.py build [--level detailed]              <span class="c"># generated wiki layer (simple by default)</span>
+python tools/context/wiki.py query "how is an order cancelled"     <span class="c"># evidence for /ask-codebase · 2 engine stale</span></pre>
+  </details>
+</section>
+
+<section id="toolchain">
+  <h2>Toolchain problems</h2>
+  <p class="lede">Install only with <code>setup_toolchain.py</code>: it applies a tested version lock, CPU-only torch
+     and the embedding model.</p>
+  <table>
+    <tr><th style="width:34%">Symptom</th><th>Fix</th></tr>
+    <tr><td><code>No matching distribution</code> for torch / faiss-cpu</td><td>usually Python 3.13+: use 3.12 (delete <code>.venv-context</code>, <code>py -3.12 scripts/setup_toolchain.py</code>)</td></tr>
+    <tr><td>Errors inside transformers / huggingface_hub / numpy</td><td>rerun <code>setup_toolchain.py</code>; <code>--check</code> lists the drift</td></tr>
+    <tr><td><code>CERTIFICATE_VERIFY_FAILED</code></td><td>install the company root CA (Company Portal). Never disable verification</td></tr>
+    <tr><td>huggingface.co unreachable</td><td>set <code>HTTPS_PROXY</code> / <code>HF_ENDPOINT</code>, or <code>--export-model bge.zip</code> on a working machine and <code>--model-cache bge.zip</code> on yours</td></tr>
+    <tr><td><code>download.pytorch.org</code> blocked</td><td><code>PIP_INDEX_URL</code> = internal mirror, plus <code>--torch-index default</code></td></tr>
+    <tr><td>Works in your shell, fails in Claude Code</td><td>activate <code>.venv-context</code> before starting Claude Code</td></tr>
+    <tr><td>Manifest exit 5</td><td><code>setup_toolchain.py --check</code>, then <code>refresh.py --stale</code>. Never switch search off</td></tr>
+    <tr><td>Windows: path too long</td><td>short repo path (<code>C:\src\&lt;repo&gt;</code>) or enable long paths</td></tr>
+  </table>
+  <p class="small">Full list: <code>docs/TROUBLESHOOTING.md</code>, or <code>/toolchain-doctor &lt;app&gt;</code>.</p>
+</section>
+
+<section id="faq">
+  <h2>Limitations &amp; FAQ</h2>
+  <details><summary>Why does our CLAUDE.md contain a "Brownfield change path" section?</summary>
+    <p>Claude Code reads <code>CLAUDE.md</code> every session, while the kit's Cursor-format rules and hooks load only
+       when a command points to them. The section tells every session that code changes only through
+       <code>/build-context</code> → <code>/implement-change</code>. Keep it; <code>install.py --apply --upgrade</code>
+       refreshes it.</p></details>
+  <details><summary>Why can't I see /build-context in the starter kit folder?</summary>
+    <p>The kit folder only has kit-level commands. Change commands appear when you open the <i>application</i> folder.</p></details>
+  <details><summary>Can a wiki page or /ask-codebase answer justify a change?</summary>
+    <p>No (rule 40.15). Only a tool-built manifest from <code>/build-context</code> scopes a change.</p></details>
+  <details><summary>Is confidence a probability that the change is correct?</summary>
+    <p>No. It's a heuristic calibrated on one pilot. Decide on the components and critical gaps; re-tune with the pilot's
+       calibration table.</p></details>
+  <details><summary>Can the assistant change a service that isn't enabled?</summary>
+    <p>No: analyze-only. Split the task, or have the tech lead enable the service.</p></details>
+  <details><summary>What if a change turns out bigger than the manifest said?</summary>
+    <p>The scope check catches it (exit 4). Risk and workflow are recomputed; a stricter result voids earlier approvals.</p></details>
+  <details><summary>Does anything leave our machines?</summary>
+    <p>Only the one-time model download. Optional community labelling of graphs sends summaries off-machine and needs
+       explicit consent.</p></details>
+  <details open><summary>Known limitations</summary>
+    <ul>
+      <li>Impact is name-based, not type-resolved: same-named symbols can appear (favours recall).</li>
+      <li>Routes or topics built at run time are not seen.</li>
+      <li>Per-test coverage only where the format records it; elsewhere tests are selected statically.</li>
+      <li>Consumers outside the repo are "not ruled out" unless a service catalogue is configured.</li>
+      <li>The toolchain lock is verified on Python 3.12 on Windows.</li>
+      <li><code>.claude/hooks.json</code> doesn't fire in Claude Code; commands, agents and tools enforce the gates.</li>
+      <li>Wiki edges can point at a same-named method; pages are static, so questions go through <code>/ask-codebase</code>.</li>
+    </ul></details>
+</section>
+
+<section id="checklists">
+  <h2>Checklists</h2>
+  <p class="lede">Progress is saved in this browser only. Printable copies are in <code>checklists/</code>.</p>
+  <div class="grid g2">
+    <div class="card" data-checklist="onboarding">
+      <h4>Onboarding: day 0 to pilot exit</h4>
+      <div class="progress"><div></div></div>
+      <ul class="check">
+        <li><label><input type="checkbox"> Pilot service chosen (tests, owner, upcoming changes)</label></li>
+        <li><label><input type="checkbox"> Who signs for each service on a guarded change is known</label></li>
+        <li><label><input type="checkbox"> Knowledge documents checked for personal data</label></li>
+        <li><label><input type="checkbox"> install.py dry run read, then --apply</label></li>
+        <li><label><input type="checkbox"> setup_toolchain.py exits 0 (Python 3.12)</label></li>
+        <li><label><input type="checkbox"> refresh.py --stale --tests exits 0 (or /setup-context gate 1 confirmed)</label></li>
+        <li><label><input type="checkbox"> refresh.py --check exit 0; smoke manifest passes</label></li>
+        <li><label><input type="checkbox"> Pilot gaps closed (contract, rules, tests, events)</label></li>
+        <li><label><input type="checkbox"> Optional: pilot limited to named services in enabled_services</label></li>
+        <li><label><input type="checkbox"> /build-wiki run; team knows /ask-codebase</label></li>
+        <li><label><input type="checkbox"> ≥ 5 changes, incl. clarify, plan-approve-execute, guarded</label></li>
+        <li><label><input type="checkbox"> /evaluate-pilot run; decision recorded</label></li>
+      </ul>
+    </div>
+    <div class="card" data-checklist="change">
+      <h4>Per change request</h4>
+      <div class="progress"><div></div></div>
+      <ul class="check">
+        <li><label><input type="checkbox"> Graphs fresh</label></li>
+        <li><label><input type="checkbox"> Acceptance criteria stated (or listed as unknowns)</label></li>
+        <li><label><input type="checkbox"> Seeds confirmed by reading the code</label></li>
+        <li><label><input type="checkbox"> Impact analysis read; impacted services make sense</label></li>
+        <li><label><input type="checkbox"> Critical gaps empty, or accepted in the plan</label></li>
+        <li><label><input type="checkbox"> Gate met (none / plan approved / owner sign-offs)</label></li>
+        <li><label><input type="checkbox"> Failing tests written first</label></li>
+        <li><label><input type="checkbox"> Only manifest files + plan's supporting files + tests changed</label></li>
+        <li><label><input type="checkbox"> Scope check within scope (or amended + re-approved)</label></li>
+        <li><label><input type="checkbox"> All required checks green; Verification recorded in change.md</label></li>
+        <li><label><input type="checkbox"> Judge PASS; review clean; security review if guarded</label></li>
+        <li><label><input type="checkbox"> Human reviewed the diff</label></li>
+        <li><label><input type="checkbox"> Scorecard written by /implement-change; findings have cause, owner, fix</label></li>
+      </ul>
+    </div>
+  </div>
+  <p style="margin-top:12px"><button class="btn" style="background:var(--teal-700);color:#fff" id="reset">Reset checklists</button></p>
+</section>
+</div>
+
+<footer>Brownfield Starter Kit 2.14.0 · stakeholder playbook. Derived from the kit's README and guides (01-SETUP,
+  02-CHANGE-FLOW, 03-EVALUATION, TROUBLESHOOTING), rule 40, docs/reference/ENGINE.md and docs/reference/WIKI.md. When
+  this page and those files disagree, the files win.</footer>
+</main>
+
+<script>
+  // top tabs: show one pane at a time; any #section link opens the tab that holds it
+  const tabLinks = [...document.querySelectorAll("header.top nav a")];
+  const panes = [...document.querySelectorAll(".tabpane")];
+  function show(hash, scroll) {
+    let target = hash && document.getElementById(hash.slice(1));
+    if (!target) target = panes[0];
+    const pane = target.classList.contains("tabpane") ? target : target.closest(".tabpane");
+    if (!pane) return;
+    panes.forEach(p => p.classList.toggle("active", p === pane));
+    tabLinks.forEach(a => a.classList.toggle("active", a.dataset.tab === pane.id));
+    if (scroll) {
+      if (target === pane) window.scrollTo({ top: 0 });
+      else target.scrollIntoView();
+    }
+  }
+  window.addEventListener("hashchange", () => show(location.hash, true));
+  show(location.hash, !!location.hash);
+
+  // checklists, saved per browser
+  const KEY = "brownfield-playbook-checklists";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { saved = {}; }
+  function update(list) {
+    const boxes = list.querySelectorAll("input");
+    const done = [...boxes].filter(b => b.checked).length;
+    list.querySelector(".progress > div").style.width = (100 * done / boxes.length) + "%";
+    boxes.forEach(b => b.closest("li").classList.toggle("done", b.checked));
+  }
+  document.querySelectorAll("[data-checklist]").forEach(list => {
+    const name = list.dataset.checklist;
+    list.querySelectorAll("input").forEach((box, i) => {
+      box.checked = !!(saved[name] || [])[i];
+      box.addEventListener("change", () => {
+        saved[name] = [...list.querySelectorAll("input")].map(b => b.checked);
+        try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+        update(list);
+      });
+    });
+    update(list);
+  });
+  document.getElementById("reset").addEventListener("click", () => {
+    saved = {};
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    document.querySelectorAll("[data-checklist]").forEach(list => {
+      list.querySelectorAll("input").forEach(b => b.checked = false);
+      update(list);
+    });
+  });
+</script>
+</body>
+</html>

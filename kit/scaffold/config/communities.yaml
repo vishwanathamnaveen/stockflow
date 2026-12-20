@@ -1,0 +1,10 @@
+# Community names in the code graphs (tools/context/community_names.py). Optional: every key has a default; delete
+# what you do not change. The tool names each graphify community from the code in it ("Shipment: persistence +
+# services"); this file only adjusts the wording. It cannot move code between communities.
+# After an edit: python tools/context/community_names.py   (seconds; no graph rebuild needed)
+communities:
+  names: {}                        # rename one community: a class in it -> the name to show. Keyed by the class so
+                                   #   the rename follows that class through rebuilds, e.g.
+                                   #   ProjectResponse: "Project API responses"
+  acronyms: []                     # words written in capitals in the names, e.g. [QC, SLA]
+  layers: {}                       # extra folder or class-name word -> layer label, e.g. {gateway: "integration"}

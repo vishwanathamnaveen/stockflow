@@ -1,0 +1,239 @@
+# 1. Setup: from an empty repo to the first change request
+
+Owner: tech lead. Time: about half a day, including the human decisions. Do it once per repository.
+
+## 0. Prerequisites
+
+| Need | Why | Check |
+|---|---|---|
+| behind a TLS-inspecting proxy only: the company root certificates (Windows behind Zscaler: Company Portal → **Python SSL certificate** and **Git Zscaler certificate**) | pip, uv, the model download and git go through the inspecting proxy | both are installed (starter kit README, Corporate proxy), and terminals and the editor were reopened afterwards |
+| Node.js | the token status line and dashboard; without it the installer skips both | `node --version` |
+| Python 3.12 (the locked versions need ≥ 3.12; 3.13+ may lack wheels) | every tool (the code itself can be Java, C#, TypeScript, Go, ... see [LAYOUT-RECIPES.md](LAYOUT-RECIPES.md)) | `python --version` |
+| the service's own build tool (Maven, Gradle, dotnet, npm, go, pytest) | tests + coverage (`test_command`) | it runs from the same shell |
+| git (recommended before the pilot) | change history and commit stamps in manifests, and the record of what each change touched. Without it freshness still works (content hashes), but every change folder carries a content snapshot (`baseline.json`) to find the files it touched | `git rev-parse HEAD` |
+| Claude Code, opened at the **repo root** | `.claude/commands` load only from the folder you open | `/build-context` appears in the command list |
+| ~2 GB disk, CPU only | torch (CPU), sentence-transformers, FAISS | no GPU needed |
+| Internet once (or a proxy / pre-seeded HF cache) | the embedding model `BAAI/bge-small-en-v1.5` downloads on the first index build | after that nothing leaves the machine |
+| Windows: a short repo path, or long paths enabled | graphify cache paths can exceed 260 characters | see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#windows-path-too-long) |
+
+Decide up front: **which service is the pilot** (one service with decent tests and an owner who will review), and
+**who owns each service** (the owner gate forces `guarded` for services without an owner).
+
+## 1. Install the kit
+
+```bash
+python brownfield-starter-kit/install.py /path/to/application            # dry run: discovered layout + file list
+python brownfield-starter-kit/install.py /path/to/application --apply
+```
+
+The path is the application folder: one service, a monorepo, or a folder holding several service folders, a shared
+library and a QA test-case folder side by side. The installer discovers the layout from build files and folders
+(`tools/context/discover.py`: Maven / Gradle modules, npm workspaces, .NET projects and their test projects, Go
+modules, Python packages, shared libraries, QA folders, business-rule tables) and writes `config/services.yaml` and the
+`brownfield:` layout. Each service's `description` is taken from its build file, OpenAPI file or README, and its
+`owner` from a `CODEOWNERS` file when there is one; nothing is left for you to fill in. Re-plan any time with
+`python tools/context/discover.py` (add `--write --force` to regenerate the registry).
+
+What it does:
+
+| Action | Files |
+|---|---|
+| copy (kit-owned) | `.claude/**`, `tools/context/**`, `scripts/{_paths,graphify_all,run_tests,intake-safety-scan}.py`, `tools/context/reference-tests/`, `docs/context-engine/starter-kit/` (these guides; excluded from the knowledge index) |
+| copy only if missing | `config/services.yaml`, `config/conventions.yaml`, `contracts/events.yaml`, `docs/business-rules.md`, `.graphifyignore`, `knowledge/`; Python repos also `pytest.ini`, `.coveragerc` |
+| copy (toolchain) | `tools/context/requirements.txt`, `tools/context/constraints.txt` (the lock), `scripts/setup_toolchain.py` |
+| append missing lines | `.gitignore` (generated artifacts); Python repos: `requirements.txt` (toolchain block; your existing pins are kept and reported) |
+| append a section | `CLAUDE.md` (the brownfield flow, so every session knows it) |
+| stamp | `.claude/brownfield-kit.json` (kit version) |
+
+It reports the languages and build tools it finds. It never overwrites an existing file. Kit files that already exist with other content are listed as
+`keep (differs)`; review them, or rerun with `--upgrade` to take the kit's version. `.claude/config.yaml` is never
+overwritten: if yours has no `brownfield:` block, copy it from `kit/.claude/config.yaml` (or let `/setup-context` do
+it). The installer does not run git; a repository is optional, but put the application under git (`git init`, one
+commit) before the pilot starts: git history then records what each change touched, and change folders stay at three
+files with no `baseline.json` snapshot.
+
+## 2. Toolchain
+
+```bash
+cd /path/to/repo
+python scripts/setup_toolchain.py                 # Windows with several Pythons: py -3.12 scripts/setup_toolchain.py
+. .venv-context/bin/activate                      # Windows: .venv-context\Scripts\activate
+python scripts/setup_toolchain.py --check         # any time later: verify only, installs nothing
+```
+
+The script creates `.venv-context` (Python repos: `--venv <the repo's .venv>`), installs torch from the CPU index,
+then `tools/context/requirements.txt` with `tools/context/constraints.txt`, the exact version of every transitive
+package verified together. That lock is what stops the usual breakage: a bare `pip install -r requirements.txt`
+resolves new `transformers`, `huggingface_hub`, `tokenizers` or `numpy` releases on every machine. It then downloads
+the embedding model once (through the OS certificate store, retrying without Xet) and proves everything offline.
+
+The script installs through [uv](https://docs.astral.sh/uv/), and pip-installs uv once (`--user`) when it is
+missing: the same requirements, the same lock, the same packages, but parallel downloads, one shared cache (a second
+environment takes seconds) and a conflict reported at once instead of hours of backtracking. It also creates the
+environment from an installed Python 3.12 when this `python` is another version. Your pip settings (index-url,
+extra-index-url, cert, proxy) are carried over to uv, and uv trusts the OS certificate store as pip does.
+`--installer pip` forces pip; `--installer uv` fails instead of falling back to pip.
+
+Windows with long paths off (the default): torch puts files 143 characters below the environment, and Python cannot
+open a path over 260 characters. When `<repo>\.venv-context` would be too long, the script creates the environment at
+`%LOCALAPPDATA%\bf-venvs\<repo>-<hash>` instead and prints that path; activate that one. It warns when the repo path
+itself is over 130 characters (graphify, see [Troubleshooting](TROUBLESHOOTING.md#windows-path-too-long)).
+
+No access to huggingface.co? One person who has the model runs `python scripts/setup_toolchain.py --export-model
+bge.zip`; everyone else runs `python scripts/setup_toolchain.py --model-cache bge.zip`. Internal PyPI mirror: set
+`PIP_INDEX_URL` and add `--torch-index default`. Problems: [TROUBLESHOOTING.md](TROUBLESHOOTING.md#toolchain-install).
+
+### What the script runs, as plain commands
+
+Installation is manual: you run `setup_toolchain.py` yourself, never an agent. The script is the recommended manual
+command because it also applies the long-path, certificate and verification steps above. For review, or to run one
+step at a time, these are the commands it stands for (Windows PowerShell, from the application root, uv path;
+`<torch version>` is the `torch==` line of `tools/context/constraints.txt`):
+
+```powershell
+$env:UV_SYSTEM_CERTS = "1"                           # uv trusts the Windows store (Zscaler root); never set
+                                                     # SSL_CERT_FILE to zcer.pem alone: pypi.org would then fail
+uv venv --seed --python 3.12 .venv-context
+$py = ".venv-context\Scripts\python.exe"
+
+# torch alone, CPU build, no dependencies (they come next, pinned by the lock)
+uv pip install --python $py --no-deps "torch==<torch version>" --default-index https://download.pytorch.org/whl/cpu
+
+# the toolchain with the lock; the CPU index line is left out, torch is already in place
+Get-Content tools\context\requirements.txt | Where-Object { $_ -notmatch '^\s*--(extra-)?index-url' } |
+    Set-Content -Encoding utf8 "$env:TEMP\bf-requirements.txt"
+uv pip install --python $py -r "$env:TEMP\bf-requirements.txt" -c tools\context\constraints.txt
+uv pip check --python $py
+
+# the embedding model, once (truststore: Python uses the Windows store for the download)
+& $py -c "import truststore; truststore.inject_into_ssl(); from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5', device='cpu')"
+
+# prove it: imports, pip check, lock drift, model offline, embedding + FAISS smoke, graphify
+& $py scripts\setup_toolchain.py --check
+```
+
+With pip instead of uv: `py -3.12 -m venv .venv-context`, then the same two installs as
+`& $py -m pip install --no-deps "torch==<torch version>" --index-url https://download.pytorch.org/whl/cpu` and
+`& $py -m pip install -r "$env:TEMP\bf-requirements.txt" -c tools\context\constraints.txt`. The result is identical;
+pip is slower and backtracks for a long time on a conflict. Python repos sharing their own `requirements.txt` and
+deep repo paths are handled by the script only: use it there. Never `pip install -r` without `-c` (the lock).
+
+Every later command, and every agent, must use this same `python`. The service's build tool (for `test_command`)
+must work from the same shell; behind a TLS-inspecting proxy the JDK / npm / NuGet may need the company root CA (see
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md)).
+
+## 3. Build the graphs and indexes
+
+```
+python tools/context/refresh.py --stale --tests      # exit 0 = ready; continue at step 4
+```
+
+This builds everything from the layout the installer discovered. It is the setup path for almost every repository.
+
+**Only when the installer's layout is wrong** (services missing or merged, wrong test commands you cannot fix in
+`config/services.yaml`): run `/setup-context` instead. It adds a layout plan you confirm (gate 1), the smoke checks,
+the gap report and an audit file, then does the same build. The rest of this section describes it. Running it
+after a successful `refresh.py` build reports "already set up" and stops.
+
+Open the repo root in Claude Code, from the shell where the toolchain is activated, and run the command below. Steps 1
+and 2 must be done by hand first: `/setup-context` checks them (`setup_toolchain.py --check`) and stops with the
+manual command when they are not.
+
+```
+/setup-context                                   # discover services under brownfield.layout.services_root
+/setup-context docs=/path/to/specs               # also index PDFs / Excel / CSV / notes into knowledge/
+```
+
+The context-bootstrap-agent does the following:
+
+1. **Preflight** (read-only): kit files, Python, interpreter.
+2. **Layout plan**: maps your repo onto the layout the tools read ([LAYOUT-RECIPES.md](LAYOUT-RECIPES.md)) and drafts
+   `config/services.yaml` from disk.
+3. **Gate 1, you**: confirm the service list, the source folders, each service's test command and coverage report
+   (the agent proposes them from the build tool), where QA test cases live, and **one business-language description
+   per service**.
+   Descriptions feed the semantic index: the installer took each from the repository (build file, OpenAPI file,
+   README); correct one here if it is wrong, and never let the agent guess one. Owners come from `CODEOWNERS`; an
+   empty owner blocks nothing, and the approver of a `guarded` change names who signs for that service.
+4. **Scaffold** missing inputs only, and set `brownfield.layout` in `.claude/config.yaml`.
+5. **First build**, stopping at the first failure:
+
+   | Stage | Command | Output |
+   |---|---|---|
+   | a | `python tools/context/service_graph.py` | `graphs/service-graph.json`, `SERVICE_GRAPH.md` |
+   | b | `python scripts/run_tests.py` | `var/quality/<svc>-coverage.json` (each `test_command`; per-test where the format records it) |
+   | c | `python scripts/graphify_all.py` | `<svc>/graphify-out/graph.json` (+ shared library, overall), communities named from their code (`config/communities.yaml` renames one) |
+   | d | `python tools/context/semantic_index.py build` | `graphs/semantic/` (FAISS + BM25) |
+   | e | `python tools/context/knowledge_base.py build` | `graphs/kb/` (only if `knowledge/` has files) |
+   | f | `python tools/context/refresh.py --stale` | `var/context/snapshot.json` |
+
+   Failing test suites are **not fixed** by the agent. They are listed, and their services get
+   `coverage: missing`, which lowers test-evidence confidence.
+6. **Verify**: `refresh.py --check` exits 0, a smoke semantic search, and a smoke manifest in a scratch directory
+   with `semantic_search.ran: true`.
+7. **Audit**: `artifacts/audit/<date>-setup-context.md`.
+
+Without Claude Code, you can run the same stages by hand in the order above. The agent adds the layout plan, gate 1
+and the gap report.
+
+## 4. Fill the gaps the report lists
+
+Each gap lowers manifest confidence for the affected services. Close the ones on your pilot service first.
+
+| Gap | Effect if left | Fix |
+|---|---|---|
+| no OpenAPI contract (`contracts/openapi/<svc>.json\|yaml`) | APIs come from the code's routes only; request / response shapes are read from signatures | export it from the framework (FastAPI `app.openapi()`, springdoc `/v3/api-docs`, Swashbuckle, `@nestjs/swagger`) |
+| a framework without a preset (0 routes / handlers in `conventions.py`) | no API / event / client edges for that service | a preset in `config/conventions.yaml` ([LAYOUT-RECIPES.md](LAYOUT-RECIPES.md#i-a-framework-the-presets-do-not-know)) |
+| coverage without per-test data (JaCoCo, Cobertura, Go) | tests to re-run come from static references | fine for a pilot; per-test needs lcov `TN:` or coverage.py contexts |
+| QA test cases without a `Covers` field | linked only through endpoints in their steps | add traceability (endpoints, `Class.method`) in the test-management tool |
+| empty `docs/business-rules.md` | manifests cannot link code to rules; rule-touching changes look riskier | add rules **a human confirms**, `\| BR-nnn \| rule \| <svc> \`symbol\` \|` |
+| failing / missing test suites | `test_evidence` low, so no fast-track | fix the tests as normal work (through the change flow) |
+| a service with no owner | nothing is blocked; on a `guarded` change the approver names who signs for it | add a `CODEOWNERS` file, or write the owner in `config/services.yaml` |
+| unparsable `contracts/events.yaml` | every event-touching change is `clarify` | make it strict YAML (as a gated contract change) |
+| no `knowledge/` documents | manifests carry no requirement / spec context | add specs with no personal data (see [reference/KNOWLEDGE-BASE.md](reference/KNOWLEDGE-BASE.md)) |
+
+After filling gaps, run `/refresh-context` (or `python tools/context/refresh.py --stale`).
+
+## 5. Optional settings before the first change
+
+- `brownfield.enabled_services`: empty by default, which restricts nothing: any service in `config/services.yaml`
+  can be changed through the gates. To limit a pilot to named services, list them:
+
+  ```yaml
+  # .claude/config.yaml
+  brownfield:
+    enabled_services: [orders]        # only these can be changed by /implement-change
+  ```
+
+  A change that must touch a service outside the list then gets the `analyze-only` workflow. Split it, or add
+  that service.
+- `brownfield.external_catalog`: point it at a service catalog or API-gateway registry if consumers live outside
+  this repo. Without one, consumers outside the repo are "not ruled out", never "proven absent". It must be a
+  repo-relative YAML/JSON export with a top-level `boundary:` (for example "prod API gateway, all regions") and
+  optionally `as_of:`. Remote URLs are not fetched. A missing file, or one without a boundary, proves nothing.
+- Commit the setup (`.claude/`, `tools/`, `scripts/`, `config/`, `**/graphify-out/graph.json`,
+  `graphs/service-graph.json`), so the whole team and CI share the same graphs. The graph viewers
+  (`graphify-out/graph.html`, `GRAPH_TREE.html`, `*-callflow.html`) and graphify's Markdown wiki
+  (`graphify-out/wiki/`) are git-ignored: `scripts/graphify_all.py` rebuilds them on every refresh. In a repository that already tracks them, stop tracking once with
+  `git rm --cached "**/graphify-out/graph.html" "**/graphify-out/GRAPH_TREE.html" "**/graphify-out/*-callflow.html"`.
+  Then add
+  `python tools/context/refresh.py --check --committed-only` to CI.
+
+## 6. First change request
+
+```
+/build-context "Reject orders whose total is above 1,000,000 cents"
+```
+
+Continue with [02-CHANGE-FLOW.md](02-CHANGE-FLOW.md). For a first run, choose a small, low-risk change on the pilot
+service, so the team sees the whole loop (manifest, fast-track, tests first, scope check, evaluation) before
+anything risky.
+
+## Setup is done when
+
+- [ ] `python tools/context/refresh.py --check` exits 0 (only listed coverage gaps)
+- [ ] smoke manifest exit 0 with `seeds.semantic_search.ran: true` (run the smoke line of
+      [03-EVALUATION.md](03-EVALUATION.md) section 1 yourself)
+- [ ] registry confirmed (services, paths, test commands)
+- [ ] `artifacts/audit/<date>-setup-context.md` exists (only when `/setup-context` was used)
+- [ ] the team has read [02-CHANGE-FLOW.md](02-CHANGE-FLOW.md)

@@ -1,0 +1,23 @@
+# --- brownfield context engine (appended by the starter kit installer)
+__pycache__/
+*.pyc
+.venv/
+var/
+.coverage*
+!.coveragerc
+.pytest_cache/
+**/graphify-out/cache/
+**/graphify-out/20*/
+**/graphify-out/.graphify_root
+# graph viewers: rebuilt from graph.json by scripts/graphify_all.py on every refresh (graph.json stays committed)
+**/graphify-out/graph.html
+**/graphify-out/GRAPH_TREE.html
+**/graphify-out/*-callflow.html
+**/graphify-out/wiki/
+graphs/semantic/
+graphs/kb/
+artifacts/wiki/*
+!artifacts/wiki/narrative/
+.venv-context/
+# --- token dashboard: per-session usage JSON + HTML report (contain prompt text)
+artifacts/metrics/

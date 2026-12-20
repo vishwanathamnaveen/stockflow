@@ -1,0 +1,39 @@
+---
+description: Claude Code starter kit always-on governance
+alwaysApply: true
+---
+
+# Claude Code — Starter Kit Governance
+
+Kit-specific always-on supplement. The repository's `CLAUDE.md` (section "Brownfield change path") is what every session reads; commands are in `.claude/commands/` (index: `.claude/commands/README.md`), agent boundaries in `.claude/scope.yaml`, team guides in `docs/context-engine/starter-kit/`.
+
+## Command spine (12 shipped)
+
+```
+/generate-brd → /propose-architecture → /plan-sprint
+ → /generate-ui-design + /implement-api → /implement-ui
+ → /expand-test-coverage → /run-tests → /run-eval
+ → /close-eval-gaps (loop until fix-queue clear)
+ → /review-changes → /application-summary
+```
+
+## Brownfield path (rule 40)
+
+```
+/build-context <task>  → Context Manifest + impact + risk + workflow + change plan  (artifacts/changes/<id>/)
+  → [gate per workflow: fast-track none | plan-approve-execute: change.md Approval row | guarded: + Owner sign-off row]
+  → /implement-change <id>  → tests + code + refresh/scope check → independent review (change-judge, code review,
+                              security if guarded) + repair loop → ledger + memory
+  → /evaluate-change <id>   → scorecard;  /evaluate-pilot at the end of the pilot
+```
+
+## Human gates
+
+BRD Accepted → plan Approved → test-package Approved → completeness ledger + fix-queue → review.
+
+## Implement note
+
+Existing code, in whatever language and framework the service uses: follow the idioms of the service being changed
+(`graphs/service-graph.json` lists its languages and convention presets). Spring/Next.js per
+`docs/architecture/stack-conventions.md` applies to greenfield projects only (not shipped here). No J2 template render
+pipeline in kit DoD.

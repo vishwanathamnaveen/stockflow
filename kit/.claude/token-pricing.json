@@ -1,0 +1,20 @@
+{
+  "_comment": "USD per 1M tokens. Update when Anthropic prices change. Models are matched by longest 'match' prefix of the model id. cache_write_5m = 1.25x input, cache_write_1h = 2x input; cache_read varies by model. Source: Anthropic pricing, checked 2026-11-18.",
+  "currency": "USD",
+  "models": [
+    { "match": "claude-fable-5-2",  "label": "Fable 5.2",  "input": 8.00,  "output": 40.00, "cache_write_5m": 10.00, "cache_write_1h": 16.00, "cache_read": 0.20 },
+    { "match": "claude-mythos-5-2", "label": "Mythos 5.2", "input": 8.00,  "output": 40.00, "cache_write_5m": 10.00, "cache_write_1h": 16.00, "cache_read": 0.20 },
+    { "match": "claude-fable-5-1",  "label": "Fable 5.1",  "input": 10.00, "output": 50.00, "cache_write_5m": 12.50, "cache_write_1h": 20.00, "cache_read": 0.25 },
+    { "match": "claude-mythos-5-1", "label": "Mythos 5.1", "input": 10.00, "output": 50.00, "cache_write_5m": 12.50, "cache_write_1h": 20.00, "cache_read": 0.25 },
+    { "match": "claude-fable-5",    "label": "Fable 5",    "input": 10.00, "output": 50.00, "cache_write_5m": 12.50, "cache_write_1h": 20.00, "cache_read": 1.00 },
+    { "match": "claude-opus-5-5",   "label": "Opus 5.5",   "input": 4.00,  "output": 20.00, "cache_write_5m": 5.00,  "cache_write_1h": 8.00,  "cache_read": 0.20 },
+    { "match": "claude-opus-5",     "label": "Opus 5",     "input": 5.00,  "output": 25.00, "cache_write_5m": 6.25,  "cache_write_1h": 10.00, "cache_read": 0.50 },
+    { "match": "claude-opus-4",     "label": "Opus 4.x",   "input": 5.00,  "output": 25.00, "cache_write_5m": 6.25,  "cache_write_1h": 10.00, "cache_read": 0.50 },
+    { "match": "claude-sonnet-5-5", "label": "Sonnet 5.5", "input": 2.00,  "output": 10.00, "cache_write_5m": 2.50,  "cache_write_1h": 4.00,  "cache_read": 0.10 },
+    { "match": "claude-sonnet-5",   "label": "Sonnet 5",   "input": 2.00,  "output": 10.00, "cache_write_5m": 2.50,  "cache_write_1h": 4.00,  "cache_read": 0.20 },
+    { "match": "claude-sonnet-4",   "label": "Sonnet 4.x", "input": 3.00,  "output": 15.00, "cache_write_5m": 3.75,  "cache_write_1h": 6.00,  "cache_read": 0.30 },
+    { "match": "claude-haiku-5-5",  "label": "Haiku 5.5",  "input": 0.10,  "output": 0.50,  "cache_write_5m": 0.125, "cache_write_1h": 0.20,  "cache_read": 0.01 },
+    { "match": "claude-haiku-4",    "label": "Haiku 4.5",  "input": 1.00,  "output": 5.00,  "cache_write_5m": 1.25,  "cache_write_1h": 2.00,  "cache_read": 0.10 }
+  ],
+  "fallback": { "label": "unknown model (priced as Opus 5.5)", "input": 4.00, "output": 20.00, "cache_write_5m": 5.00, "cache_write_1h": 8.00, "cache_read": 0.20 }
+}
