@@ -77,6 +77,12 @@ PRESETS: dict[str, dict] = {
                                                   r"\((?P<args>.*)\)$",
                       "topic_in_args": r"(?:topics|queues|destination|value)\s*=\s*\{?\s*\"(?P<topic>[^\"]+)\""}],
     },
+    "mybatis-plus": {
+        "detect": r"\bcom\.baomidou\.mybatisplus\b|@TableName\s*\(",
+        "languages": ["java", "kotlin"],
+        "tables": [{"on": "class_decorator", "match": r"^TableName\((?P<args>.*)\)$",
+                    "table_in_args": r'(?:^\s*|\bvalue\s*=\s*)"(?P<table>[\w.]+)"'}],
+    },
     "jpa": {
         "detect": r"\b(?:javax|jakarta)\.persistence\b", "languages": ["java", "kotlin", "groovy"],
         "tables": [{"on": "class_decorator", "match": r"^Table\((?P<args>.*)\)$", "table_in_args": r"name\s*=\s*\"(?P<table>[^\"]+)\""},
@@ -432,6 +438,10 @@ def class_table(sym, table_rules: list[dict]) -> str | None:
             if not table and args and not rule.get("table_in_args"):
                 table = first_string(args, ("name", "value"))
             if table:
+                if rule.get("preset") == "mybatis-plus" and args and "." not in table:
+                    schema = re.search(r'\bschema\s*=\s*"([\w]+)"', args)
+                    if schema:
+                        return f"{schema[1]}.{table}"
                 return table
             if rule.get("default") == "class":
                 return sym.name

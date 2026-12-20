@@ -36,6 +36,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import enrich_graph  # noqa: E402
+import mybatis  # noqa: E402
 import service_graph as sg  # noqa: E402
 import conventions  # noqa: E402
 import test_cases as qa  # noqa: E402
@@ -1472,6 +1473,13 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                              "schema migration; renaming or removing a value that existing rows hold does. The plan "
                              "states which it is (a rename or removal is escalated to guarded, rule 40.3)")
     touched = data["tables"] + data["stored_values"]
+    mapper_rows = mybatis.impact(graph, primary, direct_syms, touched, index.tables)
+    if mapper_rows:
+        data["mapper_statements"] = mapper_rows
+        uncertain = [r["location"] for r in mapper_rows if r["issues"]]
+        if uncertain:
+            data["notes"].append(f"Verify {len(uncertain)} uncertain mapper statement(s) in source: "
+                                 + ", ".join(uncertain[:3]))
     # code that names a touched table in SQL, directly or through a procedure that writes/reads it: any service, so a
     # second service sharing the table shows up
     all_uses = [u for svc in registry() for u in sql_uses(svc)]
@@ -1881,6 +1889,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     if data["tables"]:
         factors.append((2 if has_migrations else 3, f"persistence model touched ({', '.join(t['table'] for t in data['tables'])})"
                         + ("" if has_migrations else ", no migration tooling")))
+    if any(r["issues"] for r in mapper_rows):
+        factors.append((2, "uncertain SQL or mapper binding requires review"))
+    if any(r["writes"] and r["via"] == "method" for r in mapper_rows):
+        factors.append((2, "changed mapper method writes persisted data"))
     if data["stored_values"]:
         factors.append((1, "stored values of a changed enum: " + ", ".join(
             f"{t['table']} ({t['enum']})" for t in data["stored_values"]) + "; columns unchanged"))
@@ -2310,6 +2322,12 @@ def render_impact(m: dict) -> str:
             out.append(f"  - used by SQL: {', '.join(f'`{u}`' for u in t_['sql_used_by'])}")
         if t_.get("code_uses"):
             out.append(f"  - used by code through SQL: {', '.join(f'`{u}`' for u in t_['code_uses'])}")
+    mapper_rows = m["data"].get("mapper_statements") or []
+    for row in sorted(mapper_rows, key=lambda r: (not r["issues"], r["via"] != "method"))[:5]:
+        details = [f"{k} {', '.join(row[k])}" for k in ("reads", "writes", "entities") if row[k]]
+        out.append(f"- Mapper `{row['location']}` — " + ", ".join(details + row["issues"]))
+    if len(mapper_rows) > 5:
+        out.append(f"- {len(mapper_rows) - 5} more mapper statements in manifest `data.mapper_statements`")
     for c in m["data"].get("sql_calls") or []:
         out.append(f"- `{c['symbol']}` {c['relation']} `{c['object']}` ({c['location']})"
                    + (f", which touches {', '.join(c['reaches'])}" if c.get("reaches") else ""))

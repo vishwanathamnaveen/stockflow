@@ -864,7 +864,7 @@ class SymbolIndex:
         self.handlers: dict[str, str] = {}
         for sym in self.symbols:
             if sym.kind == "class":
-                table = conventions.class_table(sym, table_rules) if table_rules else None
+                table = conventions.class_table(sym, conventions.for_language(table_rules, sym.language)) if table_rules else None
                 if table:
                     self.tables.setdefault(sym.name, table)
                 continue

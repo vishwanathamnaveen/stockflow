@@ -33,8 +33,9 @@ from urllib.parse import urlparse
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mybatis  # noqa: E402
 from common import (CONTEXT_ENGINE_VERSION, GRAPHS, ROOT, TRACES, brownfield_config, data_digest, files_digest, handler_topics, head_commit, load_json,  # noqa: E402
-                    load_openapi, load_yaml, openapi_file, openapi_path_regex, package_dir, publishers, registry,
+                    is_test_path, load_openapi, load_yaml, openapi_file, openapi_path_regex, package_dir, publishers, registry,
                     rel, rest_calls, service_dir, service_excludes, source_files, source_state, symbol_index,
                     write_atomic)
 
@@ -214,18 +215,25 @@ def _runtime(apis: list[dict]) -> tuple[Counter, dict, Counter, list[dict]]:
     return rest, samples, consumed, unmatched
 
 
-def input_files() -> list[Path]:
+def input_files(mappers=None) -> list[Path]:
     files = [ROOT / "config" / "services.yaml", ROOT / "config" / "subscriptions.yaml", ROOT / "contracts" / "events.yaml",
              ROOT / "config" / "conventions.yaml"]
     files += sorted(p for suffix in ("json", "yaml", "yml") for p in (ROOT / "contracts" / "openapi").glob(f"*.{suffix}"))
     files += [ROOT / (registry()[s].get("openapi")) for s in registry() if registry()[s].get("openapi")]
     for service in registry():
-        files += source_files(service_dir(service), exclude=service_excludes(service))
+        for path in source_files(service_dir(service), exclude=service_excludes(service), extra_suffixes=(".xml",)):
+            if path.suffix.lower() == ".xml":
+                if is_test_path(rel(path)) or not path.name.lower().endswith("mapper.xml"):
+                    continue
+                if mappers is not None:
+                    mappers[service].append(path)
+            files.append(path)
     return list(dict.fromkeys(files))
 
 
-def inputs_digest() -> str:
-    return data_digest({"files": files_digest(input_files()), "engine": CONTEXT_ENGINE_VERSION, "inventory": 1, "clients": 2})
+def inputs_digest(mappers=None) -> str:
+    return data_digest({"files": files_digest(input_files(mappers)), "engine": CONTEXT_ENGINE_VERSION,
+                        "inventory": 1, "clients": 2, "mybatis": 1})
 
 
 def freshness() -> dict:
@@ -243,7 +251,8 @@ def freshness() -> dict:
 
 def build() -> dict:
     services = registry()
-    digest = inputs_digest()   # taken before reading: an edit during the build leaves the graph stale, not wrong-fresh
+    mappers = defaultdict(list)
+    digest = inputs_digest(mappers)   # taken before reading: an edit during the build leaves the graph stale, not wrong-fresh
     apis = _apis()
     events, catalogue_checks = load_event_catalogue()
     sub_path = ROOT / "config" / "subscriptions.yaml"
@@ -253,6 +262,11 @@ def build() -> dict:
     routing_declared = bool(subscriptions)
     runtime_rest, samples, runtime_consumed, runtime_unmatched = _runtime(apis)
     edges, checks = [], list(catalogue_checks)
+    statements = []
+    for service, paths in mappers.items():
+        rows, issues = mybatis.collect(service, paths, symbol_index(service), rel)
+        statements.extend(rows)
+        checks.extend(issues)
 
     for prefix, target in _gateway_routes().items():
         edges.append({"type": "gateway_route", "source": "gateway", "target": target,
@@ -380,6 +394,7 @@ def build() -> dict:
                    for name, t in events.items()},
         "edges": edges,
         "dependencies": [{"consumer": c, "provider": p, "channels": sorted(ch)} for (c, p), ch in sorted(depends.items())],
+        "mapper_statements": statements,
         "checks": checks,
     }
 
