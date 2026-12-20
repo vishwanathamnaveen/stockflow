@@ -1212,6 +1212,50 @@ def incomplete_targets() -> list[str]:
     return problems
 
 
+def candidate_symbols(index, candidate):
+    """A ranked label may occur in many index.ts files or overloads."""
+    found = [s for s in index.find(candidate["symbol"]) if not s.is_test
+             and (not candidate.get("file") or s.file == candidate["file"])]
+    line = candidate.get("line")
+    if line:
+        found = [s for s in found if s.start <= line <= s.end]
+    return found if len(found) == 1 else []
+
+
+def linked_review(graph, candidates, seeds, previous):
+    """Use only existing, file-qualified bindings. Do not traverse the repository or add seeds."""
+    anchors = {(s.service, s.file, s.name) for s in seeds}
+    anchors.update((c["service"], c["file"], c["symbol"].split(".")[-1])
+                   for c in candidates[:4] if c.get("file") and not seeds)
+    seen = {s.file for s in seeds} | {c.get("file") for c in candidates}
+    leads = []
+
+    def suggest(service, path, symbol, reason, line=None):
+        if path and path not in seen and len(leads) < 2:
+            seen.add(path)
+            leads.append(dict(service=service, file=path, symbol=symbol, reason=reason, line=line))
+
+    apis = {a["id"]: a for a in graph.get("apis", []) if a.get("source") == "code"}
+    for edge in graph.get("edges", []):
+        if edge["type"] != "rest" or edge.get("api") not in apis or "static" not in edge.get("evidence", []):
+            continue
+        api = apis[edge["api"]]
+        caller, _, client_line = (edge.get("location") or "").rpartition(":")
+        server, _, api_line = (api.get("location") or "").rpartition(":")
+        client, operation = edge.get("client"), api.get("operation_id")
+        if not client or not operation or not client_line.isdigit() or not api_line.isdigit():
+            continue
+        if (api["service"], server, operation.split(".")[-1]) in anchors:
+            suggest(edge["source"], caller, client, "calls " + operation, int(client_line))
+        if (edge["source"], caller, client.split(".")[-1]) in anchors:
+            suggest(api["service"], server, operation, "called by " + client, int(api_line))
+    for row in graph.get("mapper_statements", []):
+        method = row["statement"].split(".")[-1]
+        if row.get("method_file") and (row["service"], row["method_file"], method) in anchors:
+            suggest(row["service"], row["location"].split("#")[0], method, "mapper XML")
+    return (leads + [p for p in previous if p["file"] not in seen])[:5]
+
+
 def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str | None:
     """Require independent direct hits before challenging a weak, inferred service."""
     top = candidates[:3]
@@ -1262,7 +1306,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         local = [c for c in candidates if c["service"] == primary]
         best = max((c["score"] for c in local), default=0.0)
         for c in [c for c in local if c["score"] >= best - 0.10][:4]:   # near-best only; the rest stay candidates
-            for sym in [x for x in index_p.find(c["symbol"]) if not x.is_test]:
+            for sym in candidate_symbols(index_p, c):
                 if sym.key not in {x.key for x in seeds["symbols"]}:
                     seeds["symbols"].append(sym)
                     seeds["evidence"].append({"symbol": sym.label(), "file": sym.file,
@@ -1275,18 +1319,19 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     if not explicit and seeds["source"] == "lexical" and seeds["symbols"] and candidates:
         local = [c for c in candidates if c["service"] == primary]
         seeds["symbols"], seeds["evidence"], seeds["unconfirmed"] = confirm_with_semantic(
-            seeds["symbols"], seeds["evidence"], [index.find(c["symbol"]) for c in local], [c["score"] for c in local],
+            seeds["symbols"], seeds["evidence"], [candidate_symbols(index, c) for c in local], [c["score"] for c in local],
             float((cfg.get("semantic") or {}).get("confirm_band", CONFIRM_BAND)))
     if not explicit and candidates and seeds["symbols"]:
         # The code a task's endpoints execute (graphify call edges from the routes it names) is where it lands when
         # the semantic search ranks it too: two independent signals, at or above min_dense_score.
         floor = float((cfg.get("semantic") or {}).get("min_dense_score", 0.55))
-        ranked = {c["symbol"]: c["score"] for c in candidates if c["service"] == primary and c["score"] >= floor}
+        ranked = {s.key: c["score"] for c in candidates if c["service"] == primary and c["score"] >= floor
+                  for s in candidate_symbols(index, c)}
         entries = [s for s, ev in zip(seeds["symbols"], seeds["evidence"])
                    if s.service == primary and str(ev.get("matched", "")).startswith("task API ")]
         have = {s.key for s in seeds["symbols"]}
         for key, (sym, level, origin) in call_chain(primary, entries, int(cfg.get("call_chain_depth", 3))).items():
-            score = ranked.get(sym.label())
+            score = ranked.get(sym.key)
             if score is not None and key not in have:
                 seeds["symbols"].append(sym)
                 seeds["evidence"].append({"symbol": sym.label(), "file": sym.file,
@@ -1297,13 +1342,14 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         # A field the task names (exactly or as a plain word) is declared by a class; when the semantic search also
         # ranks that class, the declaration is where a validation or shape change lands (two signals).
         floor = float((cfg.get("semantic") or {}).get("min_dense_score", 0.55))
-        ranked = {c["symbol"]: c["score"] for c in candidates if c["service"] == primary and c["score"] >= floor}
+        ranked = {s.key: c["score"] for c in candidates if c["service"] == primary and c["score"] >= floor
+                  for s in candidate_symbols(index, c)}
         named = set(seeds["identifiers"]) | set(seeds["local_identifiers"])
         have = {s.key for s in seeds["symbols"]}
         for cls, fields in sorted(index.class_fields.items()):
             for field_name in sorted(named & set(fields)):
                 for sym in index.find(cls):
-                    score = ranked.get(sym.label())
+                    score = ranked.get(sym.key)
                     if score is not None and not sym.is_test and sym.key not in have:
                         seeds["symbols"].append(sym)
                         seeds["evidence"].append({"symbol": sym.label(), "file": sym.file,
@@ -1315,14 +1361,25 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         # matching cannot tell whether those must change; a consumer the semantic search also ranks at or above
         # min_dense_score is named by two independent signals, so it is a landing point (rule: corroboration).
         floor = float((cfg.get("semantic") or {}).get("min_dense_score", 0.55))
-        ranked = {(c["service"], c["symbol"]): c["score"] for c in candidates if c["score"] >= floor}
+        ranked = {(c["service"], c.get("file"), c["symbol"]): c["score"] for c in candidates if c["score"] >= floor}
         for sym, why in seeds["topic_consumers"]:
-            score = ranked.get((sym.service, sym.label()))
+            score = ranked.get((sym.service, sym.file, sym.label()))
             if score is not None and sym.key not in {s.key for s in seeds["symbols"]}:
                 seeds["symbols"].append(sym)
                 seeds["evidence"].append({"symbol": f"{sym.service}:{sym.label()}", "file": sym.file,
                                           "matched": f"{why}, ranked by the semantic search {score:.2f}"})
     graph = service_graph()
+    if semantic_trace is not None and not explicit:
+        strong = [sym for sym, ev in zip(seeds["symbols"], seeds["evidence"])
+                  if ev["matched"].startswith(("task identifier ", "task API "))]
+        previous = semantic_trace.get("review_only", [])
+        if strong:
+            previous = [p for p in previous if not p.get("reason")]
+        leads = linked_review(graph, candidates, strong, previous)
+        if leads:
+            semantic_trace["review_only"] = leads
+        else:
+            semantic_trace.pop("review_only", None)
 
     # ---- direct: seeds + symbols reading seed identifiers + graphify 1-hop neighbours
     direct: dict[str, dict] = {}
@@ -1982,7 +2039,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         "seeds": {"source": seeds["source"], "explicit_seeds": explicit, "expansions": expansions,
                   "semantic_search": {"ran": bool(ran_semantic), "required": required,
                                       "candidates": len(candidates), "note": semantic_note},
-                  "semantic_candidates": [{k: c[k] for k in ("service", "symbol", "score", "via", "line")
+                  "semantic_candidates": [{k: c[k] for k in ("service", "symbol", "score", "via", "line", "file")
                                            if c.get(k) is not None} for c in candidates[:8]],
                   "symbols": seeds["evidence"], "unconfirmed_word_matches": seeds["unconfirmed"],
                   "identifiers": seeds["identifiers"], "local_identifiers": seeds["local_identifiers"],
@@ -2208,7 +2265,14 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
     if m["seeds"].get("semantic_candidates"):
         out.append(f"- semantic candidates (source `{m['seeds']['source']}`"
                    + (f", expansions: {'; '.join(m['seeds']['expansions'])}" if m["seeds"]["expansions"] else "") + "):")
-        for c in m["seeds"]["semantic_candidates"]:
+        preview = m["seeds"]["semantic_candidates"]
+        if files and any(s["matched"].startswith(("task identifier ", "task API ")) for s in m["seeds"]["symbols"]):
+            # Keep directly named methods visible and trim incidental matches in the discovery preview.
+            named = {s["symbol"].split(".")[-1] for s in m["seeds"]["symbols"]}
+            preview = [c for n, c in enumerate(preview) if n < 3 or c["symbol"].split(".")[-1] in named]
+            if len(preview) < len(m["seeds"]["semantic_candidates"]):
+                out.append("  - More candidates in the manifest")
+        for c in preview:
             location = f" L{c['line']}" if c.get("line") else ""
             via = "" if c["via"].startswith("code ") else f" via {c['via']}"
             out.append(f"  - {c['score']:.2f} `{c['service']}:{c['symbol']}`{location}{via}")
@@ -2216,8 +2280,10 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
     if review:
         out.append("- Inspect only (outside seed selection):")
         for c in review:
-            reason = c.get("call") or f"alternate hit {c['score']:.2f}"
+            reason = c.get("reason") or c.get("call") or f"alternate hit {c['score']:.2f}"
             location = f" L{c['line']}" if c.get("line") else ""
+            if c.get("reason"):
+                location = f" `{c['file']}`" + location
             out.append(f"  - `{c['service']}:{c['symbol']}`{location} — {reason}")
     ss = m["seeds"].get("semantic_search") or {}
     out.append(f"- semantic search (FAISS + BM25): {'ran' if ss.get('ran') else 'not run'}"

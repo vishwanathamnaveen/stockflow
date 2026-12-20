@@ -64,3 +64,50 @@ def test_graph_lookup_preserves_same_name_line_resolution(monkeypatch, tmp_path)
     assert index.for_graph_node("sample.py", {"label": "read()"}).qualname == "A.read"
     assert index.for_graph_node("sample.py", {"label": "read()", "source_location": "L4"}).qualname == "B.read"
     assert not index.for_graph_node("other.py", {"label": "read()"})
+
+
+def test_same_label_keeps_file_identity_and_never_expands_an_ambiguous_match(monkeypatch):
+    docs = [hit(1), hit(2)]
+    for folder, doc in zip(("users", "tasks"), docs):
+        doc["links"][0].update(symbol="index.save", file=f"{folder}/index.ts", line=5)
+    monkeypatch.setattr(si, "settings", lambda: si.DEFAULTS)
+    monkeypatch.setattr(si, "search", lambda *a, **kw: docs)
+    monkeypatch.setattr(si, "_loaded", lambda: (None, docs, {"model": "local"}, None))
+    monkeypatch.setattr(si, "rel", lambda _: "graphs/semantic")
+    candidates, _ = si.seed_search("save")
+    assert [c["file"] for c in candidates] == ["users/index.ts", "tasks/index.ts"]
+    syms = [common.Symbol("orders", c["file"], "save", "function", 5, 7) for c in candidates]
+    index = type("Index", (), {"find": lambda self, label: syms})()
+    assert manifest.candidate_symbols(index, candidates[1]) == syms[1:]
+    assert not manifest.candidate_symbols(index, dict(candidates[0], line=12))
+    assert not manifest.candidate_symbols(index, dict(candidates[0], file=None))
+
+
+def test_ranked_file_family_needs_two_words_and_passes_admission():
+    docs = [hit(i) for i in range(7)]
+    for d, stem in zip(docs, ["OrderHistory", "OrderView", "OrderDetail", "OrderHistoryService",
+                              "OrderHistoryRepo", "OrderHistoryHelper", "OrderHistoryMapper"]):
+        d["links"][0]["file"] = stem + ".java"
+    docs[3]["dense"] = 0.01
+    result = si.review_alternatives(docs[2:], [d["links"][0] for d in docs[:2]], set(), si.DEFAULTS, [])
+    assert [r["file"] for r in result] == ["OrderHistoryRepo.java", "OrderHistoryHelper.java", "OrderHistoryMapper.java"]
+
+
+def test_graph_leads_use_exact_files_and_share_existing_budget():
+    api = dict(id="a", service="api", location="Orders.java:13", operation_id="Orders.save", source="code")
+    edge = dict(type="rest", source="ui", api="a", client="submit", location="ui/index.ts:6", evidence=["static"])
+    row = dict(service="db", statement="org.OrderMapper.update", method_file="OrderMapper.java",
+               location="OrderMapper.xml#update")
+    g = dict(apis=[api], edges=[edge], mapper_statements=[row])
+    client = dict(service="ui", file="ui/index.ts", symbol="index.submit")
+    server = dict(service="api", file="Orders.java", symbol="Orders.save")
+    mapper = dict(service="db", file="OrderMapper.java", symbol="OrderMapper.update")
+    assert not manifest.linked_review(g, [dict(client, file="other/index.ts")], [], [])
+    assert manifest.linked_review(g, [server], [], [])[0]["line"] == 6
+    previous = [{"file": f"{i}.java"} for i in range(5)]
+    result = manifest.linked_review(g, [client, mapper], [], previous)
+    assert len(result) == 5 and [r["file"] for r in result[:2]] == ["Orders.java", "OrderMapper.xml"]
+    assert not manifest.linked_review(g, [client, server], [], [])
+    row["method_file"] = None
+    edge["evidence"] = ["runtime"]
+    assert not manifest.linked_review(g, [client, mapper], [], [])

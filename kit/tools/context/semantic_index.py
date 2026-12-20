@@ -536,30 +536,44 @@ def review_alternatives(hits: list[dict], admitted: list[dict], identifiers: set
                         peers: list[dict], limit: int = 5) -> list[dict]:
     """Find other services in the existing fused pool, without voting them into scope.
 
-    Keep the original ranking intact. After call peers, add admitted hits only
-    from services with fewer than two files already represented.
+    Keep the original ranking intact. Prefer call peers and related file names,
+    then services with fewer than two files already represented.
     """
     files: dict[str, set[str]] = {}
     for c in admitted + peers:
         if c.get("file"):
             files.setdefault(c["service"], set()).add(c["file"])
     seen = {path for paths in files.values() for path in paths}
-    result = peers[:limit]
+    # Reserve at most three slots for ranked files sharing two leading name
+    # words (e.g. OrderHistoryService and OrderHistoryMapper). Never infer an edge.
+    def prefix(path):
+        parts = tokens(Path(path).stem)
+        return tuple(parts[:2]) if len(parts) >= 2 else ()
+
+    anchors = {prefix(c["file"]) for c in admitted if c.get("file")} - {()}
+    siblings = []
+    others = []
     for hit in hits:
-        if len(result) >= limit:
+        if len(others) >= limit and len(siblings) >= 3:
             break
         if hit["type"] != "code" or not admission(hit, identifiers, cfg):
             continue
         for link in hit["links"]:
             service, path = link["service"], link.get("file")
-            if not path or path in seen or not link.get("symbol") or len(files.get(service, ())) >= 2:
+            if not path or path in seen or not link.get("symbol"):
                 continue
-            result.append({"service": service, "symbol": link["symbol"], "file": path,
-                           "line": link.get("line"), "score": hit["dense"]})
+            row = {"service": service, "symbol": link["symbol"], "file": path,
+                   "line": link.get("line"), "score": hit["dense"]}
+            if len(siblings) < 3 and prefix(path) in anchors:
+                siblings.append({**row, "reason": "shared file name words"})
+            elif len(files.get(service, ())) < 2:
+                others.append(row)
+            else:
+                continue
             seen.add(path)
             files.setdefault(service, set()).add(path)
             break
-    return result
+    return (peers + siblings + others)[:limit]
 
 
 def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) -> tuple[list[dict], dict]:
@@ -572,7 +586,7 @@ def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) ->
     cfg = settings()
     pool = max(3 * k, k + 20)
     identifiers = _query_identifiers([query] + list(expansions or []))
-    out: dict[str, dict] = {}
+    out = {}
     config_out: dict[str, dict] = {}
     log = []
     admitted = 0
@@ -598,8 +612,9 @@ def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) ->
                     added.append(key)
                 continue
             key = f"{link['service']}:{link['symbol']}"
-            if key not in out:
-                out[key] = {"service": link["service"], "symbol": link["symbol"], "file": link.get("file"),
+            identity = (key, link.get("file"), link.get("line"))
+            if identity not in out:
+                out[identity] = {"service": link["service"], "symbol": link["symbol"], "file": link.get("file"),
                             "line": link.get("line"), "score": hit["dense"], "rank": rank,
                             "via": f"{hit['type']} {hit['title'][:70]}", "admitted_by": basis}
                 added.append(key)
