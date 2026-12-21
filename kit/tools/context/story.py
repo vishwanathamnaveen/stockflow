@@ -70,3 +70,19 @@ def preview(title, answers, pending):
     if not pending and facts.get("action"):
         out += ["### Optional search text", search_text(title,facts)]
     return "\n\n".join(out)
+
+def shortlist(candidates):
+    """Expose up to three distinct operations without choosing between ambiguous definitions."""
+    seen = set()
+    rows = []
+    for hit in candidates:
+        key = (hit["service"], hit["symbol"])
+        if key in seen:
+            continue
+        seen.add(key)
+        locations = list(dict.fromkeys((c.get("file"),c.get("line")) for c in candidates
+                                       if (c["service"],c["symbol"])==key))
+        rows.append({"service":key[0], "symbol":key[1], "locations":locations, "via":hit["via"]})
+        if len(rows)==3:
+            break
+    return rows

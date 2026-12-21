@@ -3123,6 +3123,8 @@ def main() -> int:
     writers.add_argument("--reserve-files", metavar="TASK_ID", help="reserve planned edits in this checkout")
     writers.add_argument("--release-files", metavar="TASK_ID", help="release all reservations after closure")
     parser.add_argument("--file", action="append", default=[], help="with --reserve-files, repeat for each path")
+    parser.add_argument("--shortlist", action="store_true",
+                        help="inspect up to three semantic candidates only, before graph traversal")
     parser.add_argument("--story", action="store_true", help="preview a story and targeted questions without indexing")
     parser.add_argument("--story-query", choices=["action","compact"],
                         help="opt in to a single query derived from attributed product answers")
@@ -3161,7 +3163,9 @@ def main() -> int:
                              "and change.md")
     parser.add_argument("--out", type=Path, help="output dir (default artifacts/changes/<id>)")
     args = parser.parse_args()
-    if (args.story or args.story_query) and (args.amend or args.verify_scope or args.check_plan or args.reserve_files
+    if args.shortlist and (args.discover or args.story or args.seed or args.service or args.semantic=="off"):
+        parser.error("--shortlist runs before service selection, seed confirmation or discovery")
+    if (args.story or args.story_query or args.shortlist) and (args.amend or args.verify_scope or args.check_plan or args.reserve_files
                                            or args.release_files or args.expand or args.triage):
         parser.error("story options are for initial intake or discovery only, without expansions")
     if args.story and (args.story_query or args.discover):
@@ -3250,6 +3254,21 @@ def main() -> int:
                 return 3
             args.query_text = story.search_text(task, confirmed, args.story_query)
         args.task = task.strip() + ("\n\nAccepted product decisions\n" + "\n".join(decisions) if decisions else "")
+    if args.shortlist:
+        import semantic_index
+        try:
+            meta = load_json(semantic_index.INDEX_DIR / "meta.json")
+            if refresh_in_progress() or meta.get("source_state_digest") != source_state()["source_state_digest"]:
+                raise ValueError("source or snapshot changed, run refresh.py --stale first")
+            candidates, reason, _ = semantic_seeds(args.query_text or args.task, [])
+            if reason:
+                raise ValueError(reason)
+            print(json.dumps({"review_only":story.shortlist(candidates),
+                              "instruction":"Check the source and confirm the intended operation before expansion."},
+                             indent=2))
+            return 0 if candidates else 3
+        except (ValueError, OSError, ImportError) as exc:
+            parser.error(str(exc))
     if args.service and args.service not in registry():
         parser.error(f"unknown service {args.service}")
     if args.semantic == "off" and semantic_required():

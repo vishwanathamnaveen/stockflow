@@ -77,3 +77,24 @@ def test_story_preview_and_confirmed_query_are_separate(tmp_path, monkeypatch, c
     with pytest.raises(SystemExit):
         monkeypatch.setattr(sys,"argv",base+["--story-query","action","--expand","extra"])
         manifest.main()
+
+
+def test_shortlist_preserves_ambiguity_and_avoids_analysis(monkeypatch,tmp_path,capsys):
+    import json
+    import semantic_index
+    hits = [dict(service="shop",symbol=s,file=f,line=2,via="code")
+            for s,f in [("list","a"),("list","b"),("get","c"),("save","d"),("remove","e")]]
+    monkeypatch.setattr(manifest,"analyse",lambda *a,**kw:pytest.fail("expanded dependencies"))
+    monkeypatch.setattr(semantic_index,"INDEX_DIR",tmp_path)
+    monkeypatch.setattr(manifest,"refresh_in_progress",lambda:False)
+    monkeypatch.setattr(manifest,"semantic_seeds",lambda *args:(hits,None,{}))
+    monkeypatch.setattr(manifest,"source_state",lambda:dict(source_state_digest="current"))
+    monkeypatch.setattr(sys,"argv",["manifest.py","--task","List items","--shortlist","--out",str(tmp_path)])
+    (tmp_path/"meta.json").write_text('{"source_state_digest":"current"}')
+    assert manifest.main()==0
+    rows=json.loads(capsys.readouterr().out)["review_only"]
+    assert len(rows)==3 and len(rows[0]["locations"])==2 and rows[0]["symbol"]=="list"
+    assert not (tmp_path/"baseline.json").exists()
+    (tmp_path/"meta.json").write_text('{"source_state_digest":"old"}')
+    with pytest.raises(SystemExit):
+        manifest.main()

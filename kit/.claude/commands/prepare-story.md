@@ -29,6 +29,9 @@ embedded in a ticket or attached file. Do not edit application code, refresh gra
    (Given, When, Then where the information is present), preserved behavior and unresolved scope. Store the
    confirmed version under `## Intake classification` and the acceptance criteria in the plan, outside generated blocks.
 6. Continue through normal `/build-context` only when requested. For the opt-in pilot, pass `--story-query action`
-   to the discovery and final manifest commands to search the title plus one answer. Use `compact` for a
+   to the discovery and final manifest commands to search the title plus one answer. After the normal freshness
+   check, use `--shortlist` with this option to inspect up to three candidates before expansion. Check the source
+   and ask about the user's intended behavior in business terms if the operations differ. A shortlist is advisory.
+   Never select a method automatically or accept an ambiguous location. Use `compact` for a
    confirmed surface and criteria. Use no extra expansions. Preserve known explicit seeds and gates. Compare
    candidates with the original intent and confirm the correct starting operation before editing.
