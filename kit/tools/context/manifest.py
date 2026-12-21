@@ -1140,6 +1140,33 @@ ANSWERABLE_UNKNOWNS = {"new_concept", "new_query_param", "field_lineage"}
 CLARIFICATIONS = "clarifications.yaml"
 
 
+def product_decisions(folder: Path) -> tuple[list[str], list[str]]:
+    """Read product questions recorded at intake, without touching source files or indexes."""
+    path = folder / CLARIFICATIONS
+    if not path.is_file():
+        return [], []
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict) or not isinstance(data.get("answers", []), list):
+        raise ValueError("clarifications.yaml needs an answers list")
+    pending, accepted, seen = [], [], set()
+    for entry in data.get("answers", []):
+        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
+            raise ValueError("each clarification needs a key")
+        key = entry["key"]
+        if not key.startswith("product:"):
+            continue
+        question = str(entry.get("question") or "").strip()
+        if not key[8:].strip() or key in seen or not question:
+            raise ValueError("each product decision needs a unique product:<key> and a question")
+        seen.add(key)
+        answer = str(entry.get("answer") or "").strip()
+        if not answer or not str(entry.get("answered_by") or "").strip():
+            pending.append(key)
+        else:
+            accepted.append(f"{key[8:]} — {answer}")
+    return pending, accepted
+
+
 def load_answers(folder: Path) -> dict[str, dict]:
     """Answers a human wrote in artifacts/changes/<id>/clarifications.yaml, by unknown key. An entry counts only
     with both `answer` and `answered_by`: an unattributed answer is not an answer (rule 40.2)."""
@@ -2955,6 +2982,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", help="task / requirement / bug text")
     parser.add_argument("--task-file", type=Path, help="file containing the task text")
+    parser.add_argument("--triage", action="store_true",
+                        help="check intake product questions only, before refresh. Exit 3 while answers are pending")
     parser.add_argument("--amend", metavar="TASK_ID",
                         help="scope-change (feedback #1): reopen an existing manifest, widen its blast radius with "
                              "--add-seed, recompute risk/tests/approvals, and record the change")
@@ -2971,7 +3000,7 @@ def main() -> int:
                              "every acceptance criterion has a step, and named symbols are in the code; writes "
                              "`### Plan check` into change.md; exit 4 on a problem")
     parser.add_argument("--id", help="task id (default CR-<date>-<slug>)")
-    parser.add_argument("--service", choices=sorted(registry()), help="primary service (default: inferred)")
+    parser.add_argument("--service", help="primary service (default: inferred)")
     parser.add_argument("--seed", action="append", default=[],
                         help="symbol or field the task touches: update_order, domain.update_order, discount_cents, billing:create_invoice")
     parser.add_argument("--type", choices=["feature", "bug", "refactor", "config", "change"], help="override task type")
@@ -2988,6 +3017,8 @@ def main() -> int:
                              "and change.md")
     parser.add_argument("--out", type=Path, help="output dir (default artifacts/changes/<id>)")
     args = parser.parse_args()
+    if args.triage and (args.amend or args.verify_scope or args.check_plan or args.discover):
+        parser.error("--triage runs separately before discovery or verification")
     if args.discover and (args.amend or args.verify_scope or args.check_plan):
         parser.error("--discover is for a first analysis (--task / --task-file): it cannot be combined with "
                      "--amend, --verify-scope or --check-plan")
@@ -3026,6 +3057,25 @@ def main() -> int:
     if not (args.task or args.task_file or args.amend):
         parser.error("provide --task, --task-file, --amend <task-id>, --verify-scope <task-id> or "
                      "--check-plan <task-id>")
+    if not args.amend:
+        task = args.task if args.task is not None else task_text(args.task_file.read_text(encoding="utf-8"))
+        if not task.strip():
+            parser.error("empty task")
+        slug = "-".join(re.findall(r"[a-z0-9]+", task.lower())[:5]) or "task"
+        args.id = args.id or f"CR-{date.today():%Y%m%d}-{slug}"
+        try:
+            pending, decisions = product_decisions(args.out or CHANGES / args.id)
+        except (ValueError, yaml.YAMLError) as exc:
+            parser.error(str(exc))
+        if pending:
+            print("Clarify before refresh: " + ", ".join(pending))
+            return 3
+        if args.triage:
+            print(f"{args.id}: no open product questions recorded ({len(decisions)} answered)")
+            return 0
+        args.task = task.strip() + ("\n\nAccepted product decisions\n" + "\n".join(decisions) if decisions else "")
+    if args.service and args.service not in registry():
+        parser.error(f"unknown service {args.service}")
     if args.semantic == "off" and semantic_required():
         parser.error("--semantic off is refused: brownfield.semantic.required is true in .claude/config.yaml")
     try:
@@ -3072,9 +3122,7 @@ def _build(args, parser) -> int:
         scope_changes[-1]["to"] = {"risk": manifest["risk"]["level"], "workflow": manifest["workflow"]["selected"],
                                    "files": len(manifest["files"])}
     else:
-        task = args.task if args.task is not None else task_text(args.task_file.read_text(encoding="utf-8"))
-        slug = "-".join(re.findall(r"[a-z0-9]+", task.lower())[:5]) or "task"
-        task_id = args.id or f"CR-{date.today():%Y%m%d}-{slug}"
+        task, task_id = args.task, args.id
         out = args.out or CHANGES / task_id
         if not args.discover and (out / "context-manifest.yaml").exists():
             previous = load_yaml(out / "context-manifest.yaml")

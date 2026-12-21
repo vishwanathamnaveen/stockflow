@@ -55,6 +55,7 @@ Plan → Act → Observe → Reflect (max 3; stop when iteration 1 Observe passe
 are instructions you carry out yourself, in this order (a subagent cannot launch subagents).
 
 1. **Intake** — task-intake-classifier. Read `.claude/templates/change-template.md` now and start `change.md` from it.
+   Complete skill phase 1 including product triage. On exit 3 return the unanswered questions and stop before freshness.
 2. **Freshness** — skill phase 2 (`refresh.py --check`, every service).
 3. **Context engine** — context-manifest-builder: discovery run (`--discover`: a printed report, nothing written)
    → seed refinement → final `--seed` run, the only one that writes the manifest and `change.md` (skill phases 3–4).

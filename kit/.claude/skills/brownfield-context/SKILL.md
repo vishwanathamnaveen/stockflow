@@ -42,6 +42,15 @@ opening the file.
    task-text section; `manifest.py` rewrites only the two `generated:` blocks, so everything else you write stays). Run
    `python scripts/intake-safety-scan.py artifacts/changes/<task-id>` (rule 31). Task id: ticket id if given, else
    `CR-<YYYYMMDD>-<slug>`.
+   Before freshness, identify unresolved product choices that change the requested behavior or scope.
+   Reuse `clarifications.yaml` in the change folder. Append one row per such choice to `answers`, for example
+   `{key: "product:offline", question: "Should offline submissions queue?", answer: "", answered_by: "", date: ""}`.
+   Leave technical evidence questions for discovery. Do not invent decisions or repeat questions already answered.
+   Run `python tools/context/manifest.py --triage --id <id> --task-file artifacts/changes/<id>/change.md`.
+   Exit 3 means ask the requester once and stop before refresh. Record their exact decision as a self-contained
+   statement and their attribution, then rerun intake with the same ID. Exit 0 checks only recorded questions.
+   The manifest adds accepted statements to the objective and preserves the original task text in change.md.
+   If decisions change after baselining, replan from clean sources under a new ID.
 2. **Freshness.** `python tools/context/refresh.py --check` — every service, not only the primary (the manifest reads
    impacted services' graphs, but records freshness for the primary only). It compares content hashes of the source
    files and of the non-code inputs enrichment used (business rules, coverage, published topics), the service-graph
