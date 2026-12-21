@@ -55,7 +55,7 @@ DEFAULTS = {"model": "BAAI/bge-small-en-v1.5",
 TOKEN = re.compile(r"[a-z0-9]+")
 SEED_TYPES = {"code", "rule", "api", "topic", "config"}   # doc/service hits are knowledge, not landing points
 # Bump when the text a document is embedded from changes shape (prefixes, chunking): cached vectors are then re-made.
-EMBED_VERSION = 1
+EMBED_VERSION = 2
 # identifier-shaped words in a query: snake_case, camelCase, dotted/kebab paths, or anything in backticks
 IDENTIFIER = re.compile(r"`([^`]+)`|([A-Za-z_][\w]*(?:[._-][\w]+)+|[a-z0-9]+[A-Z][\w]*|[A-Z][a-z0-9]+[A-Z][\w]*)")
 STOP = set("the a an and or of to in on for with by is are be it this that from as at into when then than".split())
@@ -237,6 +237,55 @@ def model(name: str):
         return SentenceTransformer(name, device="cpu")
 
 
+def token_windows(text, prefix, tokenizer, limit):
+    """Split on text boundaries without decoding or dropping source characters."""
+    pending = [text]
+    result = []
+    while pending:
+        part = pending.pop()
+        if len(tokenizer.encode(prefix + part, add_special_tokens=True, truncation=False)) <= limit:
+            result.append(prefix + part)
+            continue
+        if len(part) <= 1:
+            raise ValueError("embedding prefix or token limit leaves no room for content")
+        mid = len(part) // 2
+        left, right = len(part) // 3, 2 * len(part) // 3
+        split = max(part.rfind(sep, left, right) for sep in ("\n", " "))
+        cut = split + 1 if split >= 0 else mid
+        pending.extend((part[cut:], part[:cut]))
+    return result
+
+
+def encode_texts(encoder, texts, prefix=""):
+    """One normalized vector per input. Retain all tokens in oversized inputs."""
+    import numpy as np
+
+    tokenizer = getattr(encoder, "tokenizer", None)
+    limit = getattr(encoder, "max_seq_length", None)
+    if not tokenizer or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("semantic encoder must expose its tokenizer and positive max_seq_length")
+    windows, counts = [], []
+    for text in texts:
+        chunks = token_windows(text, prefix, tokenizer, limit)
+        counts.append(len(chunks))
+        windows.extend(chunks)
+    vectors = encoder.encode(windows, normalize_embeddings=True, batch_size=32, show_progress_bar=False)
+    if len(vectors) != len(windows):
+        raise ValueError("incomplete embedding batch")
+    pooled = []
+    start = 0
+    for count in counts:
+        vector = vectors[start] if count == 1 else np.mean(vectors[start:start + count], axis=0)
+        if count > 1:
+            norm = np.linalg.norm(vector)
+            if not norm:
+                raise ValueError("empty pooled embedding")
+            vector = vector / norm
+        pooled.append(vector)
+        start += count
+    return pooled, len(windows)
+
+
 def tokens(text: str) -> list[str]:
     return [t for t in TOKEN.findall(words(text)) if t not in STOP]
 
@@ -357,9 +406,9 @@ def build(full: bool = False) -> dict:
                          "config/services.yaml lists the app's services with their real paths, then rerun refresh.py; "
                          "for an unusual layout run /setup-context (docs/LAYOUT-RECIPES.md)")
     todo = [d for d in docs if d["hash"] not in cached]
+    windows = 0
     if todo:
-        fresh = model(cfg["model"]).encode([d["text"] for d in todo], normalize_embeddings=True,
-                                           batch_size=32, show_progress_bar=False)
+        fresh, windows = encode_texts(model(cfg["model"]), [d["text"] for d in todo])
         for d, vec in zip(todo, fresh):
             cached[d["hash"]] = np.asarray(vec, dtype="float32")
     vectors = np.asarray([cached[d["hash"]] for d in docs], dtype="float32")
@@ -375,7 +424,7 @@ def build(full: bool = False) -> dict:
     write_atomic(vec_path, vec_bytes)
     write_atomic(INDEX_DIR / "index.faiss", index_bytes)
     meta = {"model": cfg["model"], "embed_version": EMBED_VERSION, "dim": int(vectors.shape[1]), "documents": len(docs),
-            "embedded_now": len(todo), "reused": len(docs) - len(todo),
+            "embedded_now": len(todo), "windows_encoded": windows, "reused": len(docs) - len(todo),
             "removed": len(old_ids - {d["id"] for d in docs}),
             "by_type": dict(Counter(d["type"] for d in docs)), "commit": head_commit(), **state,
             "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -401,6 +450,8 @@ def _read_consistent():
                       and ("docs_sha" not in meta or (meta["docs_sha"] == _sha(docs_bytes)
                                                       and meta.get("index_sha") == _sha(index_bytes))))
         if consistent:
+            if meta.get("embed_version", 1) != EMBED_VERSION or meta.get("model") != settings()["model"]:
+                raise IndexInconsistent("semantic model or document format changed, run refresh.py --stale")
             return index, docs, meta
         time.sleep(0.5 * (attempt + 1))
     raise IndexInconsistent(f"semantic index files in {rel(INDEX_DIR)}/ do not match each other (a refresh is "
@@ -427,7 +478,7 @@ def search(query: str, k: int | None = None, service: str | None = None, types: 
     k = k or cfg["top_k"]
     index, docs, meta, bm25 = _loaded()
     queries = [query] + [e for e in (expansions or []) if e.strip()]
-    vectors = model(meta["model"]).encode([cfg["query_prefix"] + q for q in queries], normalize_embeddings=True)
+    vectors, _ = encode_texts(model(meta["model"]), queries, cfg["query_prefix"])
     fused: dict[int, float] = {i: 0.0 for i in range(len(docs))}
     dense: dict[int, float] = {i: 0.0 for i in range(len(docs))}
     lexical = [0.0] * len(docs)

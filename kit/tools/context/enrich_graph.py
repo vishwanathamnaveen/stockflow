@@ -118,11 +118,21 @@ def enrichment_inputs(service: str, *, include_local: bool = True) -> dict[str, 
     edges = load_json(sg_path)["edges"] if sg_path.exists() else []
     publishes = sorted((e["target"], e["symbol"]) for e in edges
                        if e["type"] == "publishes" and e["source"] == service and e.get("symbol"))
-    out = {"business_rules": data_digest(rules), "publishes": data_digest(publishes)}
+    out = {"business_rules": data_digest(rules), "publishes": data_digest(publishes), "summary_format": "2"}
     if include_local:
         coverage = _coverage(service)
         out["coverage"] = data_digest(coverage) if coverage else None
     return out
+
+
+def summary_doc(text: str) -> str:
+    """Skip a leading license paragraph in the retrieval summary only."""
+    paragraphs = re.split(r"\n\s*\n", text.strip())
+    for paragraph in paragraphs:
+        if not re.match(r"(?i)^(?:licensed (?:to|under) |copyright\b|spdx-license-identifier:|"
+                        r"this (?:file|program) is (?:part of|free software)|permission is hereby granted)", paragraph):
+            return paragraph.strip()
+    return ""
 
 
 def enrich_symbol(sym: Symbol, ctx: dict) -> dict:
@@ -146,12 +156,13 @@ def enrich_symbol(sym: Symbol, ctx: dict) -> dict:
         coverage = round(len(executed) / (len(executed) + len(missing)), 2) if executed or missing else None
 
     parts = [f"{sym.kind} {sym.qualname} in the {sym.service} service ({Path(sym.file).name})."]
-    if sym.docstring:
-        parts.append(sym.docstring.strip().split("\n\n")[0])
-    elif ctx["module_docs"].get(sym.file):
-        parts.append(f"Module: {ctx['module_docs'][sym.file].strip().splitlines()[0]}")
     if route:
         parts.append(f"HTTP endpoint {route[0]} {route[1]}.")
+    description = summary_doc(sym.docstring or "")
+    if description:
+        parts.append(description)
+    elif module := summary_doc(ctx["module_docs"].get(sym.file) or ""):
+        parts.append(f"Module: {module.splitlines()[0]}")
     if publishes:
         parts.append(f"Publishes events: {', '.join(publishes)}.")
     if handles:
