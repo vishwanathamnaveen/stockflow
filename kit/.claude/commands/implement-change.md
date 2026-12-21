@@ -54,7 +54,9 @@ load manifest + plan (plan-as-input)
  → tests first (characterisation for touched uncovered symbols, failing tests for ACs)
  → implement plan steps (manifest files only; scope drift → stop, scope-change request:
      manifest.py --amend <id> --add-seed <...> --reason "<evidence>", rule 40.4; a stricter amended workflow or
-     risk voids earlier approvals)
+     risk voids earlier approvals. For an amendment obtain independent approval of the cumulative
+     dependency proposal and pass its externally recorded digest to --verify-scope with --reviewed-scope.
+     A local proposal digest is never evidence that a reviewer accepted it.)
  → /refresh-context <id> --tests   (refresh.py --stale --tests, then manifest.py --verify-scope <id>;
                                     exit 4 = scope grew → scope-change request via --amend before validating)
  → run workflow.required_checks → change.md `## Verification` (results + refresh snapshot; --verify-scope has

@@ -25,6 +25,7 @@ Graphs used:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -40,7 +41,7 @@ import mybatis  # noqa: E402
 import service_graph as sg  # noqa: E402
 import conventions  # noqa: E402
 import test_cases as qa  # noqa: E402
-from common import (DEFAULT_CONFIG_FILES, WORKFLOW_POLICY_VERSION, config_entries, config_files,  # noqa: E402,F401
+from common import (write_atomic, DEFAULT_CONFIG_FILES, WORKFLOW_POLICY_VERSION, config_entries, config_files,  # noqa: E402,F401
                     config_key_norm, config_readers, effective_workflow, file_digest, load_yaml, source_state, stricter)
 from common import (CHANGES, COMMON, has_git, product_files, CONTEXT_ENGINE_VERSION, GRAPHS, MEMORY, QUALITY, ROOT, Symbol, brownfield_config,  # noqa: E402
                     build_config, build_config_hash, business_rule_id_pattern, git, handler_topics, source_state_files,
@@ -2582,6 +2583,12 @@ def render_impact(m: dict) -> str:
                        f"risk {sc['from']['risk']}->{to.get('risk','?')}, workflow {sc['from']['workflow']}->{to.get('workflow','?')}, "
                        f"files {sc['from']['files']}->{to.get('files','?')}")
 
+    if proposal := m.get("dependency_proposal"):
+        out += ["", "### Dependency proposal against original baseline", "",
+                "Requires independent review before acceptance.", "", f"Digest `{proposal['digest']}`"]
+        for key, label in (("added_dependencies", "Added"), ("removed_dependencies", "Removed")):
+            out.append(f"- {label} ({len(proposal[key])})")
+            out.extend(f"  - `{value}`" for value in proposal[key])
     out += ["", "<details><summary>Evidence details — seeds, knowledge, confidence, retrieval log</summary>", "",
             "#### Seeds (where the task lands in code)", ""]
     out += seed_lines(m)
@@ -2663,20 +2670,57 @@ def dependency_counts(graph: dict) -> dict:
     return dict(facts)
 
 
-def scope_drift(prior, graph, baseline, current):
-    """Compare real product edits and service dependencies even inside an already approved file."""
-    if not baseline or "dependencies" not in baseline or "files" not in baseline or baseline.get("revision") != prior.get("revision", 0):
-        return {"baseline": ["missing or wrong revision, regenerate and review the plan"]}
+def dependency_delta(before, after):
+    old, new = Counter(before), Counter(after)
+    # Preserve multiplicity so a second otherwise identical call is reviewable.
+    return {"added_dependencies": sorted((new - old).elements()),
+            "removed_dependencies": sorted((old - new).elements())}
+
+
+def scope_digest(prior, baseline, delta):
+    payload = {"baseline": baseline, "revision": prior["revision"], "task": prior["task"]["id"],
+               "objective": prior["task"]["objective"], "files": sorted(prior["files"]),
+               "supporting": sorted(prior.get("supporting_files") or []),
+               "seeds": prior["seeds"]["explicit_seeds"], "changes": prior["scope_changes"], "delta": delta}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def amendment_proposal(prior, baseline, graph):
+    """Compare the proposed dependencies to the immutable, original snapshot."""
+    delta = dependency_delta(baseline["dependencies"], dependency_counts(graph))
+    return {**delta, "digest": scope_digest(prior, baseline, delta)}
+
+
+def scope_drift(prior, graph, baseline, current, reviewed_scope=None):
+    """An amendment describes a proposal. It never grants its own approval."""
+    if not baseline or "dependencies" not in baseline or "files" not in baseline:
+        return {"baseline": ["Missing pre-edit snapshot. Restore the reviewed artifacts or replan from a clean original."]}
+    revision = prior.get("revision", 0)
+    changed_revision = baseline.get("revision") != revision
+    if changed_revision and (baseline.get("revision", -1) != 0 or not prior.get("scope_changes")
+                             or prior["scope_changes"][-1].get("revision") != revision):
+        return {"baseline": ["Incompatible baseline revision. Restore the original or replan."]}
     before = baseline["files"]
     allowed = set(prior["files"]) | set(prior.get("supporting_files", []))
     changed = {f for f in set(before) | set(current) if before.get(f) != current.get(f)}
     outside = sorted(f for f in changed - allowed if not is_test_path(f))
-    old, new = Counter(baseline["dependencies"]), Counter(dependency_counts(graph))
-    return {key: value for key, value in (("unplanned_edits", outside),
-            ("added_dependencies", sorted(new - old)), ("removed_dependencies", sorted(old - new))) if value}
+    drift = {"unplanned_edits": outside} if outside else {}
+    delta = dependency_delta(baseline["dependencies"], dependency_counts(graph))
+    if changed_revision:
+        proposed = prior.get("dependency_proposal")
+        actual = {**delta, "digest": scope_digest(prior, baseline, delta)}
+        if proposed != actual:
+            drift["amendment"] = ["Dependencies or scope changed after proposal. Amend and review again."]
+        elif reviewed_scope != actual["digest"]:
+            drift["amendment"] = ["Pending external review of dependency proposal", actual["digest"]]
+        else:
+            return drift
+    drift.update({k: v for k, v in delta.items() if v})
+    return drift
 
 
-def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None = None) -> dict:
+def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None = None,
+                 reviewed_scope: str | None = None) -> dict:
     """Post-change scope check (rule 40.4): re-analyse the approved manifest's explicit seeds against the refreshed
     graphs. The code now contains the change, so readers, callers, consumers and gates it introduced become visible.
     Anything beyond the approved scope needs a scope-change request (--amend). Test files may always change.
@@ -2717,13 +2761,15 @@ def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None
                      if stricter(approved_workflow, now["workflow"]["selected"]) != approved_workflow else None),
     }
     if baseline is not None:
-        grew.update(scope_drift(prior, service_graph(), baseline, product_files(hashes)))
+        grew.update(scope_drift(prior, service_graph(), baseline, product_files(hashes), reviewed_scope))
         if now["freshness"]["code_graph"] != "fresh" or sg.freshness()["state"] != "fresh" or refresh_in_progress():
             grew["freshness"] = ["refresh graphs and repeat verification"]
         if now["seeds"].get("unresolved"):
             grew["unresolved_seeds"] = [str(item) for item in now["seeds"]["unresolved"]]
     grew = {k: v for k, v in grew.items() if v}
-    return {"task_id": task["id"], "within_scope": not grew, "grew": grew,
+    return {"task_id": task["id"], "within_scope": not grew,
+            **({"reviewed_scope": reviewed_scope} if reviewed_scope and prior.get("dependency_proposal")
+               and not grew else {}), "grew": grew,
             "new_test_files": [f for f in added if "/tests/" in f],
             "no_longer_reached": sorted(scope_files(prior) - scope_files(now)),
             "checked_at_commit": head_commit(), "freshness": now["freshness"]}
@@ -2915,6 +2961,8 @@ def main() -> int:
     parser.add_argument("--add-seed", action="append", default=[],
                         help="with --amend: extra symbol/field/service:symbol to bring into scope")
     parser.add_argument("--reason", help="with --amend: why the scope changed (recorded in scope_changes)")
+    parser.add_argument("--reviewed-scope", metavar="SHA256",
+                        help="with --verify-scope, provide the exact amendment digest from external approval")
     parser.add_argument("--verify-scope", metavar="TASK_ID",
                         help="after a change + refresh: re-analyse the approved seeds on the changed code; exit 4 when "
                              "files/services/consumers/gates/risk grew beyond the manifest (then --amend)")
@@ -2943,12 +2991,14 @@ def main() -> int:
     if args.discover and (args.amend or args.verify_scope or args.check_plan):
         parser.error("--discover is for a first analysis (--task / --task-file): it cannot be combined with "
                      "--amend, --verify-scope or --check-plan")
+    if args.reviewed_scope and (not args.verify_scope or not re.fullmatch(r"[a-f0-9]{64}", args.reviewed_scope)):
+        parser.error("--reviewed-scope requires --verify-scope and a SHA256 digest")
     if args.verify_scope:
         out = args.out or CHANGES / args.verify_scope
         prior = yaml.safe_load((out / "context-manifest.yaml").read_text(encoding="utf-8"))
         try:
             snapshot = out / "baseline.json"
-            result = verify_scope(prior, load_answers(out), load_json(snapshot) if snapshot.exists() else {})
+            result = verify_scope(prior, load_answers(out), load_json(snapshot) if snapshot.exists() else {}, args.reviewed_scope)
         except ValueError as exc:
             parser.error(str(exc))
         where = write_scope_check(out, result)
@@ -3000,8 +3050,15 @@ def _build(args, parser) -> int:
         service = prior["services"]["primary"]
         kind, mode = prior["task"].get("type"), prior["task"].get("mode", "execute")
         added = sorted(set(args.add_seed) | set(args.seed))
-        if not added:
-            parser.error("--amend needs at least one --add-seed")
+        if not (args.reason or "").strip():
+            parser.error("--amend needs a reason, including for dependency-only changes")
+        if not (out / "baseline.json").is_file():
+            parser.error("missing original baseline, restore it or replan from the original source before amendment")
+        original = load_json(out / "baseline.json")
+        if original.get("revision") != 0 or not isinstance(original.get("dependencies"), dict) or "files" not in original:
+            parser.error("cannot amend without the original pre-edit baseline")
+        if not added and not prior["seeds"].get("explicit_seeds"):
+            parser.error("--amend needs a confirmed seed")
         explicit = sorted(set(prior["seeds"].get("explicit_seeds", [])) | set(added))
         revision = prior.get("revision", 0) + 1
         scope_changes = list(prior.get("scope_changes", [])) + [{
@@ -3019,6 +3076,12 @@ def _build(args, parser) -> int:
         slug = "-".join(re.findall(r"[a-z0-9]+", task.lower())[:5]) or "task"
         task_id = args.id or f"CR-{date.today():%Y%m%d}-{slug}"
         out = args.out or CHANGES / task_id
+        if not args.discover and (out / "context-manifest.yaml").exists():
+            previous = load_yaml(out / "context-manifest.yaml")
+            if previous.get("revision") or not (out / "baseline.json").is_file():
+                parser.error("cannot reset an amendment or snapshot a legacy task after edits. Use --amend or replan under a new ID from clean original sources")
+            if previous["task"]["id"] != task_id or previous["task"]["objective"] != task.strip():
+                parser.error("an existing baseline belongs to a different task. Use a new task ID")
         manifest = analyse(task, task_id, args.service, args.seed, args.type, args.mode, args.expand, args.semantic,
                            answers=load_answers(out), input_hashes=hashes)
     if args.discover:      # the analysis of a full run, reported instead of written: no folder, baseline or documents
@@ -3026,17 +3089,17 @@ def _build(args, parser) -> int:
         return 0
     out.mkdir(parents=True, exist_ok=True)
     baseline = out / "baseline.json"
-    # The first product snapshot survives amendments. A reviewed amendment can accept a new dependency set.
-    saved = load_json(baseline) if baseline.exists() else {}
-    if not saved:
-        saved = {"created": date.today().isoformat(), "commit": head_commit(), "files": product_files(hashes)}
-    if "dependencies" not in saved or args.amend:
-        saved.update(revision=manifest.get("revision", 0), dependencies=dependency_counts(service_graph()))
-        baseline.write_text(json.dumps(saved, sort_keys=True), encoding="utf-8")
-    (out / "context-manifest.yaml").write_text(
+    if args.amend:
+        manifest["dependency_proposal"] = amendment_proposal(manifest, original, service_graph())
+    elif not baseline.exists():
+        saved = {"created": date.today().isoformat(), "commit": head_commit(), "files": product_files(hashes),
+                 "revision": 0, "dependencies": dependency_counts(service_graph())}
+        with baseline.open("x", encoding="utf-8") as stream:
+            json.dump(saved, stream, sort_keys=True)
+    write_atomic(out / "context-manifest.yaml",
         "# Context Manifest — generated by tools/context/manifest.py. Contract between system intelligence and\n"
         "# implementation agents. Agents may add unknowns/conflicts or raise risk; never lower risk or raise confidence.\n"
-        + dump_manifest(manifest), encoding="utf-8")
+        + dump_manifest(manifest))
     write_change_doc(out / CHANGE_DOC, manifest, task)
     open_questions = write_clarifications(out, manifest)
     rev = f" rev{manifest['revision']}" if manifest["revision"] else ""

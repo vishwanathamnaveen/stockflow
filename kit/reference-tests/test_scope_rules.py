@@ -197,3 +197,27 @@ def test_new_consumer_in_existing_file_and_actual_scope_drift():
     assert "added_dependencies" in manifest.scope_drift(prior, {"edges": [edge, moved]}, before, current)
     assert "removed_dependencies" in manifest.scope_drift(prior, {}, before, current)
     assert "baseline" in manifest.scope_drift(prior, {}, {}, current)
+
+
+def test_amendment_requires_review_of_exact_delta_and_preserves_original():
+    import copy
+    edge = dict(type="rest", source="ui", target="orders", api="orders:GET /orders", client="export",
+                location="src/ui.ts:2", evidence=["static"])
+    graph = {"edges": [edge, edge]}
+    base = {"revision": 0, "dependencies": {"old endpoint": 1}, "files": {"src/ui.ts": "old"}}
+    snapshot = copy.deepcopy(base)
+    prior = {"task": {"id": "CR-1", "objective": "Export orders"}, "revision": 1, "files": ["src/ui.ts"],
+             "seeds": {"explicit_seeds": ["export"]}, "scope_changes": [{"revision": 1, "reason": "new API"}]}
+    proposal = manifest.amendment_proposal(prior, base, graph)
+    prior["dependency_proposal"] = proposal
+    assert len(proposal["added_dependencies"]) == 2
+    assert proposal["removed_dependencies"] == ["old endpoint"]
+    current = {"src/ui.ts": "edited"}
+    drift = manifest.scope_drift(prior, graph, base, current)
+    assert "amendment" in drift and drift["added_dependencies"] == proposal["added_dependencies"]
+    assert not manifest.scope_drift(prior, graph, base, current, proposal["digest"])
+    assert "amendment" in manifest.scope_drift(prior, {}, base, current, proposal["digest"])
+    assert "unplanned_edits" in manifest.scope_drift(prior, graph, base, {**current, "extra.ts": "x"}, proposal["digest"])
+    prior["scope_changes"][0]["reason"] = "different reason"
+    assert "amendment" in manifest.scope_drift(prior, graph, base, current, proposal["digest"])
+    assert base == snapshot

@@ -154,3 +154,11 @@ graphify query "how is an order confirmed?" --graph <services_root>/orders/graph
 
 The agents add what the tools cannot: seed judgement, impact verification against source, plan writing, tests-first
 implementation, review. Running the tools by hand gives you the evidence, not the governance.
+
+### Dependency amendments
+
+Run `python tools/context/manifest.py --amend TASK_ID --reason "explain the change"` after refresh. Add `--add-seed` for new starting symbols. A dependency-only amendment can keep the existing confirmed seeds. The original `baseline.json` stays unchanged. Inspect the full added and removed dependency list in `change.md` and the revision history. Each proposal is cumulative against the original.
+
+An independent reviewer records the accepted digest in the protected change system. For an amended task, verification requires `python tools/context/manifest.py --verify-scope TASK_ID --reviewed-scope SHA256` with that externally accepted digest. Do not infer approval from the locally printed digest. A changed proposal, stale graph, missing decision or out-of-scope edit still fails. Local comparison detects changes and cannot authenticate a reviewer. Revert rejected changes and submit a fresh proposal for any remaining changes.
+
+For a legacy task with no original snapshot, restore the authentic pre-edit artifacts if available. Otherwise retain the old record, reproduce the original source and configuration in an isolated copy, and build a new reviewed task ID there before reapplying changes. Never initialize a legacy task's baseline from edited files.
