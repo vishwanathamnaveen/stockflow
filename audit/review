@@ -1,0 +1,32 @@
+Review comments
+The new ranking rule is not supported by the held-out cases. On the 24 comparison cases, simply taking more ranked results found the same 39 files (52.99% mean recall against 52.74%). The gain exists only on the 48 cases that informed the design (92 against 86). E1 showed the same pattern earlier (35 against 37). The leads do help in one place: multi-directory coverage is 21/36 against 16/36 for the wider ranking. I would make the wider ranking the default, keep only the HTTP and mapper leads, and ablate hits per lead type before keeping the rest.
+
+The weak-seed guard (da58f03) rests on two anecdotes. The 72-case replay never exercised it, because the replay did not run the live pipeline. There is no firing rate and no wrongful-pause rate. Measure both before it stays on by default, and move its thresholds into config next to confirm_band.
+
+Everything is validated on DolphinScheduler only. Axios object requests, MyBatis-Plus, plugin grouping and deployment-hint matching were all shaped by that one repository. From the diff, the hint matching even tries a "-server" suffix. E3 itself says to repeat on a second stack before generalizing, and that has not happened.
+
+"Tested" overstates several P0 items. F1 is marked Tested, but the plan's acceptance requires manual false-link checks, and the 31 tie decisions are unverified. The 219/222 figure also comes from a scanner that shares the matcher's route inventory. I would rename the status "Fixture only" and add an "acceptance met" column.
+
+R01 contradicts its own acceptance wording (from the diff). The plan says independent work continues while a missing target stays flagged. The branch raises a blocking unknown on every task for any registry issue, and --check blocks on every unregistered unit with no way to accept one deliberately.
+
+The scope check (W05) is the strongest piece, with three design gaps (from the diff).
+
+Repo-wide comparison: it needs a dedicated worktree, which a no-Git install such as Casper cannot have. Attributing added dependencies to files changed since the baseline would fix that.
+Amendments: an amendment resets the dependency baseline without showing the reviewer which dependencies it accepts.
+Upgrade: changes opened under 2.15.0 in Git repos have no baseline.json and will fail verification after upgrade.
+Retrieval numbers come from a non-shipping configuration. The runs used an ONNX adapter with a 256-token limit that bypassed the standard loader, on Linux only. Windows is listed as unqualified, and it is your actual environment.
+
+Cost is unproven. Displayed text fell 3.6%, two of six outputs grew, and review lists grew by 67 paths. The real cost levers (W01 triage, W03 metering) are still open.
+
+a6935a6 bundles several independent controls in 24 files. The plan asks for independent delivery with a replay after each. Split it before merging.
+
+The audit is self-assessed. It rechecked arithmetic only, and all four decision columns in the register are empty.
+
+Suggested focus, in order
+Fresh owner-labelled cases (B04). All 72 cases are now used up. Casper already has user stories and QA cases, and you are the owner, so it fits the story experiment on page 7 directly.
+Second-stack check of the HTTP and mapper linking on Casper and Stockflow.
+End-to-end metering (W03) before any further cost work.
+Guard firing rate and lead ablation, to decide comments 1 and 2.
+For the page 7 experiment, fix the decision threshold before running it. Also decide how a long story is embedded, since a 256-token limit will truncate variants B and C.
+
+Fetching the branch added its objects to your local stockflow clone; no branches or files there changed. The branch applies cleanly on the pushed kit-graphify, differing from it only by the review file.
