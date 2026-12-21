@@ -539,6 +539,24 @@ def review_alternatives(hits: list[dict], admitted: list[dict], identifiers: set
     Keep the original ranking intact. Prefer call peers and related file names,
     then services with fewer than two files already represented.
     """
+    if cfg.get("review_strategy", "ranked") == "ranked":
+        seen = {c["file"] for c in admitted if c.get("file")}
+        ranked = []
+        for hit in hits:
+            if not admission(hit, identifiers, cfg):
+                continue
+            for link in hit["links"]:
+                path = link.get("file")
+                if not path or not link.get("symbol") or path in seen:
+                    continue
+                seen.add(path)
+                ranked.append({**{k: link.get(k) for k in ("service", "file", "symbol", "line")},
+                               "score": hit["dense"]})
+                if len(ranked) == limit:
+                    return ranked
+        return ranked
+    if cfg["review_strategy"] != "experimental":
+        raise ValueError("semantic.review_strategy must be ranked or experimental")
     files: dict[str, set[str]] = {}
     for c in admitted + peers:
         if c.get("file"):
@@ -635,7 +653,7 @@ def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) ->
     if candidates:
         best = hits[candidates[0]["rank"]]
         peers = []
-        if best["type"] == "code" and best["links"][0].get("graph_node"):
+        if cfg.get("review_strategy") == "experimental" and best["type"] == "code" and best["links"][0].get("graph_node"):
             peers = call_peers(docs, best["id"], {c["file"] for c in candidates})
         alternatives = review_alternatives(hits[len(log):], candidates, identifiers, cfg, peers)
         if alternatives:

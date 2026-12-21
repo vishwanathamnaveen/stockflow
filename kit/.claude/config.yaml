@@ -150,6 +150,11 @@ brownfield:
                                        # key exactly, or the hit is lexically strong (next two settings)
     lexical_admit_rank: 3              # a BM25 top-N hit is admitted when its dense score is within
     lexical_dense_margin: 0.05         # this margin below min_dense_score; dropped hits are backfilled from lower ranks
+    review_strategy: ranked           # experimental restores call, filename and service preferences
+    weak_seed_guard: shadow           # shadow warns only, block pauses, disabled skips the check
+    guard_hits: 3
+    guard_files: 2
+    guard_terms: 2
     confirm_band: 0.03                 # discovery: a seed on weak evidence (one task word, a companion schema) stays
                                        # only when ranked within this of the best candidate; else unconfirmed
     required: true                    # every manifest runs semantic search (also with explicit --seed, as a

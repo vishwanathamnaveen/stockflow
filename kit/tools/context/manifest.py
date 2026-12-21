@@ -187,8 +187,25 @@ def extract_terms(task: str) -> dict:
             "words": list(dict.fromkeys(words)), "bigrams": list(dict.fromkeys(bigrams))}
 
 
+def route_matches(routes, method, path):
+    """Use exact routes first, then the most specific compatible templates. Do not break ties by order."""
+    candidates = [(key, route) for key, route in routes if route and (not method or route[0] == method)]
+    exact = [key for key, route in candidates if route[1] == path]
+    if exact:
+        return exact
+    parts = ["{p}" if p.startswith("{") else p for p in path.strip("/").split("/")]
+    matches = [(key, route[1].count("{")) for key, route in candidates
+               if sg.openapi_path_regex(route[1]).match(path) and sg.compatible_constraints(route[1], parts)]
+    best = min((count for _, count in matches), default=None)
+    return [key for key, count in matches if count == best]
+
+
 def resolve_service(terms: dict, explicit: str | None) -> tuple[str, dict[str, int]]:
     scores: dict[str, int] = {}
+    api_votes = Counter()
+    for method, path in terms["apis"]:
+        routes = [(a["service"], (a["method"], a["path"])) for a in _apis()]
+        api_votes.update(set(route_matches(routes, method, path)))
     for service in registry():
         index = symbol_index(service)
         vocab = {s.name.lower() for s in index.product_symbols()} | {f.lower() for fs in index.class_fields.values() for f in fs}
@@ -199,7 +216,7 @@ def resolve_service(terms: dict, explicit: str | None) -> tuple[str, dict[str, i
         score = sum(3 for i in terms["identifiers"] if i.lower().split(".")[-1] in vocab)
         score += sum(2 for b in terms["bigrams"] if b in vocab or b.replace("_", "") in compact)
         score += sum(1 for w in terms["words"] if stems(w) & tokens)
-        score += sum(4 for _, p in terms["apis"] if any(sg.match_api(_apis(), service, m or "GET", p) for m in ("GET", "POST", "PATCH")))
+        score += 4 * api_votes[service]
         if service in " ".join(terms["words"]):
             score += 5
         scores[service] = score
@@ -207,6 +224,8 @@ def resolve_service(terms: dict, explicit: str | None) -> tuple[str, dict[str, i
         raise SystemExit("No analysis targets registered. Run python tools/context/discover.py --check")
     if explicit:
         return explicit, scores
+    if len(api_votes) == 1 and next(iter(api_votes)) in scores:
+        return next(iter(api_votes)), scores
     return max(scores.items(), key=lambda kv: kv[1])[0], scores
 
 
@@ -598,10 +617,11 @@ def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = ""
                     consumed |= set(phrase)
         task_stems = {v for w in loose for v in stems(w)}
         for method, path in terms["apis"]:
-            for sym in product:
-                route = route_of(sym)
-                if route and (route[1] == path or sg.openapi_path_regex(route[1]).match(path)) and (not method or route[0] == method):
-                    add(sym, f"task API {method} {path}".strip())
+            matches = route_matches(((s, route_of(s)) for s in product), method, path)
+            if len(matches) > 1:
+                unresolved.append(f"ambiguous API {method} {path}")
+            elif matches:
+                add(matches[0], f"task API {method} {path}".strip())
         if shape_change:
             # A companion schema the task's endpoints carry (the request or response type of a seeded route) is a
             # landing point; any other class named after the entity (`OrderLine`, `OrderCreate`) is only a
@@ -614,7 +634,12 @@ def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = ""
                                else COMPANION)
                         add(sym, f"shape change on entity {entity}{why}")
         limit = max(3, int(0.35 * len(product)))
+        # Do not fan out a qualified method name to every class sharing its leaf.
+        qualified = {token.rsplit(".", 1)[-1].lower() for token in terms["identifiers"]
+                     if "." in token and any(e["matched"] == f"task identifier `{token}`" for e in evidence)}
         for word in loose:
+            if word in qualified:
+                continue
             variants = stems(word)
             if any(e.lower() in variants for e in entities) or word in consumed:
                 continue
@@ -1258,20 +1283,33 @@ def linked_review(graph, candidates, seeds, previous, review_hits=()):
     return (leads + [p for p in previous if p["file"] not in seen])[:5]
 
 
-def weak_seed_conflict(seeds, candidates, words):
+def weak_seed_conflict(seeds, candidates, words, hits=3, files_required=2, terms_required=2):
     """Don't fan out from one word when three independent code hits agree on a different task phrase."""
-    top = candidates[:3]
-    if (len(top) < 3 or not seeds["symbols"] or seeds["identifiers"] or seeds["local_identifiers"]
+    top = candidates[:hits]
+    if (len(top) < hits or not seeds["symbols"] or seeds["identifiers"] or seeds["local_identifiers"]
             or not seeds["evidence"] or not all(e["matched"].startswith(WORD_MATCH) for e in seeds["evidence"])
             or any(not c["via"].startswith("code ") for c in top)):
         return False
     files = {c["file"] for c in top if c.get("file")}
-    if len(files) < 2 or len({c["rank"] for c in top}) < 3:
+    if len(files) < files_required or len({c["rank"] for c in top}) < hits:
         return False
     if any(s.file == c.get("file") for s in seeds["symbols"] for c in candidates):
         return False
     shared = set(words).intersection(*(split_words(c["symbol"]) for c in top))
-    return len(shared) >= 2 and all(not shared.issubset(split_words(s.label())) for s in seeds["symbols"])
+    return len(shared) >= terms_required and all(not shared.issubset(split_words(s.label())) for s in seeds["symbols"])
+
+
+def guard_decision(config, seeds, candidates, words):
+    mode = config.get("weak_seed_guard", "shadow")
+    hits = config.get("guard_hits", 3)
+    files = config.get("guard_files", 2)
+    terms = config.get("guard_terms", 2)
+    if (mode not in ("shadow", "block", "disabled")
+            or any(type(n) is not int for n in (hits, files, terms))
+            or not 2 <= files <= hits <= 10 or not 2 <= terms <= 10):
+        raise ValueError("invalid semantic weak seed guard settings")
+    fired = mode != "disabled" and weak_seed_conflict(seeds, candidates, words, hits, files, terms)
+    return dict(mode=mode, fired=fired, hits=hits, files=files, terms=terms)
 
 
 def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str | None:
@@ -1340,7 +1378,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         seeds["symbols"], seeds["evidence"], seeds["unconfirmed"] = confirm_with_semantic(
             seeds["symbols"], seeds["evidence"], [candidate_symbols(index, c) for c in local], [c["score"] for c in local],
             float((cfg.get("semantic") or {}).get("confirm_band", CONFIRM_BAND)))
-    disputed = not explicit and weak_seed_conflict(seeds, candidates, terms["words"])
+    guard = guard_decision(cfg.get("semantic") or {}, seeds, candidates, terms["words"]) if not explicit else None
+    disputed = guard and guard["fired"] and guard["mode"] == "block"
     if disputed:
         seeds["unconfirmed"].extend(seeds["evidence"])
         seeds["symbols"], seeds["evidence"], seeds["name_matches"] = [], [], 0
@@ -1782,6 +1821,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                          "text": f"{len(gaps)} registry issue(s) prevent complete impact analysis. "
                                  + ", ".join(gaps[:5]) + ". Run `python tools/context/discover.py --check`."})
     for token in seeds["unresolved"]:
+        if token.startswith("ambiguous API "):
+            unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "blocking",
+                             "key": "ambiguous_route", "text": f"{token}. Confirm the method and handler with --seed."})
+            continue
         if new_topic_name(token):
             siblings = [h for h in sibling_handlers if f"({token.split('.')[0]}." in h]
             unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "major", "key": f"new_topic:{token}",
@@ -2051,6 +2094,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                                 graph_node_ids(sym.service).get(sym.key) if level is None else None,
                                 cov_ratio.get(sym.label()))
 
+    if guard and semantic_trace is not None:
+        semantic_trace["weak_seed_guard"] = {**guard, "selected_files": len(files), "workflow": workflow}
     return {
         "task": {"id": task_id, "objective": task.strip(), "type": kind or classify(task), "mode": mode,
                  "created": date.today().isoformat(), "commit": head_commit()},
@@ -2306,7 +2351,11 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
             location = f" L{c['line']}" if c.get("line") else ""
             via = "" if c["via"].startswith("code ") else f" via {c['via']}"
             out.append(f"  - {c['score']:.2f} `{c['service']}:{c['symbol']}`{location}{via}")
-    review = (m.get("retrieval") or {}).get("semantic_index", {}).get("review_only", [])
+    trace = (m.get("retrieval") or {}).get("semantic_index", {})
+    guard = trace.get("weak_seed_guard") or {}
+    if guard.get("fired") and guard["mode"] == "shadow":
+        out.append("- Shadow warning: weak name conflicts with ranked code. Scope is unchanged. Check the cited symbols.")
+    review = trace.get("review_only", [])
     if review:
         out.append("- Inspect only (outside seed selection):")
         for c in review:

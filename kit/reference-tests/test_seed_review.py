@@ -14,7 +14,7 @@ def hit(i, service="orders", score=0.8, call=".normalize()"):
 def test_review_does_not_consume_another_query_or_promote_peers(monkeypatch):
     docs = [hit(0), hit(1, "billing", score=0.1), hit(2, "delivery", call=".other()")]
     calls = []
-    monkeypatch.setattr(si, "settings", lambda: si.DEFAULTS)
+    monkeypatch.setattr(si, "settings", lambda: dict(si.DEFAULTS, review_strategy="experimental"))
     monkeypatch.setattr(si, "search", lambda *a, **kw: calls.append(kw) or [docs[0], docs[2]])
     monkeypatch.setattr(si, "_loaded", lambda: (None, docs, {"model": "fake"}, None))
     monkeypatch.setattr(si, "rel", lambda _: "graphs/semantic")
@@ -40,7 +40,7 @@ def test_call_peers_ignore_class_summaries_same_file_and_common_calls():
 def test_fused_alternatives_are_bounded_and_obey_admission():
     hits = [hit(1, score=0.01), dict(hit(2), type="config"), hit(3), hit(3), hit(4)]
     hits += [hit(i, str(i)) for i in range(5, 15)]
-    review = si.review_alternatives(hits, hit(0)["links"], set(), si.DEFAULTS, [])
+    review = si.review_alternatives(hits, hit(0)["links"], set(), dict(si.DEFAULTS, review_strategy="experimental"), [])
     assert [c["file"] for c in review] == ["3.java", "5.java", "6.java", "7.java", "8.java"]
 
 
@@ -89,7 +89,7 @@ def test_ranked_file_family_needs_two_words_and_passes_admission():
                               "OrderHistoryRepo", "OrderHistoryHelper", "OrderHistoryMapper"]):
         d["links"][0]["file"] = stem + ".java"
     docs[3]["dense"] = 0.01
-    result = si.review_alternatives(docs[2:], [d["links"][0] for d in docs[:2]], set(), si.DEFAULTS, [])
+    result = si.review_alternatives(docs[2:], [d["links"][0] for d in docs[:2]], set(), dict(si.DEFAULTS, review_strategy="experimental"), [])
     assert [r["file"] for r in result] == ["OrderHistoryRepo.java", "OrderHistoryHelper.java", "OrderHistoryMapper.java"]
 
 
@@ -126,3 +126,41 @@ def test_conflicting_phrase_blocks_only_uncorroborated_word_matches():
     assert not manifest.weak_seed_conflict(seeds, hits + [dict(hits[0], file=seed.file)], words)
     assert not manifest.weak_seed_conflict(dict(seeds, identifiers=["list"]), hits, words)
     assert not manifest.weak_seed_conflict(dict(seeds, evidence=[{"matched": "task API /catalog"}]), hits, words)
+
+
+def test_ranked_default_keeps_order_in_one_service_and_skips_call_scan(monkeypatch):
+    docs = [hit(i) for i in range(10)]
+    docs[2]["dense"] = 0.01
+    monkeypatch.setattr(si, "settings", lambda: si.DEFAULTS)
+    monkeypatch.setattr(si, "search", lambda *a, **kw: docs)
+    monkeypatch.setattr(si, "_loaded", lambda: (None, docs, {"model": "test"}, None))
+    monkeypatch.setattr(si, "rel", lambda _: "graphs/semantic")
+    monkeypatch.setattr(si, "call_peers", lambda *a: 1 / 0)
+    candidates, trace = si.seed_search("save", k=1)
+    assert len(candidates) == 1
+    assert [r["file"] for r in trace["review_only"]] == ["1.java", "3.java", "4.java", "5.java", "6.java"]
+
+
+def test_method_and_literal_path_beat_template_and_honor_numeric_constraints():
+    routes = [("one", ("DELETE", "/orders/{id:[0-9]+}")), ("all", ("DELETE", "/orders/all")),
+              ("view", ("GET", "/orders/all")), ("other", ("DELETE", "/orders/{code}"))]
+    assert manifest.route_matches(routes, "DELETE", "/orders/all") == ["all"]
+    assert manifest.route_matches(routes, "DELETE", "/orders/code") == ["other"]
+    assert manifest.route_matches(routes, "DELETE", "/orders/5") == ["one", "other"]
+    assert manifest.route_matches(routes, "", "/orders/all") == ["all", "view"]
+
+
+def test_shadow_decision_does_not_mutate_seeds_and_logs_thresholds():
+    import pytest
+    seed = common.Symbol("web", "Catalog.java", "Catalog.list", "method", 1, 2)
+    seeds = dict(symbols=[seed], evidence=[{"matched": "task word 'listing'"}], identifiers=[], local_identifiers=[])
+    hits = [dict(file=f"{i}.java", rank=i, symbol=f"OrderHistory.find{i}", via="code query") for i in range(3)]
+    args = seeds, hits, ["order", "history", "listing"]
+    assert manifest.guard_decision({}, *args) == dict(fired=True, mode="shadow", hits=3, files=2, terms=2)
+    assert not manifest.guard_decision({"guard_hits": 4}, *args)["fired"]
+    assert not manifest.guard_decision({"weak_seed_guard": "disabled"}, *args)["fired"]
+    assert manifest.guard_decision({"weak_seed_guard": "block"}, *args)["mode"] == "block"
+    assert seeds["symbols"] == [seed]
+    for bad in ({"guard_terms": 1}, {"guard_hits": 2, "guard_files": 3}, {"weak_seed_guard": "ignore"}):
+        with pytest.raises(ValueError):
+            manifest.guard_decision(bad, *args)

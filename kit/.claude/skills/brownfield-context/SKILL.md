@@ -67,7 +67,7 @@ opening the file.
    `refresh.py --stale`. Do not switch interpreter or pass `--semantic off` (refused).
 4. **Seed refinement (the judgement step).** Read the seed symbols' source. Decide the true landing points:
    - Start with the cited method and line. Review plausible alternatives under **Inspect only**, including other
-     files with the same uncommon call. These come from indexed snippets and the existing search results.
+     linked callers, mapper statements and additional ranked files. Shadow warnings leave scope unchanged.
      Check their behavior in source before adding any with `--seed`. A shared call can be incidental.
    - If weak names disagree with the top three code hits across two or more files in another service, compare
      the competing implementations and confirm the service and symbol explicitly. Leave unresolved conflicts open.
