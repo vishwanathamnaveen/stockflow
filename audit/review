@@ -75,3 +75,38 @@ Proposed experiment rules to freeze before collecting results
 5. Guard rule. Before changing the default, require a demonstrated reduction in wrong expansions and a one-sided 95% upper bound below 2% for wrongful pauses among independently correct, otherwise proceeding requests. With zero wrongful pauses, at least 149 independent eligible cases are needed under an exact binomial calculation. Report clustered or repeated requests separately.
 6. Review integrity. Record the frozen protocol and its revision before running fresh cases. Keep the original audit unchanged. The revised register has seven fixture-only items, 23 partial and 17 open. No item has recorded acceptance. The four independent decision fields are intentionally blank until reviewers complete them. The assessment source column identifies the supporting record separately.
 The companion evidence archive contains the per-request comparisons, lead attribution, guard runs, route review links, corrected register and scripts used for this assessment. This is an engineering reassessment. Independent review and release authorization are still outstanding.
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+The addendum handles my comments well, and every figure I could check against files I already had is correct. My main concern now is feasibility: the frozen rules ask for far more owner-labelled cases than a pilot is likely to produce.
+
+What I checked. The branch now ends at dc66f7e. The two new commits (80b1ac8 and dc66f7e) only add audit/review, which is this addendum. That bears out its claim that 80b1ac8 adds only the review file, and the 45-file count matches.
+
+The figures match.
+
+The wider-ranking row (39, 52.99%, 8 of 24, 7 of 12) and the combined row (39, 52.74%, 9 of 24, 9 of 12) agree with replay-check.csv.
+The 109 extra paths are 349 − 240, and their 7 hits are 39 − 32.
+The 119-token saving is 3,283 − 3,164.
+The 149-case figure is right: the smallest n with 0.98ⁿ ≤ 0.05 is 149.
+What I couldn't check. The addendum's new numbers have no data on the branch: the per-preference removals, 22 of 36 for service diversity alone, the guard reruns and the 31-tie source check. It cites a companion archive and a corrected register, but neither was pushed. Stockflow-Review-Register.csv and the evidence ZIP are unchanged, so the published register still says 8 Tested / 22 Partial / 17 Open and still marks F1 as Tested.
+
+Corrections I accept. My point about the extra 67 paths was unfair. That number compares two branch versions, while your ranking experiment holds the path budget constant. Making wider ranking the default, the per-preference ablation and the shadow mode for the guard all settle my comments 1 and 2. The R01, W05 and commit-split corrections answer comments 5, 6 and 9.
+
+What is still open
+Push the evidence archive and the corrected register. Until then, nobody else can check the addendum's new numbers. Also name the item that moved: fixture-only went from 8 to 7 and Partial from 22 to 23, but the addendum doesn't say which item changed.
+
+Rule 4 is probably not affordable. A paired test of whether one variant puts a correct seed in the top three more often needs roughly 300–470 owner-labelled cases to detect 5 points with 80% power. I assumed 10–15% of cases come out differently between the two variants (the McNemar paired-test calculation). Fresh labelled cases on unseen revisions are costly, so fix the labelling budget first and work out the smallest detectable gain from it. A 10-point threshold needs roughly 80–120 cases. Otherwise, declare the pilot exploratory with a no-harm rule.
+
+Rule 5 needs far more than 149 requests. The 149 count only covers requests that would otherwise proceed. In your six live runs, none did, because all six went to clarification with or without the guard. Estimate how often requests proceed before committing to this rule.
+
+"No increase in cost" needs a margin. Cost per accepted change is noisy, so the rule will almost never pass as worded. Set a non-inferiority margin, for example at most 10% higher with 95% confidence.
+
+Rule 3 changes two things at once. Variants B and C add business context and also switch from one query to several chunked queries whose ranks are merged. Variant A changes neither. Add a control, or report that the comparison measures the two together.
+
+Define shadow mode. The addendum says to log the guard only, but also to "continue requiring review of disputed scope before edits." Say whether, in shadow mode, the 135-file expansion goes ahead with a visible warning, or is still held for review.
+
+Per-file hashes can't separate two tasks editing the same file. This is one of W05's proposed tests. It needs attribution at the line or edge level, or a rule that two open tasks can't share a file. Choose one before writing the test.
+
+The second stack is still deferred. Casper is already installed here and has user stories and QA cases. Running the HTTP and mapper linking against it is the cheapest second data point you have. It doesn't qualify a stack on its own and shouldn't drive design choices, but it would show whether the parsers work beyond DolphinScheduler.
+
+Minor: rename audit/review to audit/review.md so GitHub renders it.
+
+The remaining weakness from my comment 10 still applies: this is still your own reassessment. Assigning the independent reviewer named in the register would close that gap.
