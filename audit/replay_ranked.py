@@ -11,7 +11,7 @@ sys.path.insert(0, str(HERE.parent / "kit/tools/context"))
 import semantic_index as si  # noqa: E402
 
 
-def replay():
+def replay(relative=False):
     with ZipFile(HERE / "Review-Validation-Evidence.zip") as z:
         def rows(name):
             return [json.loads(s) for s in z.read(name + ".jsonl").splitlines()]
@@ -22,20 +22,25 @@ def replay():
             for case in cases:
                 data = pool[case["query"]]
                 assert case["changed"] == data["changed"]
-                with patch.object(si, "settings", return_value=si.DEFAULTS), \
+                cfg = si.DEFAULTS.copy()
+                if relative:
+                    # Experimental arm only. Retain exact and strong lexical admission.
+                    cfg["min_dense_score"] = max(h["dense"] for h in data["hits"]) - 0.10
+                with patch.object(si, "settings", return_value=cfg), \
                      patch.object(si, "_loaded", return_value=(None, [], {"model": "fixture"}, None)), \
                      patch.object(si, "search", return_value=data["hits"]) as search:
                     seeds, trace = si.seed_search(case["query"])
                     search.assert_called_once()
                 paths = list(dict.fromkeys(c["file"] for c in seeds + trace.get("review_only", [])))
                 budget = len(case["equal"])
-                assert paths[:budget] == case["equal"], case["id"]
+                if not relative:
+                    assert paths[:budget] == case["equal"], case["id"]
                 changed = set(case["changed"])
-                yield [case["id"], split, len(changed), budget, len(changed.intersection(paths[:budget])),
+                yield [case["id"], split, len(changed), len(paths[:budget]), len(changed.intersection(paths[:budget])),
                        len(paths), len(changed.intersection(paths))]
 
 
 if __name__ == "__main__":
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["commit", "split", "changed", "matched_budget", "matched_hits", "default_paths", "default_hits"])
-    writer.writerows(replay())
+    writer.writerows(replay(relative=sys.argv[1:] == ["--relative"]))
