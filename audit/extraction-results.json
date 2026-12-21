@@ -1,0 +1,113 @@
+{
+  "equivalent": true,
+  "runs": [
+    {
+      "requested": 1,
+      "used": 1,
+      "native_workers": 4,
+      "elapsed": 9.747,
+      "targets": [
+        {
+          "target": "dolphinscheduler-spi",
+          "seconds": 2.383,
+          "nodes": 327,
+          "edges": 547,
+          "digest": "f30469f28edc2e0f7b23237ab6472042c8528ca69b3a0a997268167834522d81"
+        },
+        {
+          "target": "dolphinscheduler-worker",
+          "seconds": 2.35,
+          "nodes": 374,
+          "edges": 743,
+          "digest": "6e58f0a406f63695e3391d8bbb2d8d124c23daed1d08191db5e88da5cf2a4a24"
+        },
+        {
+          "target": "dolphinscheduler-task-executor",
+          "seconds": 2.502,
+          "nodes": 399,
+          "edges": 1166,
+          "digest": "ed526fbdb255a869d69662083aa21f5b4e6269d2b6ffda3fc21a261d4def3929"
+        },
+        {
+          "target": "dolphinscheduler-service",
+          "seconds": 2.505,
+          "nodes": 487,
+          "edges": 1149,
+          "digest": "d1f6afa528c8c448e89e747fcb3c5cee48eef5d03c146e5e87d4389c6cdc9507"
+        }
+      ]
+    },
+    {
+      "requested": 2,
+      "used": 2,
+      "native_workers": 2,
+      "elapsed": 5.409,
+      "targets": [
+        {
+          "target": "dolphinscheduler-spi",
+          "seconds": 2.255,
+          "nodes": 327,
+          "edges": 547,
+          "digest": "f30469f28edc2e0f7b23237ab6472042c8528ca69b3a0a997268167834522d81"
+        },
+        {
+          "target": "dolphinscheduler-worker",
+          "seconds": 2.357,
+          "nodes": 374,
+          "edges": 743,
+          "digest": "6e58f0a406f63695e3391d8bbb2d8d124c23daed1d08191db5e88da5cf2a4a24"
+        },
+        {
+          "target": "dolphinscheduler-task-executor",
+          "seconds": 3.057,
+          "nodes": 399,
+          "edges": 1166,
+          "digest": "ed526fbdb255a869d69662083aa21f5b4e6269d2b6ffda3fc21a261d4def3929"
+        },
+        {
+          "target": "dolphinscheduler-service",
+          "seconds": 3.048,
+          "nodes": 487,
+          "edges": 1149,
+          "digest": "d1f6afa528c8c448e89e747fcb3c5cee48eef5d03c146e5e87d4389c6cdc9507"
+        }
+      ]
+    },
+    {
+      "requested": 4,
+      "used": 4,
+      "native_workers": 1,
+      "elapsed": 6.501,
+      "targets": [
+        {
+          "target": "dolphinscheduler-spi",
+          "seconds": 4.506,
+          "nodes": 327,
+          "edges": 547,
+          "digest": "f30469f28edc2e0f7b23237ab6472042c8528ca69b3a0a997268167834522d81"
+        },
+        {
+          "target": "dolphinscheduler-worker",
+          "seconds": 6.345,
+          "nodes": 374,
+          "edges": 743,
+          "digest": "6e58f0a406f63695e3391d8bbb2d8d124c23daed1d08191db5e88da5cf2a4a24"
+        },
+        {
+          "target": "dolphinscheduler-task-executor",
+          "seconds": 4.896,
+          "nodes": 399,
+          "edges": 1166,
+          "digest": "ed526fbdb255a869d69662083aa21f5b4e6269d2b6ffda3fc21a261d4def3929"
+        },
+        {
+          "target": "dolphinscheduler-service",
+          "seconds": 6.49,
+          "nodes": 487,
+          "edges": 1149,
+          "digest": "d1f6afa528c8c448e89e747fcb3c5cee48eef5d03c146e5e87d4389c6cdc9507"
+        }
+      ]
+    }
+  ]
+}

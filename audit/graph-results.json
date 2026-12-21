@@ -1,0 +1,184 @@
+{
+  "overall": {
+    "ids": {
+      "full": 10713,
+      "union": 11193,
+      "full_only": 9648,
+      "union_only": 10128
+    },
+    "edges": {
+      "full": 42912,
+      "union": 40980,
+      "full_only": 42912,
+      "union_only": 40980
+    },
+    "isolated": {
+      "full": 92,
+      "union": 95,
+      "full_only": 62,
+      "union_only": 65
+    },
+    "communities": {
+      "full": 369,
+      "union": 531,
+      "full_only": 339,
+      "union_only": 501
+    },
+    "sql": {
+      "full": 554,
+      "union": 554,
+      "full_only": 554,
+      "union_only": 554
+    },
+    "duplicate_ids_between_parts": 131,
+    "decision": "keep full extraction"
+  },
+  "serialization": {
+    "pretty": {
+      "bytes": 43955551,
+      "parse_ms": 216.4
+    },
+    "compact": {
+      "bytes": 36863865,
+      "parse_ms": 286.7
+    }
+  },
+  "probes": [
+    {
+      "seed": "AccessTokenController.queryAccessTokenList",
+      "variants": {
+        "depth_three": {
+          "paths": 7,
+          "omitted": 0,
+          "tests": 3
+        },
+        "names_once": {
+          "paths": 4,
+          "omitted": 3,
+          "tests": 1
+        },
+        "limit_weak": {
+          "paths": 4,
+          "omitted": 3,
+          "tests": 1
+        }
+      },
+      "callers": {
+        "seconds": 0.44,
+        "exit": 0,
+        "paths": 3,
+        "additional_vs_one_hop": 0,
+        "missing_vs_static": 1
+      },
+      "tests": {
+        "seconds": 0.448,
+        "exit": 0,
+        "paths": 0,
+        "additional_vs_one_hop": 0,
+        "missing_vs_static": 1
+      }
+    },
+    {
+      "seed": "AccessTokenServiceImpl.queryAccessTokenByUser",
+      "variants": {
+        "depth_three": {
+          "paths": 7,
+          "omitted": 0,
+          "tests": 3
+        },
+        "names_once": {
+          "paths": 4,
+          "omitted": 3,
+          "tests": 1
+        },
+        "limit_weak": {
+          "paths": 4,
+          "omitted": 3,
+          "tests": 1
+        }
+      },
+      "callers": {
+        "seconds": 0.491,
+        "exit": 0,
+        "paths": 4,
+        "additional_vs_one_hop": 0,
+        "missing_vs_static": 0
+      },
+      "tests": {
+        "seconds": 0.481,
+        "exit": 0,
+        "paths": 1,
+        "additional_vs_one_hop": 0,
+        "missing_vs_static": 0
+      }
+    },
+    {
+      "seed": "ProjectController.queryProjectListPaging",
+      "variants": {
+        "depth_three": {
+          "paths": 41,
+          "omitted": 0,
+          "tests": 24
+        },
+        "names_once": {
+          "paths": 6,
+          "omitted": 35,
+          "tests": 3
+        },
+        "limit_weak": {
+          "paths": 6,
+          "omitted": 35,
+          "tests": 3
+        }
+      },
+      "callers": {
+        "seconds": 0.486,
+        "exit": 0,
+        "paths": 4,
+        "additional_vs_one_hop": 0,
+        "missing_vs_static": 2
+      },
+      "tests": {
+        "seconds": 0.484,
+        "exit": 0,
+        "paths": 1,
+        "additional_vs_one_hop": 0,
+        "missing_vs_static": 2
+      }
+    },
+    {
+      "seed": "ProjectServiceImpl.queryProjectListPaging",
+      "variants": {
+        "depth_three": {
+          "paths": 41,
+          "omitted": 0,
+          "tests": 24
+        },
+        "names_once": {
+          "paths": 6,
+          "omitted": 35,
+          "tests": 3
+        },
+        "limit_weak": {
+          "paths": 6,
+          "omitted": 35,
+          "tests": 3
+        }
+      },
+      "callers": {
+        "seconds": 0.434,
+        "exit": 0,
+        "paths": 4,
+        "additional_vs_one_hop": 0,
+        "missing_vs_static": 2
+      },
+      "tests": {
+        "seconds": 0.468,
+        "exit": 0,
+        "paths": 2,
+        "additional_vs_one_hop": 0,
+        "missing_vs_static": 1
+      }
+    }
+  ]
+}
