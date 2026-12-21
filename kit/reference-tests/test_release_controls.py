@@ -136,3 +136,30 @@ def test_edit_during_final_validation_retries_before_snapshot(tmp_path, monkeypa
         assert not writes
     else:
         assert len(writes) == 1 and writes[0]["source_state_digest"] == common.data_digest(hashes())
+
+
+def test_offline_inventory_binds_model_pin_wheels_and_licenses(tmp_path, monkeypatch):
+    import zipfile
+    import setup_toolchain as setup
+    lock = tmp_path / "lock"
+    lock.write_text("example==1.0\n")
+    monkeypatch.setattr(setup,"LOCK",lock)
+    monkeypatch.setattr(setup,"REQUIREMENTS",lock)
+    model = "team/encoder"
+    prefix = setup.repo_folder(model) + "/"
+    with zipfile.ZipFile(tmp_path/"model.zip","w") as archive:
+        archive.writestr(prefix+"refs/main", "a"*40)
+        archive.writestr(prefix+"snapshots/"+"a"*40+"/model", "fixture")
+    wheel = tmp_path / "example-1.0-py3-none-any.whl"
+    wheel.write_bytes(b"test")
+    licenses = tmp_path / "licenses.json"
+    licenses.write_text(json.dumps({"example":"MIT", model:"Apache-2.0"}))
+    first = setup.bundle_inventory(tmp_path,model)
+    wheel.write_bytes(b"edited")
+    assert first["digest"] != setup.bundle_inventory(tmp_path,model)["digest"]
+    licenses.write_text("{}")
+    with pytest.raises(setup.Failed,match="license"):
+        setup.bundle_inventory(tmp_path,model)
+    wheel.rename(tmp_path/"example-2.0-py3-none-any.whl")
+    with pytest.raises(setup.Failed,match="unpinned"):
+        setup.bundle_inventory(tmp_path,model)

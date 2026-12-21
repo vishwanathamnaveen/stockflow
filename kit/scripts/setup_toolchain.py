@@ -42,6 +42,7 @@ import argparse
 import ast
 import atexit
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -521,6 +522,63 @@ def smoke(python: Path, name: str) -> None:
     say("smoke", "graphify --help ok")
 
 
+def bundle_inventory(folder: Path, model: str):
+    """Fingerprint a platform-specific wheelhouse without executing packages or loading the model."""
+    def sha(path):
+        if path.resolve() != path.absolute() or not path.is_file():
+            raise Failed("bundle inputs must be regular local files")
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", model):
+        raise Failed("bundle needs an organization/model identifier")
+    pins = lock_pins()
+    files = {"model.zip":sha(folder/"model.zip"), "licenses.json":sha(folder/"licenses.json")}
+    licenses = json.loads((folder/"licenses.json").read_text(encoding="utf-8"))
+    with zipfile.ZipFile(folder / "model.zip") as archive:
+        prefix = repo_folder(model) + "/"
+        members = archive.namelist()
+        if any(not n.startswith(prefix) or ".." in Path(n).parts or "\\" in n or ":" in n for n in members):
+            raise Failed("unexpected model archive member")
+        revision = archive.read(prefix + "refs/main").decode().strip()
+        if not re.fullmatch(r"[a-f0-9]{40}", revision) or not any(
+                n.startswith(prefix + "snapshots/" + revision + "/") for n in members):
+            raise Failed("missing pinned model revision")
+    seen = {}
+    for path in sorted(folder.glob("*.whl")):
+        parts = path.name.split("-")
+        name = normalise(parts[0])
+        if len(parts) < 5 or name in seen or name not in pins or pins[name] != parts[1].split("+")[0]:
+            raise Failed(f"unexpected, duplicate or unpinned wheel {path.name}")
+        seen[name] = parts[1]
+        files[path.name] = sha(path)
+    required = {normalise(l.split("==")[0].split("[")[0]) for l in REQUIREMENTS.read_text().splitlines()
+                if "==" in l and not l.lstrip().startswith("#")}
+    if not required.issubset(seen):
+        raise Failed("missing required wheels: " + ", ".join(sorted(required - seen.keys())))
+    if not isinstance(licenses, dict) or any(not isinstance(licenses.get(n), str) or
+            licenses[n].strip().lower() in ("", "unknown", "tbd") for n in [model, *seen]):
+        raise Failed("a license entry is required per package and model")
+    inventory = {"model":model, "revision":revision, "versions":seen, "files":files, "licenses":licenses,
+                 "lock":sha(LOCK), "requirements":sha(REQUIREMENTS)}
+    return {**inventory, "digest":hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()}
+
+
+def diagnostics(python):
+    # Keep failed imports and native faults out of the parent process.
+    for threads in (None, "1"):
+        env = {} if threads is None else {k:threads for k in ("OMP_NUM_THREADS","MKL_NUM_THREADS","OPENBLAS_NUM_THREADS")}
+        for label, imports in (("torch-first", "import torch, faiss"),
+                               ("semantic", "import semantic_index as module; module.load_faiss()"),
+                               ("knowledge", "import knowledge_base as module; module.load_faiss()")):
+            result = run([python, "-I", "-c", "import sys; sys.path.insert(0,sys.argv[1]); " + imports,
+                          ROOT/"tools/context"], env=env, capture=True)
+            say("diagnostic", f"{label} threads={threads or 'default'} " +
+                (f"signal={-result.returncode}" if result.returncode < 0 else f"exit={result.returncode}"))
+            if result.returncode:
+                raise Failed("native import diagnostic failed")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--venv", type=Path,
@@ -536,25 +594,55 @@ def main() -> int:
                         help="auto: uv (pip-installed once when missing), else pip (default); uv / pip: that one only")
     parser.add_argument("--no-lock", action="store_true",
                         help="skip tools/context/constraints.txt (diagnosis only: the result is untested)")
+    parser.add_argument("--bundle", type=Path, help="offline platform wheelhouse with model.zip and licenses.json")
+    parser.add_argument("--inventory", action="store_true", help="print bundle inventory and exit before installation")
+    parser.add_argument("--bundle-digest", help="expected inventory SHA256 from the trusted release channel")
+    parser.add_argument("--diagnostics", action="store_true", help="run isolated native smoke checks")
     args = parser.parse_args()
+    if (args.inventory or args.bundle_digest) and not args.bundle:
+        parser.error("--inventory and --bundle-digest require --bundle")
+    if args.bundle and (args.model_cache or args.no_lock or args.export_model or args.check):
+        parser.error("offline installation requires a locked, self-contained bundle")
     if not REQUIREMENTS.exists() or (not args.no_lock and not LOCK.exists()):
         print(f"missing {REQUIREMENTS.relative_to(ROOT)} or {LOCK.relative_to(ROOT)}: rerun the starter kit's "
               "install.py <repo> --apply", file=sys.stderr)
         return 2
     name = model_name(args.model)
     try:
+        if args.bundle:
+            args.bundle = args.bundle.absolute()
+            inventory = bundle_inventory(args.bundle, name)
+            if args.inventory:
+                print(json.dumps(inventory, indent=2))
+                return 0
+            if inventory["digest"] != args.bundle_digest:
+                raise Failed("offline inventory does not match the externally approved digest")
+            if sys.version_info[:2] != VERIFIED_PYTHON:
+                raise Failed("offline installation requires Python 3.12")
+            os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PIP_NO_INDEX="1",
+                              PIP_CONFIG_FILE=os.devnull)
         venv = choose_venv(args.venv)
+        if args.bundle and venv.exists():
+            raise Failed("install a verified bundle into a new isolated environment")
         if not args.check:
             check_interpreter(Path(sys.executable), "this python")
             check_repo_path()
-        uv = find_uv(args.installer, install=not (args.check or args.export_model))
+        uv = None if args.bundle else find_uv(args.installer, install=not (args.check or args.export_model))
         if uv and not args.check:
             configure_uv()
         python = ensure_venv(venv, create=not (args.check or args.export_model), uv=uv)
         if args.export_model:
             export_model(python, name, args.export_model.resolve())
             return 0
-        if not args.check:
+        if args.bundle:
+            wheels = [args.bundle / f for f in inventory["files"] if f.endswith(".whl")]
+            if run([python, "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps",
+                    "--no-cache-dir", "--only-binary=:all:", *wheels]).returncode:
+                raise Failed("offline wheel installation failed")
+            args.model_cache = args.bundle / "model.zip"
+            if (hub_cache(python) / repo_folder(name)).exists():
+                raise Failed("set HF_HOME to a fresh private model cache before offline installation")
+        elif not args.check:
             if not uv:
                 ensure_pip(python)
             install_torch(python, uv, args.torch_index, use_lock=not args.no_lock)
@@ -562,9 +650,11 @@ def main() -> int:
         verify_packages(python, uv, use_lock=not args.no_lock)
         if args.model_cache and not args.check:
             import_model(python, name, args.model_cache.resolve())
-        ensure_model(python, name, offline=args.check)
+        if args.diagnostics:
+            diagnostics(python)
+        ensure_model(python, name, offline=bool(args.check or args.bundle))
         smoke(python, name)
-    except Failed as exc:
+    except (Failed, OSError, KeyError, ValueError, zipfile.BadZipFile) as exc:
         print(f"\nFAILED: {exc}", file=sys.stderr)
         return 1
     # quoted: repo folders with spaces ("orders service + QA tests") are common
