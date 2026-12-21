@@ -3,6 +3,7 @@
 Task id: ____________  Requester: ____________  Engineer: ____________
 
 ## Before code (`/build-context`)
+- [ ] For ambiguous requests, [clarify the operation](../docs/STORY-INTAKE.md) and confirm any paraphrase before retrieval.
 - [ ] graphs fresh (`refresh.py --check` exit 0, or `/refresh-context` done)
 - [ ] `change.md` → Change plan states the acceptance criteria (or they are listed as unknowns)
 - [ ] seeds confirmed by reading the code (`explicit_seeds` in the manifest)

@@ -207,10 +207,10 @@ After filling gaps, run `/refresh-context` (or `python tools/context/refresh.py 
 
   A change that must touch a service outside the list then gets the `analyze-only` workflow. Split it, or add
   that service.
-- `brownfield.external_catalog`: point it at a service catalog or API-gateway registry if consumers live outside
-  this repo. Without one, consumers outside the repo are "not ruled out", never "proven absent". It must be a
-  repo-relative YAML/JSON export with a top-level `boundary:` (for example "prod API gateway, all regions") and
-  optionally `as_of:`. Remote URLs are not fetched. A missing file, or one without a boundary, proves nothing.
+- Use a repository-relative export in `brownfield.external_catalog` for external consumers. Follow the
+  [registry and readiness example](OPERATIONS.md#registry-and-readiness). An incomplete inventory leaves
+  consumers unknown. Remote URLs are never fetched.
+
 ### Clean checkout and CI
 
 Track source, tests, the reviewed registry, contracts, tooling, human narratives and configuration. Rebuild generated graphs locally. Keep reviewed community names in `config/communities.yaml`. After a successful refresh, run `python scripts/graphify_all.py --viewers` only when the extra HTML and Graphify wiki exports are needed.

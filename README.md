@@ -84,6 +84,7 @@ One or two commands per change, one at the end of the pilot:
 
 | Command | When |
 |---|---|
+| `/prepare-story "<request>"` | optional for ambiguous requests. [Clarify the action](docs/STORY-INTAKE.md) and inspect likely operations before expanding scope. See [DolphinScheduler results](audit/story/README.md). |
 | `/build-context "<request>"` | every requirement or bug: writes the plan to `artifacts/changes/<id>/change.md` and has it reviewed in a fresh context; a low-risk (`fast-track`) change is then implemented in the same run |
 | `/implement-change <id>` | after you approved the plan: tests, code, reviews, and the scorecard |
 | `/evaluate-pilot` | end of the pilot: go / extend / stop |
@@ -165,7 +166,7 @@ ships both sets of commands in one install:
 - **Changing existing code (brownfield):** the commands in the tables above. Once code exists, every requirement,
   bug or refactor goes through `/build-context` and `/implement-change`.
 
-All 20 commands: `.claude/commands/README.md` in the application folder.
+All 21 commands: `.claude/commands/README.md` in the application folder.
 
 **Moving from the first set to the second.** When the first version of a new application is written, run
 `python tools/context/refresh.py --stale --tests` once (after `python tools/context/discover.py --write` if no
@@ -187,6 +188,8 @@ Anthropic prices change. Metrics omit prompt text, command strings, tool inputs,
 `TOKEN_METRICS_NOTE=0`, `TOKEN_METRICS_HTML=0`; `TOKEN_METRICS_DIR` moves the output.
 
 ## Before release
+
+[Operations](docs/OPERATIONS.md) covers recovery, offline setup and the optional workflow journal. [Backlog status](audit/backlog.md) separates implementation from production acceptance.
 
 [Clean checkout and CI](docs/01-SETUP.md#clean-checkout-and-ci) covers Git inventory, independent test evidence, worktrees and rollback. Python dependencies and test settings live under `tools/context/`. Review native commands and configure JUnit XML and coverage before running the full test gate.
 

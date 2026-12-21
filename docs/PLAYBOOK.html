@@ -493,7 +493,7 @@
       Go, PHP, Ruby, Rust, Scala, Swift, C/C++ via tree-sitter. Framework presets are automatic; in-house ones go in
       <code>config/conventions.yaml</code>.</p></div>
     <div class="card"><h4>Runtime footprint</h4><p>CPU only, about 2 GB, no service to host. Committed graph JSON lets CI
-      check freshness with <code>refresh.py --check --committed-only</code>.</p></div>
+      check freshness with <code>refresh.py --stale --tests</code> then <code>refresh.py --check --strict</code>.</p></div>
   </div>
   <p class="small">Deeper dive: <code>docs/reference/ENGINE.md</code>, <code>docs/reference/KNOWLEDGE-BASE.md</code>,
      <code>docs/reference/WIKI.md</code>.</p>

@@ -1,6 +1,6 @@
 # Backlog implementation review
 
-This review covers the work after `02c3d98` through `9a0fb45`. The [register](Stockflow-Review-Register.csv) tracks 47 items. Eight have fixture evidence only, 26 are partial and 13 remain open. No item has been signed off. The [earlier review](review.md) and its archives record the prior assessment.
+This review covers the work after `02c3d98` through `9a0fb45`. At that revision the register tracked 47 items. See the [current assessment](backlog.md) for later changes. Eight have fixture evidence only, 26 are partial and 13 remain open. No item has been signed off. The [earlier review](review.md) and its archives record the prior assessment.
 
 **Recommendation** — Keep the weak-seed warning advisory. Test the existing model with fresh, owner-labelled requests before replacing it. The replay confirms the ranking order. It cannot establish production accuracy, savings or staffing effects.
 

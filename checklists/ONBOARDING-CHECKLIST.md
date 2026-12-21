@@ -3,6 +3,7 @@
 Repo: ____________  Tech lead: ____________  Pilot service: ____________  Start date: ____________
 
 ## Day 0: decide
+- [ ] Review [checkout, recovery and offline setup](../docs/OPERATIONS.md) and rehearse rollback.
 - [ ] Pilot service chosen: has tests, an owner, and changes coming up
 - [ ] Who signs for each service on a `guarded` change is known (a `CODEOWNERS` file records it for the kit)
 - [ ] Documents for `knowledge/` collected and confirmed free of personal / regulated data (or none)
