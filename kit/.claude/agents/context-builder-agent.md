@@ -113,3 +113,11 @@ a human before `/implement-change` for `plan-approve-execute` and `guarded` (rul
   open: <what is left and why>`. Never delete one. If the reviewer returned a `blocking` finding, record
   `plan-approve-execute` (or stricter) in `builder_notes.final_workflow` with the finding id as the reason, even
   when you fixed it. The round gets its own row under `## Command audit` in the ledger (rows are never edited).
+
+## Scope views
+
+Record verified behavior differences and preserved constraints under `builder_notes` using `before`, `after`,
+`preserve` and `constraints`. Keep the task verbatim. Run `python tools/context/workflow.py <id>`
+for the suggested view. Investigate requests stop before editing. For focused defects or refactors use
+the lite view. For coordinated changes include compatibility, sequencing and rollback. Use `--view full`
+for evidence. All views retain the same review obligations and test selections.

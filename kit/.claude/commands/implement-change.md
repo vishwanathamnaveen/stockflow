@@ -122,3 +122,16 @@ change folder stays `change.md`, `context-manifest.yaml`, `decision-ledger.md`.
 > ✅ `/implement-change` complete — `<id>` judged **PASS**, checks green, episode recorded, scorecard
 > **<PASS | ATTENTION | FAIL>** (recall <r>, precision <p>).
 > **Next:** human diff review, then the next `/build-context`.
+
+## Resuming a journaled change
+
+When `brownfield.phase_policy` is configured, the orchestrator uses `python tools/context/workflow.py <id>
+--status` before work. After the existing approval gates and before dispatch, run the same command with
+`--begin PHASE --reserve MICROS`. Check the returned model against the actual role. Stop on mismatch.
+Use the smaller of the approved reservation and the provider's enforced cap. A pending phase means reconcile
+the interrupted attempt, never rerun it automatically. On success record `--finish PHASE --token TOKEN
+--spent MICROS` with actual charges. The order is baseline, implement, verify, review and close.
+A review requesting fixes adds `--repair` at finish, followed by repair, verify and independent review.
+Stop on nonzero exit. A journal does not authorize an edit or replace independent human approval.
+If `brownfield.harness` is explicitly false, omit the optional harness update. Retain the decision ledger,
+verification and evidence checks.

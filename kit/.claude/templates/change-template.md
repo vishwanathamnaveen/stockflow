@@ -53,6 +53,12 @@
 
 ## Change plan
 
+### Behavior and constraints
+
+| Current behavior | Requested behavior | Must preserve | Evidence or open question |
+|---|---|---|---|
+| {{before}} | {{after}} | {{constraints}} | {{source}} |
+
 ### Acceptance criteria
 
 | AC | Statement | Source |
