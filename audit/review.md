@@ -2,11 +2,13 @@
 
 **Current recommendation** — Run an [exploratory pilot](pilot.md) with a proposed cap of 24 fresh cases or 12 hours of owner labeling. No production adoption decision follows from this sample. The pilot document supersedes the earlier experiment rules, shadow-mode wording and shared-file proposal below. The ranking, guard, registry and scope changes discussed here remain recommendations unless explicitly recorded as implemented.
 
-## Evidence and corrections
+See the [implementation review](implementation.md) for subsequent changes, checks and remaining limits.
+
+## Evidence and corrections at the prior review
 
 - [Current register](Stockflow-Review-Register.csv) · [Validation data and scripts](Review-Validation-Evidence.zip) · [Original E1 to E4 evidence](Stockflow-Audit-Evidence.zip)
-- **R01 moved from Tested to Partial.** A missing registered target can block unrelated work, and deliberate exclusions for unregistered units still lack a review mechanism. The other seven formerly Tested rows are labeled **Fixture only**. The current totals are **7 fixture only, 23 partial and 17 open**. F1 still requires human false-link checks.
-- The top-level CSV matches the corrected register in the validation archive. The [earlier register](https://github.com/vishwanathamnaveen/stockflow/blob/13cbf7a/audit/Stockflow-Review-Register.csv), original PDF, Word file and E1 to E4 archive are historical snapshots. No acceptance or reviewer signature has been inferred.
+- **R01 moved from Tested to Partial.** At that point, missing targets could block unrelated work and unregistered units lacked reviewed exclusions. The other seven formerly Tested rows are labeled **Fixture only**. The totals at that review were **7 fixture only, 23 partial and 17 open**. F1 still requires human false-link checks.
+- Before the implementation pass the top-level CSV matched the corrected register in the validation archive. The [earlier register](https://github.com/vishwanathamnaveen/stockflow/blob/13cbf7a/audit/Stockflow-Review-Register.csv), original PDF, Word file and E1 to E4 archive are historical snapshots. No acceptance or reviewer signature has been inferred.
 
 | Question | Where to check in the validation archive |
 |---|---|

@@ -1,0 +1,57 @@
+Source suite
+........................................................................ [ 29%]
+........................................................................ [ 58%]
+........................................................................ [ 87%]
+..............................                                           [100%]
+246 passed in 3.32s
+
+Installed suite
+........................................................................ [ 29%]
+........................................................................ [ 58%]
+........................................................................ [ 87%]
+..............................                                           [100%]
+246 passed in 3.45s
+
+Registry gap injection
+analyze {'id': 'U-1', 'severity': 'major', 'key': 'incomplete_registry', 'text': '1 registry issue(s) prevent complete impact analysis. fixture-missing missing. Run `python tools/context/discover.py --check`.'} analyze-only
+execute {'id': 'U-1', 'severity': 'blocking', 'key': 'incomplete_registry', 'text': '1 registry issue(s) prevent complete impact analysis. fixture-missing missing. Run `python tools/context/discover.py --check`.'} clarify
+
+Six discovery cases and direct resolution
+0 Update ProjectController.queryProjectListPaging pagination {'mode': 'shadow', 'fired': False, 'hits': 3, 'files': 2, 'terms': 2, 'selected_files': 17, 'workflow': 'clarify'} 5
+1 Change queryProjectListPaging inside the projects module {'mode': 'shadow', 'fired': False, 'hits': 3, 'files': 2, 'terms': 2, 'selected_files': 65, 'workflow': 'clarify'} 5
+2 Change ProjectMapper.queryDetailByCode to include project owner {'mode': 'shadow', 'fired': False, 'hits': 3, 'files': 2, 'terms': 2, 'selected_files': 2, 'workflow': 'clarify'} 5
+3 Modify access token listing for a specific user {'mode': 'shadow', 'fired': True, 'hits': 3, 'files': 2, 'terms': 2, 'selected_files': 135, 'workflow': 'clarify'} 3
+blocking check passed
+4 Fix workflow definition version sorting {'mode': 'shadow', 'fired': False, 'hits': 3, 'files': 2, 'terms': 2, 'selected_files': 2, 'workflow': 'clarify'} 5
+5 Update ProjectMapper.queryVisibleProjects visibility {'mode': 'shadow', 'fired': False, 'hits': 3, 'files': 2, 'terms': 2, 'selected_files': 3, 'workflow': 'clarify'} 5
+GET /access-tokens ['AccessTokenController.queryAccessTokenList']
+GET /access-tokens/user/{userId} ['AccessTokenController.queryAccessTokenByUser']
+AccessTokenController.queryAccessTokenList ['AccessTokenController.queryAccessTokenList']
+
+Top three candidates in refreshed pool
+code 3895 license 0
+Modify access token listing for a specific user ['AccessTokenDaoImpl', 'AccessTokenDao.queryAccessTokenByUser', 'AccessTokenServiceImpl.queryAccessTokenByUser']
+GET /access-tokens ['AccessTokenController.queryAccessTokenList', 'index.queryAccessTokenList', 'index.queryAccessTokenByUser']
+GET /access-tokens/user/{userId} ['AccessTokenController.queryAccessTokenByUser', 'AccessTokenMapper.listAuthorizedAccessToken', 'index.queryAccessTokenByUser']
+AccessTokenController.queryAccessTokenList ['AccessTokenController.queryAccessTokenList', 'AccessTokenController.queryAccessTokenByUser', 'AccessTokenDao.queryAccessTokenByUser']
+
+Scope exercise, selected lines
+Clarify before refresh: product:page
+CR-PILOT: no open product questions recorded (1 answered)
+service graph: 3 analysis targets, no deployment IDs declared, 240 APIs, 0 topics, edges {'rest': 220}, 10 checks -> graphs/
+semantic index: 4207 docs (0 embedded, 4207 reused, 0 removed) {'code': 3895, 'api': 240, 'doc': 3, 'service': 3, 'config': 66} model=BAAI/bge-small-en-v1.5 dim=384 -> graphs/semantic/
+CR-PILOT: must_change=['dolphinscheduler-ui'] impacted=[] confidence=0.6 risk=low(2) gates=[] workflow=plan-approve-execute unknowns=2 -> artifacts/changes/CR-PILOT/
+CR-PILOT: within approved scope -> artifacts/changes/CR-PILOT/change.md (## Verification -> Scope check)
+CR-PILOT: reserved 1 paths
+service graph: 3 analysis targets, no deployment IDs declared, 240 APIs, 0 topics, edges {'rest': 221}, 10 checks -> graphs/
+semantic index: 4208 docs (1 embedded, 4207 reused, 0 removed) {'code': 3896, 'api': 240, 'doc': 3, 'service': 3, 'config': 66} model=BAAI/bge-small-en-v1.5 dim=384 -> graphs/semantic/
+CR-PILOT: SCOPE GREW {'added_dependencies': ['rest dolphinscheduler-ui dolphinscheduler-ui/src/service/modules/projects/index.ts exportProjectPage -> dolphinscheduler-api:GET /projects']} -> manifest.py --amend CR-PILOT --add-seed <...> --reason <...> -> artifacts/changes/CR-PILOT/change.md (## Verification -> Scope check)
+CR-PILOT rev1: must_change=['dolphinscheduler-ui'] impacted=[] confidence=0.6 risk=low(2) gates=[] workflow=plan-approve-execute unknowns=2 -> artifacts/changes/CR-PILOT/
+CR-PILOT: SCOPE GREW {'amendment': ['Pending external review of dependency proposal', '90ffc02423f605f6233a4df823b76485b89d78ee6b7c10b87d23507cbb2efb3c'], 'added_dependencies': ['rest dolphinscheduler-ui dolphinscheduler-ui/src/service/modules/projects/index.ts exportProjectPage -> dolphinscheduler-api:GET /projects']} -> manifest.py --amend CR-PILOT --add-seed <...> --reason <...> -> artifacts/changes/CR-PILOT/change.md (## Verification -> Scope check)
+CR-PILOT: within approved scope -> artifacts/changes/CR-PILOT/change.md (## Verification -> Scope check)
+Verified unchanged baseline and explicit review in a disposable fixture
+CR-PILOT: reservations released
+
+Index build and unchanged rebuild, selected metadata
+{'model': 'BAAI/bge-small-en-v1.5', 'embed_version': 2, 'documents': 4207, 'embedded_now': 4207, 'windows_encoded': 5278, 'reused': 0, 'removed': 0, 'by_type': {'code': 3895, 'api': 240, 'doc': 3, 'service': 3, 'config': 66}}
+{'model': 'BAAI/bge-small-en-v1.5', 'embed_version': 2, 'documents': 4207, 'embedded_now': 0, 'windows_encoded': 0, 'reused': 4207, 'removed': 0, 'by_type': {'code': 3895, 'api': 240, 'doc': 3, 'service': 3, 'config': 66}}

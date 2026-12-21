@@ -20,7 +20,7 @@ What happens, and who does it:
 
 | # | Step | Done by | Result |
 |---|---|---|---|
-| 1 | Intake: safety scan, type, id | task-intake-classifier | `change.md` (task text + intake) |
+| 1 | Intake, safety scan, product questions before refresh | task-intake-classifier and `manifest.py --triage` | `change.md` and `clarifications.yaml` |
 | 2 | Freshness: `refresh.py --check` on every service | tool | stale graphs are refreshed first |
 | 3 | Discovery run: lexical + semantic seeds, graph expansion | `manifest.py --discover` (tool) | a compact seed report with line numbers and up to five inspection leads |
 | 4 | Seed refinement: check the cited methods, resolve service disagreements and confirm the landing points (`--seed svc:symbol`), max 3 runs | context-manifest-builder | `context-manifest.yaml` + `change.md` blocks with `explicit_seeds`, written once |
@@ -162,3 +162,31 @@ Run `python tools/context/manifest.py --amend TASK_ID --reason "explain the chan
 An independent reviewer records the accepted digest in the protected change system. For an amended task, verification requires `python tools/context/manifest.py --verify-scope TASK_ID --reviewed-scope SHA256` with that externally accepted digest. Do not infer approval from the locally printed digest. A changed proposal, stale graph, missing decision or out-of-scope edit still fails. Local comparison detects changes and cannot authenticate a reviewer. Revert rejected changes and submit a fresh proposal for any remaining changes.
 
 For a legacy task with no original snapshot, restore the authentic pre-edit artifacts if available. Otherwise retain the old record, reproduce the original source and configuration in an isolated copy, and build a new reviewed task ID there before reapplying changes. Never initialize a legacy task's baseline from edited files.
+
+### Intake before refresh
+
+Record unresolved product choices with the existing answers in `artifacts/changes/TASK_ID/clarifications.yaml`.
+
+```yaml
+answers:
+  - key: product:offline
+    question: Should offline orders queue?
+    answer: ""
+    answered_by: ""
+    date: ""
+```
+
+Run `python tools/context/manifest.py --triage --id TASK_ID --task-file artifacts/changes/TASK_ID/change.md`.
+Exit 3 means stop and collect the missing answers before refresh. Record self-contained decisions in the
+requester's words with attribution, then repeat under the same ID. Only recorded product questions are checked.
+The regular discovery and build commands repeat this check.
+
+### Shared checkout edits
+
+After approval, before writing tests or source, run
+`python tools/context/manifest.py --reserve-files TASK_ID --file relative/path --file another/path`.
+Include both paths of renames and reserve only files you will edit. Read-only tasks can share files.
+Conflicting claims fail together. Do not take over stale reservations. Reconcile with the owner first.
+After closing the task run `python tools/context/manifest.py --release-files TASK_ID`.
+Local reservations do not enforce access control or attribute edits outside the workflow.
+Verification still reports unrelated changes across the checkout. Review those separately.
