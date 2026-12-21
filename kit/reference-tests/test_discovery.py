@@ -367,3 +367,30 @@ def test_grouped_preview_keeps_all_targets_and_does_not_invent_deployments(tmp_p
     assert "orders (21)" in text and "discover.py --json" in text
     assert len(plan["services"]) == 21 and plan["inventory"]["declared_deployments"] == []
     assert discover.services_yaml(plan).count("    test_command:") == 21
+
+
+def test_exact_unregistered_exclusion_requires_owner_reason_and_expiry(tmp_path):
+    root = put(tmp_path, {"a/go.mod": "", "a/main.go": "package main", "b/go.mod": "", "b/main.go": "package main"})
+    def check(rule):
+        put(root, {"config/services.yaml": "services: {a: {path: a}}\nreviewed_exclusions:\n  " + rule})
+        plan = discover.plan(root)
+        discover.check_registry(root, plan)
+        return plan["findings"]
+    valid = "b: {owner: ops, reason: external build, expires: 2999-12-31}"
+    assert [f["issue"] for f in check(valid)] == ["reviewed-exclusion"]
+    assert not check(valid)[0]["blocking"]
+    for bad in (valid.replace("2999", "2001"), valid.replace("ops", "TBD"), "b: {}",
+                valid.replace("b:", "a:"), valid.replace("b:", "'*':")):
+        assert any(f.get("blocking") and f["issue"]=="unregistered" for f in check(bad))
+
+
+def test_missing_target_downgrade_only_for_independent_read_only_analysis():
+    import manifest
+    def severity(gap, edge=None, scoped=True):
+        return manifest.registry_gap_severity([gap], ["orders"], {"edges": [edge] if edge else []}, scoped)
+    assert severity("billing missing") == "major"
+    assert severity("billing missing", scoped=False) == "blocking"
+    assert severity("orders missing") == "blocking"
+    assert severity("configured shared root missing") == "blocking"
+    assert severity("billing duplicates orders") == "blocking"
+    assert severity("billing missing", {"source": "orders", "target": "billing"}) == "blocking"

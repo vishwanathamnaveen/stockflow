@@ -1000,7 +1000,11 @@ def check_registry(root: Path, p: dict) -> None:
 
     config = root / ".claude/config.yaml"
     try:
-        rows = load(root / "config/services.yaml").get("services") or {}
+        document = load(root / "config/services.yaml")
+        rows = document.get("services") or {}
+        exclusions = document.get("reviewed_exclusions", {})
+        if not isinstance(exclusions, dict):
+            raise ValueError("reviewed_exclusions must be a mapping")
         settings = load(config) if config.exists() else {}
         layout = ((settings.get("brownfield") or {}).get("layout") or {})
         if not isinstance(rows, dict) or not isinstance(layout, dict):
@@ -1047,10 +1051,33 @@ def check_registry(root: Path, p: dict) -> None:
             for key in ("deployment", "module_group"):
                 if row.get(key):
                     entry[key] = row[key]
+    # Only an unregistered, discovered unit can be excluded. Never waive a
+    # required target, common root, duplicate key or missing module.
+    accepted = {}
+    for path, review in exclusions.items():
+        if (not isinstance(path, str) or path in ("", ".") or path not in known or path in paths
+                or not isinstance(review, dict) or not all(
+                    isinstance(review.get(k), str) and review[k].strip().lower() not in ("", "tbd", "unknown")
+                    for k in ("owner", "reason"))):
+            issue("invalid-exclusion", path)
+            continue
+        try:
+            expiry = date.fromisoformat(str(review.get("expires")))
+        except ValueError:
+            issue("invalid-exclusion", path)
+            continue
+        if expiry < date.today():
+            issue("expired-exclusion", path)
+            continue
+        accepted[path] = {"owner": review["owner"], "reason": review["reason"], "expires": expiry.isoformat()}
     for path in sorted(known.keys() - paths.keys()):
         if path == "." and known[path].get("build") is None and paths:
             continue  # a fallback root may be partitioned into custom targets
-        issue("unregistered", path)
+        if path in accepted:
+            p["findings"].append({"issue": "reviewed-exclusion", "path": path, "blocking": False,
+                                  **accepted[path]})
+        else:
+            issue("unregistered", path)
     p["inventory"] = inventory(p["services"])
 
 

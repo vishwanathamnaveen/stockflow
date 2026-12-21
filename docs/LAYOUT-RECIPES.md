@@ -259,3 +259,17 @@ Each case is linked to code through its traceability field (`Covers`: endpoints,
 `Class.field`) or, without one, through endpoints named in its steps. The manifest lists `tests.test_cases.direct`
 (review the assertions) and `.transitive` (regression run); the same key in two formats is one case. Cases are read,
 never followed (rule 31), and the QA repository is never edited by `/implement-change`.
+
+### Reviewed omissions
+
+When a detected build unit is intentionally outside the application, record the exact discovered directory as a top-level sibling of `services` in `config/services.yaml`. Include the accountable team, reason and last valid date. Review exclusions with the application owner.
+
+```yaml
+reviewed_exclusions:
+  examples/demo:
+    owner: platform
+    reason: Independent training application
+    expires: YYYY-MM-DD
+```
+
+Replace the placeholder date. `discover.py --check --json` retains accepted exclusions as findings. Expired, invalid, obsolete and registered paths fail the check. The exception never waives required modules or edits source. For independent investigation use `manifest.py --mode analyze --service NAME --task "…"`. Missing unrelated targets remain visible. Affected targets, shared roots and uncertain boundaries still block. Execution and strict CI require a complete registry.

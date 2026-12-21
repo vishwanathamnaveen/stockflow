@@ -1239,6 +1239,27 @@ def incomplete_targets() -> list[str]:
     return problems
 
 
+def registry_gap_severity(gaps, related, graph, scoped_analysis):
+    """Only an explicitly scoped read-only investigation may proceed around unrelated missing code."""
+    if not scoped_analysis:
+        return "blocking"
+    links = defaultdict(set)
+    for edge in graph.get("edges", []):
+        links[edge["source"]].add(edge["target"])
+        links[edge["target"]].add(edge["source"])
+    reachable = set(related)
+    pending = list(reachable)
+    while pending:
+        for neighbor in links[pending.pop()] - reachable:
+            reachable.add(neighbor)
+            pending.append(neighbor)
+    for gap in gaps:
+        name, _, kind = gap.partition(" ")
+        if name in reachable or kind not in ("missing", "missing source folder", "has no readable source"):
+            return "blocking"
+    return "major"
+
+
 def candidate_symbols(index, candidate):
     """A ranked label may occur in many index.ts files or overloads."""
     found = [s for s in index.find(candidate["symbol"]) if not s.is_test
@@ -1817,7 +1838,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                                  "Check both services and confirm with `--service` and `--seed`."})
     gaps = incomplete_targets()
     if gaps:
-        unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "blocking", "key": "incomplete_registry",
+        severity = registry_gap_severity(gaps, all_services, graph, mode == "analyze" and service and not seeds["unresolved"])
+        unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": severity, "key": "incomplete_registry",
                          "text": f"{len(gaps)} registry issue(s) prevent complete impact analysis. "
                                  + ", ".join(gaps[:5]) + ". Run `python tools/context/discover.py --check`."})
     for token in seeds["unresolved"]:
