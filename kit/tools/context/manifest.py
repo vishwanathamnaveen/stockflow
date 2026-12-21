@@ -39,6 +39,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import enrich_graph  # noqa: E402
 import mybatis  # noqa: E402
+import story  # noqa: E402
 import service_graph as sg  # noqa: E402
 import conventions  # noqa: E402
 import test_cases as qa  # noqa: E402
@@ -1441,7 +1442,7 @@ def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str 
 def analyse(task: str, task_id: str, service: str | None, explicit: list[str], kind: str | None, mode: str,
             expansions: list[str] | None = None, semantic: str = "auto",
             revision: int = 0, scope_changes: list | None = None, answers: dict | None = None,
-            input_hashes: dict | None = None) -> dict:
+            input_hashes: dict | None = None, story_query: str | None = None) -> dict:
     config_locations.cache_clear()
     _mapped_graph.cache_clear()
     _NODE_IDS.clear()
@@ -1457,9 +1458,9 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     lexical_probe = resolve_seeds(primary, terms, explicit, task) if not explicit else None
     lexical_empty = bool(lexical_probe) and not lexical_probe["symbols"] and not lexical_probe["identifiers"]
     # required/on: runs with explicit seeds too, as a cross-check (candidates only become seeds when none were given)
-    ran_semantic = required or semantic == "on" or (not explicit and semantic != "off" and (expansions or lexical_empty))
+    ran_semantic = required or semantic == "on" or (semantic != "off" and (bool(story_query) or (not explicit and (expansions or lexical_empty))))
     if ran_semantic:
-        candidates, semantic_note, semantic_trace = semantic_seeds(task, expansions)
+        candidates, semantic_note, semantic_trace = semantic_seeds(story_query or task, expansions)
         if semantic_note and required:
             raise SemanticRequired(f"{semantic_note} [python: {sys.executable}]")
         if candidates and lexical_empty and not service:
@@ -3122,6 +3123,9 @@ def main() -> int:
     writers.add_argument("--reserve-files", metavar="TASK_ID", help="reserve planned edits in this checkout")
     writers.add_argument("--release-files", metavar="TASK_ID", help="release all reservations after closure")
     parser.add_argument("--file", action="append", default=[], help="with --reserve-files, repeat for each path")
+    parser.add_argument("--story", action="store_true", help="preview a story and targeted questions without indexing")
+    parser.add_argument("--story-query", choices=["action","compact"],
+                        help="opt in to a single query derived from attributed product answers")
     parser.add_argument("--triage", action="store_true",
                         help="check intake product questions only, before refresh. Exit 3 while answers are pending")
     parser.add_argument("--amend", metavar="TASK_ID",
@@ -3157,6 +3161,13 @@ def main() -> int:
                              "and change.md")
     parser.add_argument("--out", type=Path, help="output dir (default artifacts/changes/<id>)")
     args = parser.parse_args()
+    if (args.story or args.story_query) and (args.amend or args.verify_scope or args.check_plan or args.reserve_files
+                                           or args.release_files or args.expand or args.triage):
+        parser.error("story options are for initial intake or discovery only, without expansions")
+    if args.story and (args.story_query or args.discover):
+        parser.error("--story is a separate read-only preview")
+    if args.story_query and args.semantic == "off":
+        parser.error("--story-query needs semantic retrieval")
     if args.reserve_files is not None or args.release_files is not None:
         task_id = args.reserve_files or args.release_files
         if (not task_id or not re.fullmatch(r"[\w.-]+", task_id) or task_id in (".", "..")
@@ -3222,12 +3233,22 @@ def main() -> int:
             pending, decisions = product_decisions(args.out or CHANGES / args.id)
         except (ValueError, yaml.YAMLError) as exc:
             parser.error(str(exc))
+        args.query_text = None
+        if args.story:
+            print(story.preview(task, load_answers(args.out or CHANGES / args.id), pending))
+            return 3 if pending else 0
         if pending:
             print("Clarify before refresh: " + ", ".join(pending))
             return 3
         if args.triage:
             print(f"{args.id}: no open product questions recorded ({len(decisions)} answered)")
             return 0
+        if args.story_query:
+            confirmed = story.fields(load_answers(args.out or CHANGES / args.id))
+            if not confirmed.get("action"):
+                print("Clarify before refresh: product:action")
+                return 3
+            args.query_text = story.search_text(task, confirmed, args.story_query)
         args.task = task.strip() + ("\n\nAccepted product decisions\n" + "\n".join(decisions) if decisions else "")
     if args.service and args.service not in registry():
         parser.error(f"unknown service {args.service}")
@@ -3286,7 +3307,9 @@ def _build(args, parser) -> int:
             if previous["task"]["id"] != task_id or previous["task"]["objective"] != task.strip():
                 parser.error("an existing baseline belongs to a different task. Use a new task ID")
         manifest = analyse(task, task_id, args.service, args.seed, args.type, args.mode, args.expand, args.semantic,
-                           answers=load_answers(out), input_hashes=hashes)
+                           answers=load_answers(out), input_hashes=hashes, story_query=args.query_text)
+        if args.story_query:
+            manifest["intake"]["story_query_mode"] = args.story_query
     if args.discover:      # the analysis of a full run, reported instead of written: no folder, baseline or documents
         print(discovery_report(manifest))
         return 0

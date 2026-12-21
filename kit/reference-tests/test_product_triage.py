@@ -42,3 +42,38 @@ def test_intake_rejects_duplicates_and_leaves_technical_questions_for_discovery(
     path.write_text(yaml.safe_dump({"answers": [row, row]}))
     with pytest.raises(ValueError, match="unique"):
         manifest.product_decisions(tmp_path)
+
+
+def test_story_preview_and_confirmed_query_are_separate(tmp_path, monkeypatch, capsys):
+    import story
+    doc = tmp_path/"clarifications.yaml"
+    base = ["manifest.py","--task","Improve listing","--id","CR-1","--out",str(tmp_path)]
+    row = dict(key="product:action",question="Which listing?",answer="list tokens for a selected user",answered_by="")
+    doc.write_text(yaml.safe_dump({"answers":[row]}))
+    monkeypatch.setattr(sys,"argv",base+["--story"])
+    monkeypatch.setattr(manifest,"source_state_files",lambda: pytest.fail("source read"))
+    assert manifest.main()==3
+    assert row["answer"] not in capsys.readouterr().out
+    row["answered_by"]="requester"
+    entries = [row]+[dict(row,key="product:"+key,answer=value) for key,value in [
+        ("actor","support analyst"),("benefit","check access"),("surface","user details"),
+        ("accept_2","Empty result for a new user"),("accept_1","Return only matching tokens"),
+        ("preserve","Never change global search")]]
+    doc.write_text(yaml.safe_dump({"answers":entries}))
+    before = doc.read_bytes()
+    assert manifest.main()==0
+    out = capsys.readouterr().out
+    assert "As a support analyst" in out and "AC1 — Return only matching tokens" in out
+    assert doc.read_bytes()==before and list(tmp_path.iterdir())==[doc]
+    captured = []
+    monkeypatch.setattr(manifest,"_build",lambda args,parser: captured.append(args) or 0)
+    for mode in ("action","compact"):
+        monkeypatch.setattr(sys,"argv",base+["--story-query",mode])
+        assert manifest.main()==0
+    assert captured[0].query_text=="Improve listing\nlist tokens for a selected user"
+    assert "Return only matching tokens" in captured[1].query_text
+    assert "Never change global search" in captured[1].task and "global search" not in captured[1].query_text
+    assert not story.fields({"product:action":dict(row,answer="TBD")})
+    with pytest.raises(SystemExit):
+        monkeypatch.setattr(sys,"argv",base+["--story-query","action","--expand","extra"])
+        manifest.main()

@@ -1,0 +1,72 @@
+"""Deterministic story preparation. Inputs are requester statements, never inferred implementation facts."""
+import re
+
+QUESTIONS = {
+    "action": "Which action should change, and what should happen instead?",
+    "surface": "Where does this happen, and what similar operation should stay unchanged?",
+    "accept_1": "Give one starting condition, action and observable expected result.",
+    "accept_2": "What should happen for an empty, invalid or unauthorized request?",
+    "actor": "Who performs the action?",
+    "benefit": "What outcome matters to that person?",
+    "current": "What happens today?",
+    "preserve": "Which existing behavior or constraint must stay unchanged?",
+}
+
+
+def fields(answers):
+    out = {}
+    for key, item in answers.items():
+        if not key.startswith("product:"):
+            continue
+        field = key[8:]
+        if field not in QUESTIONS and not re.fullmatch(r"accept_[1-9][0-9]*",field):
+            continue
+        answer = str(item.get("answer") or "").strip()
+        if (answer and str(item.get("answered_by") or "").strip()
+                and answer.casefold() not in {"tbd","unknown","pending","n/a","?"}):
+            out[field] = answer
+    return out
+
+
+def criteria(facts):
+    return [facts[k] for k in sorted((k for k in facts if k.startswith("accept_")),
+                                    key=lambda k:int(k.split("_")[1]))]
+
+
+def search_text(title, facts, mode="compact"):
+    parts = [title.strip(), facts.get("action")]
+    if mode == "compact":
+        parts.extend([facts.get("surface"), *criteria(facts)])
+    elif mode != "action":
+        raise ValueError("unknown story query")
+    return "\n".join(dict.fromkeys(part for part in parts if part))
+
+
+def narrative(title, facts):
+    out = [title.strip()]
+    if all(facts.get(k) for k in ("actor","action","benefit")):
+        out.append(f"As a {facts['actor']}, I want to {facts['action']}, so that I can {facts['benefit']}.")
+    else:
+        for key in ("actor","action","benefit"):
+            if key in facts:
+                out.append(f"**{key.capitalize()}** — {facts[key]}")
+    for key, label in (("surface","Where"),("current","Current behavior"),("preserve","Preserve")):
+        if key in facts:
+            out.append(f"**{label}** — {facts[key]}")
+    checks = criteria(facts)
+    if checks:
+        out.extend(["### Acceptance criteria", "\n".join(f"- AC{i} — {text}" for i,text in enumerate(checks,1))])
+    return "\n\n".join(out)
+
+
+def preview(title, answers, pending):
+    facts = fields(answers)
+    out = ["## Story draft", narrative(title,facts)]
+    questions = [key[8:] for key in pending]
+    questions.extend(k for k in QUESTIONS if k not in facts and k not in questions)
+    if questions:
+        out += ["### Clarify only if material", *[f"- product:{k} — {QUESTIONS.get(k,'Resolve the recorded product question.')}"
+                                                 for k in questions[:3]]]
+    if not pending and facts.get("action"):
+        out += ["### Optional search text", search_text(title,facts)]
+    return "\n\n".join(out)
