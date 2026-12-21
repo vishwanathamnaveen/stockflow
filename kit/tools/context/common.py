@@ -231,7 +231,7 @@ def git(*args: str) -> str:
                                 errors="replace")
     except OSError:                                      # git is not installed: the same as "not a repository"
         return ""
-    return result.stdout.strip() if result.returncode == 0 else ""
+    return (result.stdout if "-z" in args else result.stdout.strip()) if result.returncode == 0 else ""
 
 
 @lru_cache
@@ -988,11 +988,12 @@ class SymbolIndex:
         """Reverse reference traversal: symbols that (transitively) reference the seeds."""
         found: dict[str, tuple[Symbol, int, str]] = {}
         frontier = seeds
+        seed_keys = {s.key for s in seeds}
         for level in range(1, depth + 1):
             names = {s.name for s in frontier}
             nxt = []
             for sym in self.symbols:
-                if sym.key in found or any(sym.key == f.key for f in seeds):
+                if sym.key in found or sym.key in seed_keys:
                     continue
                 hit = sym.refs & names
                 if hit:

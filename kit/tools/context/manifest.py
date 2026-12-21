@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from functools import lru_cache
 import json
 import re
 import sys
@@ -256,19 +257,39 @@ def _apis() -> list[dict]:
 _NODE_IDS: dict[str, dict[str, str]] = {}
 
 
+@lru_cache(maxsize=4)
+def _mapped_graph(service, path, mtime, size):
+    graph = load_json(path)
+    base, index = service_prefix(service), symbol_index(service)
+    by_id = {}
+    for node in graph["nodes"]:
+        if node.get("source_file"):
+            match = index.for_graph_node(f"{base}{node['source_file']}", node)
+            if match:
+                by_id[node["id"]] = match
+    return graph, by_id
+
+
+def mapped_graph(service, path):
+    info = path.stat()
+    return _mapped_graph(service, path, info.st_mtime_ns, info.st_size)
+
+
+def edge_evidence(link):
+    confidence = link.get("confidence") or "UNKNOWN"
+    score = link.get("confidence_score")
+    source = link.get("_origin") or "graphify"
+    return f"{confidence}{' ' + str(score) if score is not None else ''} via {source}"
+
+
 def graph_node_ids(service: str) -> dict[str, str]:
     """Symbol.key -> graphify node id, for `graphify explain <id> --graph ...`."""
     if service not in _NODE_IDS:
         path = service_dir(service) / "graphify-out" / "graph.json"
         ids: dict[str, str] = {}
         if path.exists():
-            base = service_prefix(service)
-            index = symbol_index(service)
-            for node in load_json(path)["nodes"]:
-                if node.get("source_file"):
-                    match = index.for_graph_node(f"{base}{node['source_file']}", node)
-                    if match:
-                        ids.setdefault(match.key, node["id"])
+            for node_id, match in mapped_graph(service, path)[1].items():
+                ids.setdefault(match.key, node_id)
         _NODE_IDS[service] = ids
     return _NODE_IDS[service]
 
@@ -279,16 +300,7 @@ def graphify_neighbors(service: str, seeds: list[Symbol]) -> list[tuple[Symbol, 
     path = service_dir(service) / "graphify-out" / "graph.json"
     if not path.exists():
         return []
-    graph = load_json(path)
-    base = service_prefix(service)
-    index = symbol_index(service)
-    by_id = {}
-    for node in graph["nodes"]:
-        if not node.get("source_file"):
-            continue
-        match = index.for_graph_node(f"{base}{node['source_file']}", node)
-        if match:
-            by_id[node["id"]] = match
+    graph, by_id = mapped_graph(service, path)
     seed_keys = {s.key for s in seeds}
     out = []
     for link in graph["links"]:
@@ -298,7 +310,7 @@ def graphify_neighbors(service: str, seeds: list[Symbol]) -> list[tuple[Symbol, 
         if src and dst and src.key != dst.key:
             # only dependents (who uses the seed) are impacted; what the seed uses is context
             if dst.key in seed_keys and src.key not in seed_keys:
-                out.append((src, link["relation"], f"{src.label()} {link['relation']} {dst.label()}", dst))
+                out.append((src, link["relation"], f"{src.label()} {link['relation']} {dst.label()} [{edge_evidence(link)}]", dst))
     return out
 
 
@@ -312,14 +324,7 @@ def call_chain(service: str, entries: list[Symbol], depth: int = 3) -> dict[str,
     path = service_dir(service) / "graphify-out" / "graph.json"
     if not entries or not path.exists():
         return {}
-    graph = load_json(path)
-    base, index = service_prefix(service), symbol_index(service)
-    by_id = {}
-    for node in graph["nodes"]:
-        if node.get("source_file"):
-            match = index.for_graph_node(f"{base}{node['source_file']}", node)
-            if match:
-                by_id[node["id"]] = match
+    graph, by_id = mapped_graph(service, path)
     forward: dict[str, set[str]] = defaultdict(set)
     symbols = {}
     for link in graph["links"]:
@@ -344,36 +349,33 @@ def call_chain(service: str, entries: list[Symbol], depth: int = 3) -> dict[str,
 DEPENDENCY_RELATIONS = {"calls", "uses", "references", "inherits", "implements", "dispatches_to", "indirect_call"}
 
 
-def graph_dependents(service: str, seeds: list[Symbol], depth: int) -> dict[str, tuple[Symbol, int, str]]:
+def graph_dependents(service: str, seeds: list[Symbol], depth: int, *, trial_limit_weak=False) -> dict[str, tuple[Symbol, int, str]]:
     """Reverse traversal of graphify's dependency edges (not containment): symbols that call, use, reference,
     inherit or implement the seeds, up to `depth` hops. {key: (symbol, depth, "code graph: <relation> <target>")}."""
     path = service_dir(service) / "graphify-out" / "graph.json"
     if not seeds or not path.exists():
         return {}
-    graph = load_json(path)
-    base, index = service_prefix(service), symbol_index(service)
-    by_id = {}
-    for node in graph["nodes"]:
-        if node.get("source_file"):
-            match = index.for_graph_node(f"{base}{node['source_file']}", node)
-            if match:
-                by_id[node["id"]] = match
-    reverse: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    graph, by_id = mapped_graph(service, path)
+    reverse: dict[str, set[tuple[str, str, str, bool]]] = defaultdict(set)
     symbols = {}
     for link in graph["links"]:
         src, dst = by_id.get(link["source"]), by_id.get(link["target"])
         if src and dst and src.key != dst.key and link["relation"] in DEPENDENCY_RELATIONS:
-            reverse[dst.key].add((src.key, link["relation"]))
+            reverse[dst.key].add((src.key, link["relation"], edge_evidence(link), link.get("confidence") != "EXTRACTED"))
             symbols[src.key], symbols[dst.key] = src, dst
     start = {s.key for s in seeds}
     found: dict[str, tuple[Symbol, int, str]] = {}
     frontier = sorted(start)
+    expanded = set(start)
     for level in range(1, depth + 1):
         nxt = []
         for key in frontier:
-            for dependent, relation in sorted(reverse.get(key, ())):
+            for dependent, relation, evidence, weak in sorted(reverse.get(key, ())):
                 if dependent not in found and dependent not in start:
-                    found[dependent] = (symbols[dependent], level, f"code graph: {relation} {symbols[key].label()}")
+                    why = f"code graph: {relation} {symbols[key].label()} [{evidence}]"
+                    found[dependent] = (symbols[dependent], level, why)
+                if dependent not in expanded and not (trial_limit_weak and weak):
+                    expanded.add(dependent)
                     nxt.append(dependent)
         frontier = nxt
     return found
@@ -806,6 +808,12 @@ def external_catalog_state(ref: str | None) -> dict:
     return {**state, "status": "verified", "boundary": boundary}
 
 
+@lru_cache(maxsize=1)
+def config_locations():
+    return [(entry["key"], f"{rel(path)}:{entry['line']}")
+            for service in registry() for path in config_files(service) for entry in config_entries(path)]
+
+
 def config_definitions(key: str) -> list[str]:
     """file:line where a configuration key is defined (Spring relaxed binding: max-active / maxActive / max_active).
     A dotted key matches the full path, so `a.timeout` never lands on an unrelated `b.timeout`; a bare key (no
@@ -813,12 +821,10 @@ def config_definitions(key: str) -> list[str]:
     want = config_key_norm(key)
     dotted = "." in key
     out = []
-    for service in registry():
-        for path in config_files(service):
-            for entry in config_entries(path):
-                have = config_key_norm(entry["key"])
-                if have == want or (not dotted and have.split(".")[-1] == want):
-                    out.append(f"{rel(path)}:{entry['line']}")
+    for name, location in config_locations():
+        have = config_key_norm(name)
+        if have == want or (not dotted and have.split(".")[-1] == want):
+            out.append(location)
     return sorted(set(out))[:10]
 
 
@@ -834,8 +840,7 @@ def keys_under(prefix: str, entries: list[tuple[str, str]], limit: int = 12) -> 
 
 
 def config_namespace(prefix: str) -> list[dict]:
-    return keys_under(prefix, [(entry["key"], f"{rel(path)}:{entry['line']}")
-                               for service in registry() for path in config_files(service) for entry in config_entries(path)])
+    return keys_under(prefix, config_locations())
 
 
 def execution_enabled(must_change: list[str], enabled: list[str] | None) -> dict[str, bool]:
@@ -1027,12 +1032,15 @@ def constant_definitions(service: str, symbols: list[Symbol]) -> list[dict]:
         return []
     own = {s.file for s in symbols}
     found: dict[str, set[str]] = defaultdict(set)
+    index = symbol_index(service)
     for path in source_files(service_dir(service), exclude=service_excludes(service)):
         where = rel(path)
         if where in own or is_test_path(where):
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        for name in wanted:
+        text = index.texts.get(where)
+        if text is None:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        for name in wanted.intersection(re.findall(r"[A-Z][A-Z0-9_]*", text)):
             if defines_constant(text, name):
                 found[name].add(where)
     return [{"constant": n, "defined_in": sorted(files), "read_by": sorted(s.label() for s in symbols if n in s.refs)}
@@ -1396,6 +1404,9 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             expansions: list[str] | None = None, semantic: str = "auto",
             revision: int = 0, scope_changes: list | None = None, answers: dict | None = None,
             input_hashes: dict | None = None) -> dict:
+    config_locations.cache_clear()
+    _mapped_graph.cache_clear()
+    _NODE_IDS.clear()
     cfg = brownfield_config()
     answers = answers or {}
     depth = int(cfg.get("transitive_depth", 3))
@@ -1854,10 +1865,11 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     edit |= {r["source"] for r in enrich_graph.business_rules() if r["id"] in changed_rules}
     edit_candidates = sorted(p for p in edit if (ROOT / p).exists())
     history = []
+    dirty_paths = {r[3:] for r in git("status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z").split("\0") if r} if has_git() else set()
     for f in files if has_git() else []:
         log = [dict(zip(("commit", "date", "subject"), l.split("|", 2)))
                for l in git("log", "-n", "3", "--format=%h|%ad|%s", "--date=short", "--", f).splitlines()]
-        dirty = bool(git("status", "--porcelain", "--", f))
+        dirty = f in dirty_paths
         history.append({"file": f, "commits": int(git("rev-list", "--count", "HEAD", "--", f) or 0),
                         "recent": log, "uncommitted_changes": dirty})
 

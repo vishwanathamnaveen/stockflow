@@ -195,3 +195,19 @@ def test_lookup_maps_preserve_overloads_nested_classes_and_line_endings(tmp_path
     assert [s.start for s in index.find("left.Parent.Child.read")] == [3, 4]
     assert index.enclosing("left.py", 4).start == 4
     assert index.for_graph_node("left.py", {"label": "read", "source_location": "L4"}).start == 4
+
+
+def test_inferred_path_is_visible_and_trial_only_limits_next_hop(monkeypatch, tmp_path):
+    folder = tmp_path / "graphify-out"
+    folder.mkdir()
+    (folder / "graph.json").touch()
+    symbols = {name: common.Symbol("s", name+".py", name, "function", 1, 2) for name in "abc"}
+    links = [{"source":"b", "target":"a", "relation":"calls", "confidence":"INFERRED",
+              "confidence_score":0.6, "_origin":"ast"},
+             {"source":"c", "target":"b", "relation":"calls", "confidence":"EXTRACTED"}]
+    monkeypatch.setattr(manifest, "service_dir", lambda _: tmp_path)
+    monkeypatch.setattr(manifest, "mapped_graph", lambda *_: ({"links":links}, symbols))
+    args = ("s", [symbols["a"]], 3)
+    paths = manifest.graph_dependents(*args)
+    assert len(paths) == 2 and "INFERRED 0.6 via ast" in paths[symbols["b"].key][2]
+    assert list(manifest.graph_dependents(*args, trial_limit_weak=True)) == [symbols["b"].key]
