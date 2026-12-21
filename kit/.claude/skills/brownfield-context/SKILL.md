@@ -59,7 +59,11 @@ opening the file.
    changed documents re-embedded; add `--tests` when coverage is missing). From `--stale`: exit 3 = a refresh is running: wait;
    exit 1 = a stage failed: STOP and report it. Nothing refreshes on its own (hooks do not run in Claude Code), so
    check even when you changed nothing yourself.
-3. **Discovery run.** Write 1–3 **query expansions**: the task restated in the system's own vocabulary (entity,
+3. **Discovery run.** When a prepared story has an explicit search mode, first inspect
+   `python tools/context/manifest.py --task-file artifacts/changes/<id>/change.md --id <id> --story-query action --shortlist`.
+   Use `compact` in place of `action` when requested. Verify the intended operation in source. Replace `--shortlist`
+   with `--discover` for the report and retain the same story mode in phase 4. Omit expansions in both runs.
+   With no story option, write 1–3 **query expansions**: the task restated in the system's own vocabulary (entity,
    operation, rule and event words from `GRAPH_REPORT.md` community names, `docs/business-rules.md`,
    `graphs/SERVICE_GRAPH.md`) — e.g. "prevent overselling" → `--expand "reserve stock for an order all-or-nothing"
    --expand "insufficient stock rejects the order"`. Expansions must restate the task, never add scope. Then run

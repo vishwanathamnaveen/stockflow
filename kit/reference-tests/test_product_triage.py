@@ -70,6 +70,7 @@ def test_story_preview_and_confirmed_query_are_separate(tmp_path, monkeypatch, c
     for mode in ("action","compact"):
         monkeypatch.setattr(sys,"argv",base+["--story-query",mode])
         assert manifest.main()==0
+    assert captured[0].original_task == "Improve listing"
     assert captured[0].query_text=="Improve listing\nlist tokens for a selected user"
     assert "Return only matching tokens" in captured[1].query_text
     assert "Never change global search" in captured[1].task and "global search" not in captured[1].query_text

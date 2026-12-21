@@ -26,19 +26,24 @@ answers:
     question: Which operation should change?
     answer: list access tokens for one selected user
     answered_by: ticket-CR-1
+    date: "2026-01-15"
   - key: product:surface
     question: Where?
     answer: selected account security panel
     answered_by: ticket-CR-1
+    date: "2026-01-15"
   - key: product:accept_1
     question: Which tokens are visible?
     answer: Show only tokens belonging to the selected account.
     answered_by: ticket-CR-1
+    date: "2026-01-15"
 ```
 
 Other optional keys are `product:actor`, `product:benefit`, `product:current`, `product:preserve` and numbered `product:accept_N`. Supply the action and benefit as verb phrases, for example “list access tokens” and “investigate a failed sign-in”. For requirements supplied in prose, the agent asks for confirmation before storing a paraphrase. The local Python renderer formats existing statements. It never infers a new requirement, edits a ticket or calls a language model.
 
 ## Review and search
+
+In an agent session, start with `/prepare-story "Improve the token list" id=CR-1`. Once the user confirms the story, use `/build-context artifacts/changes/CR-1/change.md id=CR-1 story=action mode=analyze` to review the impact without implementation. For direct use the following commands run from the installed app root.
 
 ```sh
 python tools/context/manifest.py --id CR-1 --task-file artifacts/changes/CR-1/change.md --story

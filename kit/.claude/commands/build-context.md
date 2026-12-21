@@ -1,6 +1,6 @@
 ---
 description: Brownfield context builder — turn a requirement, bug fix, feature or refactor into a Context Manifest and one change document (task, impact analysis, risk-based workflow, change plan) for change-agent, reviewed in a fresh context before anyone approves it. Writes no code itself; a fast-track result continues into /implement-change.
-argument-hint: "<task text | path/to/task-file> [id=<task-id>] [service=<name>] [mode=analyze] [seed=<symbol|field|topic> ...]"
+argument-hint: "<task text | path/to/task-file> [id=<task-id>] [service=<name>] [mode=analyze] [story=action|compact] [seed=<symbol|field|topic> ...]"
 ---
 
 # /build-context
@@ -23,12 +23,14 @@ Every requirement, bug fix, feature or refactor on an existing service, before a
 - Optional: `id` (ticket id; default `CR-<YYYYMMDD>-<slug>`), `service` (default: inferred), `mode=analyze`,
   `seed=` known symbols/fields/topics (e.g. `seed=domain.update_order seed=discount_cents`).
 
+- After `/prepare-story`, pass the same task ID and change file. Use `story=action` or `story=compact` only on request. The story option selects the search text. Keep the original request and all accepted decisions.
+
 ## Use Agents
 The main session plays the orchestrator role (`.claude/agents/orchestrator-agent.md`, brownfield rows) and runs the
 steps below. Everything inside step 1 (intake, freshness, manifest runs, seed refinement, impact, risk, plan, DoD)
 is defined once, in `.claude/agents/context-builder-agent.md`; this file does not repeat it.
 
-1. Launch the registered subagent `context-builder-agent` with the task, `id`, `service`, `mode` and `seed`s.
+1. Launch the registered subagent `context-builder-agent` with the task, `id`, `service`, `mode`, optional `story` and `seed`s.
    `clarify` questions and anything else that needs the user come back to the main session, which asks.
 2. **Goldfish review** (below) when the effective workflow is `fast-track`, `plan-approve-execute` or `guarded`.
 3. `fast-track` and no `blocking` goldfish finding → continue with `/implement-change <id>` in this run (below).
@@ -89,8 +91,7 @@ and nothing is committed. To get a plan with no code, run `/build-context ... mo
 
 ## Required Output
 `artifacts/changes/<id>/`: `change.md`, `context-manifest.yaml`, `decision-ledger.md` (the command audit is a ledger
-row). `clarifications.yaml` is added only when a person has questions to answer, `baseline.json` only when there is
-no git commit to diff against.
+row). Preserve any `clarifications.yaml` from intake. The initial manifest creates `baseline.json` in every checkout.
 
 ## Next command
 
