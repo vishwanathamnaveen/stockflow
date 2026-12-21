@@ -178,3 +178,20 @@ def test_exact_standalone_route_or_qualified_name_precedes_fuzzy_ranking(monkeyp
         result, trace = si.seed_search(q, k=1)
         assert result[0]["symbol"] == "Orders.list" and result[0]["admitted_by"] == "exact"
         assert si.seed_search("change listing", k=1, expansions=[q])[0][0]["symbol"] == "process1"
+
+
+def test_lookup_maps_preserve_overloads_nested_classes_and_line_endings(tmp_path, monkeypatch):
+    source = "class Parent:\n    class Child:\n        def read(self): pass\n        def read(self, key): pass\n"
+    (tmp_path / "left.py").write_bytes(source.replace("\n", "\r\n").encode())
+    (tmp_path / "right.py").write_bytes(source.encode())
+    monkeypatch.setattr(common, "ROOT", tmp_path)
+    monkeypatch.setattr(common, "registry", lambda: {"svc": {"path": "."}})
+    index = common.SymbolIndex("svc")
+    assert index.texts["left.py"] == index.texts["right.py"] == source
+    expected = [s for s in index.symbols if s.name == "read"]
+    assert len(expected) == 4
+    assert index.find("read()") == expected
+    assert index.find("Parent.Child.read") == expected
+    assert [s.start for s in index.find("left.Parent.Child.read")] == [3, 4]
+    assert index.enclosing("left.py", 4).start == 4
+    assert index.for_graph_node("left.py", {"label": "read", "source_location": "L4"}).start == 4

@@ -51,22 +51,24 @@ def extract(text: str, language: str = "python") -> dict:
     except SyntaxError:
         return {"symbols": [], "module_doc": "", "class_fields": {}, "tables": {}, "error": "syntax error"}
     symbols, class_fields, tables = [], {}, {}
+
+    def visit_class(node, name):
+        entry = _entry(node, name, "class")
+        symbols.append(entry)
+        class_fields[name] = list(entry["fields"])
+        for item in node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                symbols.append(_entry(item, f"{name}.{item.name}", "method"))
+            elif isinstance(item, ast.ClassDef):
+                visit_class(item, f"{name}.{item.name}")
+            elif isinstance(item, ast.Assign) and isinstance(item.value, ast.Constant):
+                if any(isinstance(t, ast.Name) and t.id == "__tablename__" for t in item.targets):
+                    tables[name] = item.value.value
+
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             symbols.append(_entry(node, node.name, "function"))
         elif isinstance(node, ast.ClassDef):
-            symbols.append(_entry(node, node.name, "class"))
-            fields = []
-            for item in node.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    symbols.append(_entry(item, f"{node.name}.{item.name}", "method"))
-                elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                    fields.append(item.target.id)
-                elif isinstance(item, ast.Assign):
-                    for target in item.targets:
-                        if isinstance(target, ast.Name) and target.id == "__tablename__":
-                            if isinstance(item.value, ast.Constant):
-                                tables[node.name] = item.value.value
-            class_fields[node.name] = fields
+            visit_class(node, node.name)
     return {"symbols": symbols, "module_doc": ast.get_docstring(tree) or "", "class_fields": class_fields,
             "tables": tables}

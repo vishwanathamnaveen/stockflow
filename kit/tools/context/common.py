@@ -855,12 +855,21 @@ class SymbolIndex:
         cfg = {} if service == "common" else (registry().get(service) or {})
         self.conventions = conventions.select(cfg.get("conventions", "auto"), self.languages,
                                               list(self.texts.values()), ROOT)
-        self._apply_conventions(conventions)
         # Graphify nodes are resolved repeatedly during enrichment and traversal.
         # Keep all overloads in source order for the existing line disambiguation.
         self._by_file_name: dict[tuple[str, str], list[Symbol]] = {}
+        self._by_name: dict[str, list[Symbol]] = {}
+        self._by_file: dict[str, list[Symbol]] = {}
+        self._modules: set[str] = set()
         for symbol in self.symbols:
+            self._modules.add(symbol.module)
+            self._by_file.setdefault(symbol.file, []).append(symbol)
+            self._by_name.setdefault(symbol.name, []).append(symbol)
+            if symbol.qualname != symbol.name:
+                self._by_name.setdefault(symbol.qualname, []).append(symbol)
             self._by_file_name.setdefault((symbol.file, symbol.name), []).append(symbol)
+
+        self._apply_conventions(conventions)
 
     def _index_file(self, path: Path) -> None:
         language = language_of(path)
@@ -892,7 +901,8 @@ class SymbolIndex:
         if "." not in sym.qualname:
             return None
         owner = sym.qualname.rsplit(".", 1)[0]
-        return next((s for s in self.symbols if s.file == sym.file and s.qualname == owner and s.kind == "class"), None)
+        return next((s for s in self._by_name.get(owner, ())
+                     if s.file == sym.file and s.qualname == owner and s.kind == "class"), None)
 
     def _apply_conventions(self, conventions) -> None:
         names = self.conventions
@@ -921,7 +931,7 @@ class SymbolIndex:
         """The function a call-style route names (`router.get('/x', listItems)`), else the enclosing symbol."""
         handler = (found.get("handler") or "").split(".")[-1]
         if handler:
-            cands = [s for s in self.product_symbols() if s.kind != "class" and s.name == handler
+            cands = [s for s in self._by_name.get(handler, ()) if not s.is_test and s.kind != "class" and s.name == handler
                      and (not found.get("class") or s.qualname.startswith(found["class"] + "."))]
             same_file = [s for s in cands if s.file == file]
             if same_file or cands:
@@ -935,8 +945,8 @@ class SymbolIndex:
 
     def enclosing(self, file: str, line: int) -> Symbol | None:
         best = None
-        for sym in self.symbols:
-            if sym.file == file and sym.start <= line <= sym.end:
+        for sym in self._by_file.get(file, ()):
+            if sym.start <= line <= sym.end:
                 if best is None or sym.start >= best.start:
                     best = sym
         return best
@@ -958,10 +968,9 @@ class SymbolIndex:
         module = None
         if "." in name:
             head, tail = name.split(".", 1)
-            if any(s.module == head for s in self.symbols):
+            if head in self._modules:
                 module, name = head, tail
-        return [s for s in self.symbols
-                if (s.qualname == name or s.name == name) and (module is None or s.module == module)]
+        return [s for s in self._by_name.get(name, ()) if module is None or s.module == module]
 
     def referencing(self, identifiers: set[str], *, include_tests: bool = True) -> list[Symbol]:
         out = []
@@ -970,7 +979,7 @@ class SymbolIndex:
                 continue
             hits = (s.refs | s.strings) & identifiers
             if s.kind == "class":
-                hits -= set(self.class_fields.get(s.name, []))   # declaring a field is not reading it
+                hits -= set(self.class_fields.get(s.qualname, []))   # declaring a field is not reading it
             if hits:
                 out.append(s)
         return out

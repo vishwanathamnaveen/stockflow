@@ -119,6 +119,8 @@ def enrichment_inputs(service: str, *, include_local: bool = True) -> dict[str, 
     publishes = sorted((e["target"], e["symbol"]) for e in edges
                        if e["type"] == "publishes" and e["source"] == service and e.get("symbol"))
     out = {"business_rules": data_digest(rules), "publishes": data_digest(publishes), "summary_format": "2"}
+    if "python" in index.languages:
+        out["python_nested_classes"] = "1"
     if include_local:
         coverage = _coverage(service)
         out["coverage"] = data_digest(coverage) if coverage else None
