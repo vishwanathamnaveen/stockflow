@@ -54,3 +54,12 @@ for (const mutate of [
   mutate(broken.cases);
   assert.throws(() => score(broken));
 }
+
+assert.equal(result.cost.margin, 'inconclusive');
+assert.equal(score({...sample(), minimumIndependentGroups:4}).cost.margin, 'inconclusive');
+assert.equal(score({...sample(), minimumIndependentGroups:3}).cost.margin, 'within margin');
+assert.throws(() => score({...sample(), minimumIndependentGroups:1}));
+const incomplete = sample();
+incomplete.cases[1].newCriticalMiss = true;
+delete incomplete.cases[1].incorrectContinuation;
+assert.throws(() => score(incomplete));

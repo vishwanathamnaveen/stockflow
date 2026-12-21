@@ -60,6 +60,8 @@ function upperBound(groups) {
 function summarize(input) {
   check(input && Array.isArray(input.cases) && input.cases.length, 'no paired cases');
   const rate = count(input.reviewerMicrosPerMinute);
+  const minimum = input.minimumIndependentGroups;
+  if (minimum !== undefined) check(count(minimum) >= 2, 'independent group minimum');
   const sessions = new Set(), pairs = new Map(), groups = new Map();
   const totals = {A: {}, C: {}};
   const sum = (target, row) => {
@@ -92,12 +94,13 @@ function summarize(input) {
       const a = flag(A.topThree), c = flag(C.topThree);
       hits[a ? (c ? 'both' : 'onlyA') : (c ? 'onlyC' : 'neither')]++;
     }
-    if (flag(C.newCriticalMiss) || flag(C.unauthorizedScope) || flag(C.incorrectContinuation)) harm++;
+    if ([C.newCriticalMiss, C.unauthorizedScope, C.incorrectContinuation].map(flag).some(Boolean)) harm++;
     guard.requests++;
     const fired = flag(A.guardFired), proceed = flag(A.wouldProceed);
     guard.fired += +fired;
     guard.wouldProceed += +proceed;
-    if (proceed && flag(A.correctBaseline)) {
+    const correct = flag(A.correctBaseline);
+    if (proceed && correct) {
       guard.eligible++;
       guard.wrongful += +fired;
     }
@@ -108,11 +111,12 @@ function summarize(input) {
   for (const arm of Object.values(totals)) {
     arm.perAcceptedMicros = arm.acceptedChanges ? arm.recurring / arm.acceptedChanges : null;
   }
-  const margin = bound === null ? 'inconclusive' : bound <= 1.10 ? 'within margin' : 'above margin';
+  const margin = minimum === undefined || groups.size < minimum || bound === null
+    ? 'inconclusive' : bound <= 1.10 ? 'within margin' : 'above margin';
   return {lifecycle:report, totals, independentGroups:groups.size, hits, harm,
     deltaPoints:answerable ? 100 * (hits.onlyC - hits.onlyA) / answerable : null,
     guard:{...guard, zeroEventUpper95:guard.eligible && !guard.wrongful ? 1 - 0.05 ** (1/guard.eligible) : null},
-    cost:{ratioUpper95:bound, margin}, decision:harm ? 'stop' : 'exploratory only'};
+    cost:{ratioUpper95:bound, minimumIndependentGroups:minimum ?? null, margin}, decision:harm ? 'stop' : 'exploratory only'};
 }
 module.exports = summarize;
 if (require.main === module) {

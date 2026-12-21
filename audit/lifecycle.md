@@ -49,3 +49,7 @@ The input object has one `reviewerMicrosPerMinute` rate and a `cases` array. Eac
 ```
 
 Use an owner-scored `topThree` boolean or null for unanswerable tasks. A supplies the unassisted guard decisions. C records any new critical miss, unauthorized scope or incorrect continuation. `changeAccepted` requires an explicit acceptance decision. Use integer millionths of one currency throughout, with session estimates in whole currency units. Record tool payload bytes, refresh and test milliseconds, reviewer minutes, retries and recurring compute from the run evidence. The report excludes setup, counts abandoned costs and uses 10,000 paired bootstrap draws by group (seed 731). Undefined ratios are inconclusive. This is descriptive even when a bound falls within the margin. Tiny samples, incomplete source records or non-independent labels cannot support adoption.
+
+Before collecting pilot outcomes, record the minimum number of independent groups justified by the study design.
+Supply it as `minimumIndependentGroups` in the input object. Without that predeclared minimum, or below it,
+the margin stays inconclusive even if a descriptive percentile can be computed. The fixture only tests arithmetic.
