@@ -328,3 +328,80 @@ def write_status(status: dict) -> None:
     banner = {k: status.get(k) for k in ("state", "checked_at", "generation", "stale_pages", "moved_pages", "new_pages",
                                          "removed_pages", "core", "verified_snapshot_id")}
     write_atomic(WIKI / "status.js", "window.WIKI_STATUS = " + json.dumps(banner) + ";\n")
+
+
+def retained_generations():
+    """Read-only status. Quarantine is local to this checkout and excluded from source snapshots."""
+    cur = current()
+    if not cur or not GEN_ID.fullmatch(cur["generation"]):
+        raise ValueError("no valid current generation")
+    rows = []
+    for base in (GENERATIONS, VAR / "quarantine"):
+        if base.resolve() != base:
+            raise ValueError("linked generation storage")
+        if not base.exists():
+            continue
+        for path in sorted(base.iterdir()):
+            if not GEN_ID.fullmatch(path.name):
+                continue
+            size = 0
+            if path.is_symlink() or not path.is_dir() or not (path/"registry.json").is_file():
+                raise ValueError("linked or invalid generation")
+            for item in path.rglob("*"):
+                if item.is_symlink() or item.resolve() != item or item.name == ".git":
+                    raise ValueError("linked or nested generation")
+                if item.is_file():
+                    size += item.stat().st_size
+            rows.append(dict(generation=path.name, current=cur["generation"]==path.name,
+                             quarantined=base != GENERATIONS, bytes=size,
+                             age_days=int((time.time()-path.stat().st_mtime)//86400)))
+    return rows
+
+
+def retain(name, action, days=30):
+    """Move a single expired generation or restore it. Never replace a destination."""
+    import git_inventory
+    if action not in ("quarantine","restore") or days < 1 or not GEN_ID.fullmatch(name):
+        raise ValueError("invalid retention request")
+    if any(p.is_symlink() or p.resolve() != p for p in (CURRENT, VAR, LOCK, GENERATIONS)):
+        raise ValueError("linked state")
+    if LOCK.exists() or (ROOT/"var/context/refresh.lock").exists():
+        raise Locked("refresh or publication active")
+    with build_lock():
+        rows = [r for r in retained_generations() if r["generation"] == name]
+        if len(rows) != 1 or rows[0]["current"]:
+            raise ValueError("active, missing or conflicting generation")
+        row = rows[0]
+        if row["quarantined"] != (action == "restore") or (action == "quarantine" and row["age_days"] < days):
+            raise ValueError("generation not eligible")
+        source, destination = GENERATIONS/name, VAR/"quarantine"/name
+        if action == "restore":
+            source, destination = destination, source
+        report = git_inventory.inventory(ROOT) if shutil.which("git") else {"git":False}
+        if report["git"]:
+            import subprocess
+            if report["conflicts"] or report["operations"] or subprocess.check_output(
+                    ["git","ls-files","-z","--",str(source),str(destination)],cwd=ROOT):
+                raise ValueError("tracked generation or Git operation active")
+        elif any((p/".git").exists() for p in (ROOT, *ROOT.parents)):
+            raise ValueError("cannot verify Git state")
+        if destination.exists() or destination.is_symlink():
+            raise ValueError("destination already exists")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(destination)
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Preview or quarantine expired generated wiki data")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--quarantine")
+    group.add_argument("--restore")
+    parser.add_argument("--days", type=int, default=30)
+    args = parser.parse_args()
+    try:
+        if args.quarantine or args.restore:
+            retain(args.quarantine or args.restore, "restore" if args.restore else "quarantine", args.days)
+        print(json.dumps(retained_generations(), indent=2))
+    except (Locked, ValueError, OSError) as exc:
+        parser.error(str(exc))

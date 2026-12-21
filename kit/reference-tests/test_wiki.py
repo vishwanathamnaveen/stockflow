@@ -392,3 +392,34 @@ def test_w14_files_outside_the_source_root_do_not_collapse_the_modules(monkeypat
     monkeypatch.setattr(we, "symbol_index", lambda service: index)
     monkeypatch.setattr(we, "_COMMON_DIRS", {})
     assert [we.module_of("svc", f) for f in files] == ["controller", "domain", "js"]
+
+
+def test_generation_retention_guards_and_rollback(repo,monkeypatch):
+    import os
+    monkeypatch.setattr(store,"LOCK",store.VAR/"build.lock")
+    old = "20260101T000000Z-aaaaaaaa"
+    active = "20260201T000000Z-bbbbbbbb"
+    for name in (old,active):
+        write_generation(repo,name,"s")
+    store.CURRENT.write_text(json.dumps({"generation":active}))
+    assert len(store.retained_generations()) == 2
+    for name in (old,active):
+        with pytest.raises(ValueError):
+            store.retain(name,"quarantine")
+    os.utime(store.GENERATIONS/old,(1,1))
+    with store.build_lock(), pytest.raises(store.Locked):
+        store.retain(old,"quarantine")
+    store.retain(old,"quarantine")
+    assert not (store.GENERATIONS/old).exists()
+    (store.GENERATIONS/old).mkdir()
+    with pytest.raises(ValueError):
+        store.retain(old,"restore")
+    (store.GENERATIONS/old).rmdir()
+    store.retain(old,"restore")
+    assert (store.GENERATIONS/old/"registry.json").is_file()
+    try:
+        (store.GENERATIONS/old/"alias").symlink_to(store.CURRENT)
+    except OSError:
+        return
+    with pytest.raises(ValueError):
+        store.retain(old,"quarantine")
