@@ -1056,6 +1056,7 @@ def check_registry(root: Path, p: dict) -> None:
     accepted = {}
     for path, review in exclusions.items():
         if (not isinstance(path, str) or path in ("", ".") or path not in known or path in paths
+                or (p["common"] and path == p["common"]["path"])
                 or not isinstance(review, dict) or not all(
                     isinstance(review.get(k), str) and review[k].strip().lower() not in ("", "tbd", "unknown")
                     for k in ("owner", "reason"))):

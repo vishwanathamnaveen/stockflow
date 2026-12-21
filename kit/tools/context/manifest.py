@@ -1276,6 +1276,22 @@ def registry_gap_severity(gaps, related, graph, scoped_analysis):
     for edge in graph.get("edges", []):
         links[edge["source"]].add(edge["target"])
         links[edge["target"]].add(edge["source"])
+    for pair in graph.get("dependencies", []):
+        links[pair["consumer"]].add(pair["provider"])
+        links[pair["provider"]].add(pair["consumer"])
+    # Services can affect one another through persistence even without an HTTP edge.
+    stores = defaultdict(set)
+    for name, info in graph.get("services", {}).items():
+        if info.get("database"):
+            stores[("database", str(info["database"]))].add(name)
+    for row in graph.get("mapper_statements", []):
+        for table in row.get("reads", []) + row.get("writes", []):
+            stores[("table", sql_name(table))].add(row["service"])
+    for peers in stores.values():
+        first = next(iter(peers))
+        for name in peers:
+            links[first].add(name)
+            links[name].add(first)
     reachable = set(related)
     pending = list(reachable)
     while pending:

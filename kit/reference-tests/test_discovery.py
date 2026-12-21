@@ -394,3 +394,25 @@ def test_missing_target_downgrade_only_for_independent_read_only_analysis():
     assert severity("configured shared root missing") == "blocking"
     assert severity("billing duplicates orders") == "blocking"
     assert severity("billing missing", {"source": "orders", "target": "billing"}) == "blocking"
+
+
+def test_registry_gap_follows_shared_tables_and_databases():
+    import manifest
+    for graph in [
+        {"services": {name: {"database": "shop"} for name in ["orders", "billing"]}},
+        {"mapper_statements": [{"service": "orders", "reads": ["item"]},
+                               {"service": "billing", "writes": ["item"]}]},
+        {"dependencies": [{"consumer": "orders", "provider": "billing"}]},
+    ]:
+        assert manifest.registry_gap_severity(["billing missing"], ["orders"], graph, True) == "blocking"
+
+
+def test_common_library_cannot_be_waived(tmp_path):
+    root = put(tmp_path, {"a/go.mod": "", "a/main.go": "package main",
+                          "common/go.mod": "", "common/lib.go": "package common",
+                          "config/services.yaml": "services: {a: {path: a}}\nreviewed_exclusions:\n"
+                          "  common: {owner: ops, reason: exclude, expires: 2999-12-31}"})
+    plan = discover.plan(root)
+    assert plan["common"]["path"] == "common"
+    discover.check_registry(root, plan)
+    assert any(f["issue"] == "invalid-exclusion" and f["blocking"] for f in plan["findings"])
