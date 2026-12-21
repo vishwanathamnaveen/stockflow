@@ -25,6 +25,10 @@ Otherwise: after `/build-context` produced `Status: Ready` (or `Pending Approval
 ### Optional
 - `repair_budget` (≤ 3)
 
+At closure, after reviews and all repairs, release this task's local reservations with
+`python tools/context/manifest.py --release-files <id>`. Keep claims during interruptions. For an abandoned
+task reconcile edits with the owner before release. Another task must recheck freshness and its baseline first.
+
 ## Use Agents
 The main session plays the orchestrator role (`.claude/agents/orchestrator-agent.md`, brownfield rows) and launches,
 in this order:
@@ -51,6 +55,7 @@ load manifest + plan (plan-as-input)
  → GATE: refuse unless rule 40 pre-code gate for workflow.selected is met
  → FRESHNESS: python tools/context/refresh.py --check (every service); refuse if manifest files changed since
              task.commit, or the manifest has no seeds.semantic_search.ran: true (rebuild it with /build-context)
+ → reserve planned writes including tests and rename paths via manifest.py --reserve-files (change-agent step 2)
  → tests first (characterisation for touched uncovered symbols, failing tests for ACs)
  → implement plan steps (manifest files only; scope drift → stop, scope-change request:
      manifest.py --amend <id> --add-seed <...> --reason "<evidence>", rule 40.4; a stricter amended workflow or

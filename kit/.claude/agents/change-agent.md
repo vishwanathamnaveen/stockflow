@@ -68,6 +68,12 @@ Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate pass
    `artifacts/changes/<task-id>/baseline.json`), the manifest lacks
    `seeds.semantic_search.ran: true`, or `refresh.py --check` reports a tool/config version mismatch (rule 40.14);
    rebuild context first.
+   Before any test or source edit, reserve planned writes together with
+   `python tools/context/manifest.py --reserve-files <id> --file <path> [--file <path> ...]`.
+   Include both paths of each rename. Add newly approved paths separately before touching them.
+   A refusal means stop and reconcile with the owner. A reservation survives interruption. Never
+   reassign a stale claim or assume a hash identifies its writer. Recheck unexpected changes manually.
+   Read-only analysis is unrestricted. These local claims coordinate cooperating writers only.
 3. **Tests first** — characterisation tests for `tests.uncovered_symbols` that the change touches; a change-specific
    behavioural test (failing first) for every `tests.behavioural_check_targets` symbol; a contract test for every
    touched public schema / event payload (rule 40.6 — coverage selects tests, it does not prove behaviour). Tests are

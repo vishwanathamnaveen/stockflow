@@ -43,6 +43,7 @@ import conventions  # noqa: E402
 import test_cases as qa  # noqa: E402
 from common import (write_atomic, DEFAULT_CONFIG_FILES, WORKFLOW_POLICY_VERSION, config_entries, config_files,  # noqa: E402,F401
                     config_key_norm, config_readers, effective_workflow, file_digest, load_yaml, source_state, stricter)
+from common import LOCAL_STATE, RefreshLocked, normalized_md5, refresh_lock  # noqa: E402
 from common import (CHANGES, COMMON, has_git, product_files, CONTEXT_ENGINE_VERSION, GRAPHS, MEMORY, QUALITY, ROOT, Symbol, brownfield_config,  # noqa: E402
                     build_config, build_config_hash, business_rule_id_pattern, git, handler_topics, source_state_files,
                     EVALUATION_SECTION, VERIFICATION_SECTION, put_section_block, section_body, is_test_path,
@@ -2718,20 +2719,81 @@ def amendment_proposal(prior, baseline, graph):
     return {**delta, "digest": scope_digest(prior, baseline, delta)}
 
 
+def reservation_path(name: str) -> str:
+    """Use portable relative file names. Reject aliases instead of reserving a different file."""
+    from pathlib import PureWindowsPath
+    portable = name.replace("\\", "/")
+    win = PureWindowsPath(portable)
+    if (win.drive or win.root or ":" in portable
+            or any(part in ("", ".", "..") or part.endswith((" ", ".")) for part in portable.split("/"))):
+        raise ValueError(f"unsafe reservation path {name!r}")
+    path = ROOT / portable
+    if path.resolve() != path or any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(ROOT)):
+        raise ValueError(f"cannot reserve through a symlink: {name}")
+    if path.exists() and (not path.is_file() or path.stat().st_nlink > 1):
+        raise ValueError(f"expected an unaliased file: {name}")
+    return portable
+
+
+def reservations():
+    path = LOCAL_STATE / "writers.json"
+    entries = load_json(path) if path.exists() else {}
+    if not isinstance(entries, dict) or any(not isinstance(v, str) or not v for v in entries.values()):
+        raise ValueError("invalid local writer ledger, reconcile before editing")
+    return entries
+
+
+def update_reservations(folder: Path, task_id: str, names: list[str]) -> None:
+    """All requested paths or none. A release is explicit, even after a crash."""
+    with refresh_lock():
+        prior = load_yaml(folder / "context-manifest.yaml")
+        if not task_id or task_id != prior["task"]["id"]:
+            raise ValueError("task does not match the manifest")
+        owners = reservations()
+        if not names:
+            owners = {key: owner for key, owner in owners.items() if owner != task_id}
+        else:
+            base = load_json(folder / "baseline.json")
+            if base.get("revision") != 0 or not isinstance(base.get("files"), dict):
+                raise ValueError("restore the original pre-edit baseline before reserving")
+            allowed = set(prior["files"]) | set(prior.get("supporting_files") or [])
+            for raw in names:
+                name = reservation_path(raw)
+                if name not in allowed and not is_test_path(name):
+                    raise ValueError(f"{name} is outside planned scope")
+                owner = owners.get(name.casefold())
+                if owner:
+                    raise ValueError(f"{name} already reserved by {owner}, reconcile before editing")
+                path = ROOT / name
+                if (normalized_md5(path) if path.exists() else None) != base["files"].get(name):
+                    raise ValueError(f"{name} differs from original baseline, refresh and replan")
+                owners[name.casefold()] = task_id
+        write_atomic(LOCAL_STATE / "writers.json", json.dumps(owners, sort_keys=True))
+
+
 def scope_drift(prior, graph, baseline, current, reviewed_scope=None):
     """An amendment describes a proposal. It never grants its own approval."""
     if not baseline or "dependencies" not in baseline or "files" not in baseline:
         return {"baseline": ["Missing pre-edit snapshot. Restore the reviewed artifacts or replan from a clean original."]}
     revision = prior.get("revision", 0)
-    changed_revision = baseline.get("revision") != revision
-    if changed_revision and (baseline.get("revision", -1) != 0 or not prior.get("scope_changes")
-                             or prior["scope_changes"][-1].get("revision") != revision):
+    changed_revision = revision != 0
+    if (baseline.get("revision") != 0 or bool(prior.get("scope_changes")) != changed_revision
+            or (changed_revision and prior["scope_changes"][-1].get("revision") != revision)):
         return {"baseline": ["Incompatible baseline revision. Restore the original or replan."]}
     before = baseline["files"]
     allowed = set(prior["files"]) | set(prior.get("supporting_files", []))
     changed = {f for f in set(before) | set(current) if before.get(f) != current.get(f)}
     outside = sorted(f for f in changed - allowed if not is_test_path(f))
     drift = {"unplanned_edits": outside} if outside else {}
+    owners = reservations()
+    task_id = prior.get("task", {}).get("id")
+    conflicts = sorted(f for f in changed & allowed if owners.get(f.casefold()) not in (None, task_id))
+    if conflicts:
+        drift["other_writers"] = conflicts
+    if task_id in owners.values():
+        unreserved = sorted(f for f in changed if owners.get(f.casefold()) != task_id)
+        if unreserved:
+            drift["unreserved_changes"] = unreserved
     delta = dependency_delta(baseline["dependencies"], dependency_counts(graph))
     if changed_revision:
         proposed = prior.get("dependency_proposal")
@@ -2982,6 +3044,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", help="task / requirement / bug text")
     parser.add_argument("--task-file", type=Path, help="file containing the task text")
+    writers = parser.add_mutually_exclusive_group()
+    writers.add_argument("--reserve-files", metavar="TASK_ID", help="reserve planned edits in this checkout")
+    writers.add_argument("--release-files", metavar="TASK_ID", help="release all reservations after closure")
+    parser.add_argument("--file", action="append", default=[], help="with --reserve-files, repeat for each path")
     parser.add_argument("--triage", action="store_true",
                         help="check intake product questions only, before refresh. Exit 3 while answers are pending")
     parser.add_argument("--amend", metavar="TASK_ID",
@@ -3017,6 +3083,21 @@ def main() -> int:
                              "and change.md")
     parser.add_argument("--out", type=Path, help="output dir (default artifacts/changes/<id>)")
     args = parser.parse_args()
+    if args.reserve_files is not None or args.release_files is not None:
+        task_id = args.reserve_files or args.release_files
+        if (not task_id or not re.fullmatch(r"[\w.-]+", task_id) or task_id in (".", "..")
+                or bool(args.file) != bool(args.reserve_files)
+                or any((args.task, args.task_file, args.triage, args.amend, args.discover, args.verify_scope,
+                        args.check_plan, args.reviewed_scope))):
+            parser.error("use --reserve-files ID --file PATH [--file PATH ...] or --release-files ID alone")
+        try:
+            update_reservations(CHANGES / task_id, task_id, args.file)
+        except (OSError, KeyError, ValueError, RefreshLocked, yaml.YAMLError) as exc:
+            parser.error(str(exc))
+        print(f"{task_id}: " + (f"reserved {len(args.file)} paths" if args.file else "reservations released"))
+        return 0
+    if args.file:
+        parser.error("--file requires --reserve-files")
     if args.triage and (args.amend or args.verify_scope or args.check_plan or args.discover):
         parser.error("--triage runs separately before discovery or verification")
     if args.discover and (args.amend or args.verify_scope or args.check_plan):

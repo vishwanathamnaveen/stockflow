@@ -36,9 +36,12 @@ not check freshness yet. A manual edit stays invisible to the graphs and index u
 python tools/context/refresh.py --stale [--tests]
   exit 0 → continue          exit 1 → STOP: report the failed stage verbatim; never claim success
   exit 3 → another refresh holds the lock: wait for it, then run again (never delete the lock by hand)
-[task-id] python tools/context/manifest.py --verify-scope <task-id>
+[task-id] python tools/context/manifest.py --verify-scope <task-id> [--reviewed-scope <externally approved digest>]
   exit 0 → within approved scope
-  exit 4 → scope grew: STOP → scope-change request (rule 40.4):
+  exit 4 → STOP. Reconcile writer conflicts, stale evidence or missing baselines first.
+           For a pending proposal obtain external review of the exact dependency delta and digest,
+           then rerun verification with that digest. Never approve by copying a displayed digest.
+           For new scope request an amendment (rule 40.4):
            python tools/context/manifest.py --amend <task-id> --add-seed <...> --reason "<scope check evidence>"
            a stricter amended workflow or risk voids earlier approvals
 report (below)

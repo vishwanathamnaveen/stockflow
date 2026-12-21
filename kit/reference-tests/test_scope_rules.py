@@ -184,8 +184,8 @@ def test_c6_a_folder_with_an_evaluation_file_keeps_it(tmp_path, monkeypatch):
 def test_new_consumer_in_existing_file_and_actual_scope_drift():
     edge = dict(type="rest", source="ui", target="orders", api="orders:GET /orders", client="list",
                 location="src/list.ts:20", evidence=["static"])
-    prior = {"files": ["src/list.ts"], "revision": 3}
-    before = {"revision": 3, "files": {"src/list.ts": "old"},
+    prior = {"files": ["src/list.ts"], "revision": 0}
+    before = {"revision": 0, "files": {"src/list.ts": "old"},
               "dependencies": manifest.dependency_counts({"edges": [edge]})}
     moved = dict(edge, location="src/list.ts:40")
     current = {"src/list.ts": "new"}
@@ -220,4 +220,42 @@ def test_amendment_requires_review_of_exact_delta_and_preserves_original():
     assert "unplanned_edits" in manifest.scope_drift(prior, graph, base, {**current, "extra.ts": "x"}, proposal["digest"])
     prior["scope_changes"][0]["reason"] = "different reason"
     assert "amendment" in manifest.scope_drift(prior, graph, base, current, proposal["digest"])
+    assert "baseline" in manifest.scope_drift(prior, graph, dict(base, revision=1), current)
     assert base == snapshot
+
+
+def test_one_writer_per_file_without_git(tmp_path, monkeypatch):
+    import json
+    import pytest
+    monkeypatch.setattr(manifest, "ROOT", tmp_path)
+    monkeypatch.setattr(manifest, "LOCAL_STATE", tmp_path / "var")
+    monkeypatch.setattr(common, "LOCK_PATH", tmp_path / "var" / "refresh.lock")
+    src = tmp_path / "src"
+    src.mkdir()
+    file = src / "a.py"
+    file.write_text("first\nsecond\n")
+    files = ["src/a.py", "src/b.py", "src/renamed.py"]
+    base = {"revision": 0, "files": {files[0]: common.normalized_md5(file)}, "dependencies": {}}
+    for name in ("A", "B"):
+        folder = tmp_path / name
+        folder.mkdir()
+        prior = {"files": files, "task": {"id": name}}
+        (folder / "context-manifest.yaml").write_text(yaml.safe_dump(prior))
+        (folder / "baseline.json").write_text(json.dumps(base))
+    reserve = manifest.update_reservations
+    reserve(tmp_path / "A", "A", [files[0], files[2]])
+    with pytest.raises(ValueError, match="already reserved"):
+        reserve(tmp_path / "B", "B", [files[1], "src\\a.py"])
+    assert manifest.reservations() == {"src/a.py": "A", "src/renamed.py": "A"}
+    reserve(tmp_path / "B", "B", [files[1]])
+    file.write_text("first\nedit\n")
+    drift = manifest.scope_drift(prior, {}, base, {"src/a.py": "changed"})
+    assert drift["other_writers"] == ["src/a.py"]
+    reserve(tmp_path / "A", "A", [])
+    with pytest.raises(ValueError, match="differs"):
+        reserve(tmp_path / "B", "B", [files[0]])
+    reserve(tmp_path / "B", "B", [])
+    assert not manifest.reservations()
+    for unsafe in ["../x.py", "/root/file", "C:\\src\\x", "x:stream", "src/./a.py"]:
+        with pytest.raises(ValueError):
+            manifest.reservation_path(unsafe)
