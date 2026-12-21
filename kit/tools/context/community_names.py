@@ -272,7 +272,7 @@ def apply(graph_dir: Path, *, keep_labels: bool = False, write: bool = True) -> 
     graph["graph"]["community_names"] = {
         "tool": "tools/context/community_names.py", "overrides": rel(OVERRIDES) if OVERRIDES.exists() else None,
         "named_by": {str(cid): how for cid, how in source.items()}}
-    write_atomic(graph_path, json.dumps(graph, indent=2))
+    write_atomic(graph_path, json.dumps(graph, separators=(",", ":")))
     write_atomic(labels_path, json.dumps({str(cid): name for cid, name in names.items()}, ensure_ascii=False, indent=2))
     write_atomic(out_dir / f"{LABELS}.sig", json.dumps({str(k): v for k, v in member_signatures(graph).items()}))
     report = out_dir / "GRAPH_REPORT.md"

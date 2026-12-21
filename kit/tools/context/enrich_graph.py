@@ -244,7 +244,7 @@ def enrich(target: str, ctx: dict) -> dict:
         stamp["source_hashes"] = source_hashes(graph_dir)
         stamp["inputs"] = enrichment_inputs(target)
     graph["graph"]["context_enrichment"] = stamp
-    write_atomic(path, json.dumps(graph, indent=2))
+    write_atomic(path, json.dumps(graph, separators=(",", ":")))
     code_nodes = sum(1 for n in graph["nodes"] if n.get("file_type") == "code")
     return {"target": target, "code_nodes": code_nodes, "enriched": enriched}
 

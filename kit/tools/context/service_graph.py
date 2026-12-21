@@ -439,7 +439,7 @@ def render_markdown(graph: dict) -> str:
 
 def main() -> int:
     graph = build()
-    write_atomic(GRAPHS / "service-graph.json", json.dumps(graph, indent=2))
+    write_atomic(GRAPHS / "service-graph.json", json.dumps(graph, separators=(",", ":")))
     write_atomic(GRAPHS / "SERVICE_GRAPH.md", render_markdown(graph))
     counts = Counter(e["type"] for e in graph["edges"])
     print(f"service graph: {inventory_summary(graph)}, {len(graph['apis'])} APIs, {len(graph['topics'])} topics, "
