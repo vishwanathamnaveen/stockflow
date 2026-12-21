@@ -82,3 +82,50 @@ def roots(base):
             reports.append(inventory(Path(here)))
         dirs[:] = sorted(set(dirs) - {".git", "node_modules", ".venv", ".venv-context", "graphify-out"})
     return reports
+
+
+def migration(root, paths, approved=None):
+    """Preview exact tracked outputs. An approved digest stages removal from the index only."""
+    import hashlib
+    import json
+    root = Path(root).resolve()
+    report = inventory(root)
+    if (not report["git"] or Path(report["root"]) != root or not report["head"]
+            or report["conflicts"] or report["operations"] or report["refresh_lock"]):
+        raise ValueError("need an idle Git root with a commit")
+    rows = {r["path"]:r for r in report["files"]}
+    digests = {}
+    for name in sorted(set(paths)):
+        row = rows.get(name, {})
+        path = root / name
+        if (row.get("kind") != "generated" or not row.get("tracked") or row["status"] != "  "
+                or path.resolve() != path or path.name not in OUTPUTS | {"service-graph.json", "SERVICE_GRAPH.md"}):
+            raise ValueError(f"unapproved, modified or non-generated path {name}")
+        if subprocess.run(["git", "check-ignore", "--no-index", "-q", "--", name], cwd=root).returncode:
+            raise ValueError(f"review ignore policy first for {name}")
+        with path.open("rb") as stream:
+            digests[name] = hashlib.file_digest(stream,"sha256").hexdigest()
+    if not digests or any(os.getenv(k) for k in ("GIT_DIR","GIT_INDEX_FILE","GIT_WORK_TREE")):
+        raise ValueError("supply exact outputs in an ordinary checkout")
+    plan = {"root":str(root), "head":report["head"], "branch":report["branch"], "files":digests}
+    token = hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest()
+    if approved is not None:
+        if token != approved:
+            raise ValueError("migration preview changed")
+        subprocess.run(["git","--literal-pathspecs","rm","--cached","--",*digests], cwd=root, check=True)
+    return {**plan, "digest":token}
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    parser = argparse.ArgumentParser(description="Preview generated outputs or stage exact approved removals")
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--untrack", nargs="+")
+    parser.add_argument("--approved-digest")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(migration(args.root,args.untrack,args.approved_digest) if args.untrack
+                         else roots(args.root.resolve()), indent=2))
+    except (ValueError,OSError,subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))

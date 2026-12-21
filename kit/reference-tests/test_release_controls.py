@@ -163,3 +163,29 @@ def test_offline_inventory_binds_model_pin_wheels_and_licenses(tmp_path, monkeyp
     wheel.rename(tmp_path/"example-2.0-py3-none-any.whl")
     with pytest.raises(setup.Failed,match="unpinned"):
         setup.bundle_inventory(tmp_path,model)
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="Git optional")
+def test_approved_git_migration_preserves_disk_and_curated_changes(tmp_path):
+    def git(*argv):
+        return subprocess.check_output(["git",*argv], cwd=tmp_path).decode()
+    git("init","-q")
+    directory = tmp_path/"custom dir"/"graphify-out"
+    directory.mkdir(parents=True)
+    path = directory/"graph.json"
+    name = path.relative_to(tmp_path).as_posix()
+    path.write_text("{}")
+    curated = directory/"notes.md"
+    curated.write_text("mine")
+    git("add",".")
+    git("-c","user.name=Test","-c","user.email=t@example.org","commit","-qm","base")
+    (tmp_path/".gitignore").write_text("**/graphify-out/graph.json\n")
+    curated.write_text("edited")
+    plan = git_inventory.migration(tmp_path,[name])
+    assert name in git("ls-files")
+    with pytest.raises(ValueError):
+        git_inventory.migration(tmp_path,[name],"invalid")
+    git_inventory.migration(tmp_path,[name],plan["digest"])
+    assert name not in git("ls-files") and path.read_text() == "{}"
+    git("restore","--staged","--",name)
+    assert name in git("ls-files") and curated.read_text()=="edited"
