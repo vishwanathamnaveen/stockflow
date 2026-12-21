@@ -54,7 +54,8 @@ Your cost is what you read, re-sent on every later turn; keep it small:
 Plan → Act → Observe → Reflect (max 3; stop when iteration 1 Observe passes). Role files in `.claude/subagents/`
 are instructions you carry out yourself, in this order (a subagent cannot launch subagents).
 
-1. **Intake** — task-intake-classifier. Read `.claude/templates/change-template.md` now and start `change.md` from it.
+1. **Intake** — task-intake-classifier. Use `.claude/templates/change-template.md` for new tasks. Preserve an existing story, task text and answers from `/prepare-story`.
+   When the requester opts into story search, carry the chosen `--story-query action` or `--story-query compact` through both runs without expansions. After freshness, check `--shortlist` and verify the source before selecting a seed.
    Complete skill phase 1 including product triage. On exit 3 return the unanswered questions and stop before freshness.
 2. **Freshness** — skill phase 2 (`refresh.py --check`, every service).
 3. **Context engine** — context-manifest-builder: discovery run (`--discover`: a printed report, nothing written)

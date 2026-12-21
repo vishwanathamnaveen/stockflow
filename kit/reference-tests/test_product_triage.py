@@ -98,3 +98,13 @@ def test_shortlist_preserves_ambiguity_and_avoids_analysis(monkeypatch,tmp_path,
     (tmp_path/"meta.json").write_text('{"source_state_digest":"old"}')
     with pytest.raises(SystemExit):
         manifest.main()
+
+
+@pytest.mark.parametrize("field,value", [("answer", " TBD "), ("answered_by", "unknown"), ("answer", ["draft"])])
+def test_unresolved_answers_stay_out_of_query_and_story(tmp_path, field, value):
+    import story
+    row = dict(key="product:action", question="Which?", answer="list tokens", answered_by="owner")
+    row[field] = value
+    (tmp_path / "clarifications.yaml").write_text(yaml.safe_dump({"answers": [row]}))
+    assert manifest.product_decisions(tmp_path) == (["product:action"], [])
+    assert story.fields({"product:action": row}) == {}

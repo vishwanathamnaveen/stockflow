@@ -1,0 +1,55 @@
+# Prepare a story before code search
+
+Use `/prepare-story` for a vague feature, an ambiguous operation or a change spanning several screens. A concrete route, symbol or clear defect can go directly to normal discovery. This optional step borrows the conditional story stage and actor, action, value and acceptance pattern from [AWS Labs AI-DLC](https://github.com/awslabs/aidlc-workflows/blob/main/core/aidlc-common/stages/inception/user-stories.md) and [its story guidance](https://github.com/awslabs/aidlc-workflows/blob/main/core/knowledge/aidlc-product-agent/user-story-patterns.md).
+
+**Start with the distinction that changes the code path.** For “Modify access token listing for a specific user”, ask whether the requester means listing a selected user's tokens or filtering a global page. Avoid asking the requester for a Java method name. If a single answer resolves the ambiguity, stop asking.
+
+## Worked example
+
+The following answers are illustrative. Never copy them into another change without confirmation.
+
+> As a support analyst, I want to list the access tokens of one selected account so that I can investigate its sign-in problem.
+
+| Item | Confirmed requirement |
+|---|---|
+| Location | Selected account's security panel |
+| Current behavior | The panel opens a global list |
+| AC1 | Given two accounts with tokens, when I open the selected account's panel, then I see only that account's tokens. |
+| AC2 | Given an account with no tokens, when I open the panel, then the list is empty. |
+| Preserve | Global search and permission checks stay unchanged. |
+
+Store the original request under `## Task text` in `artifacts/changes/CR-1/change.md`. Keep that text intact through regeneration. The following is an example of the existing `clarifications.yaml` in the same folder. Keep answers short and meaningful on their own. Collect only details that affect the task. Add a blank row only for a real unresolved product choice. Use a reference to the requester or ticket instead of personal data.
+
+```yaml
+answers:
+  - key: product:action
+    question: Which operation should change?
+    answer: list access tokens for one selected user
+    answered_by: ticket-CR-1
+  - key: product:surface
+    question: Where?
+    answer: selected account security panel
+    answered_by: ticket-CR-1
+  - key: product:accept_1
+    question: Which tokens are visible?
+    answer: Show only tokens belonging to the selected account.
+    answered_by: ticket-CR-1
+```
+
+Other optional keys are `product:actor`, `product:benefit`, `product:current`, `product:preserve` and numbered `product:accept_N`. Supply the action and benefit as verb phrases, for example “list access tokens” and “investigate a failed sign-in”. For requirements supplied in prose, the agent asks for confirmation before storing a paraphrase. The local Python renderer formats existing statements. It never infers a new requirement, edits a ticket or calls a language model.
+
+## Review and search
+
+```sh
+python tools/context/manifest.py --id CR-1 --task-file artifacts/changes/CR-1/change.md --story
+python tools/context/manifest.py --id CR-1 --task-file artifacts/changes/CR-1/change.md --triage
+# Continue only when the recorded product questions are answered.
+python tools/context/refresh.py --stale
+python tools/context/manifest.py --id CR-1 --task-file artifacts/changes/CR-1/change.md --story-query action --shortlist
+```
+
+Preview is read-only. Exit 3 pauses on a pending answer. Rerun after the requester clarifies. Suggested follow-ups are optional. If a task was already approved, follow the amendment and review process before changing its meaning.
+
+**Action** sends the original title and the confirmed action in one embedding query. **Compact** adds the surface and acceptance examples. Keep the first input concise. A long original remains long. Both modes keep all accepted decisions in the task for the ordinary lexical, policy and risk checks. Story mode changes the code search query only. Other checks may use additional resources. No story mode silently overrides an explicit seed.
+
+The shortlist shows up to three distinct operations and their file locations before normal expansion. Read the cited code. If there is disagreement, ask a targeted business question. Use `--seed` and `--service` only after verification. Run the ordinary discovery and final build with the same story mode, without extra expansions. Do not treat a shortlist match as authorization or proof of complete impact. Raw input remains the default.

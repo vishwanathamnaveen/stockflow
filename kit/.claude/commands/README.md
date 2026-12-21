@@ -1,12 +1,13 @@
-# Commands (20)
+# Commands (21)
 
 One kit covers both stages of an application: the greenfield commands build it from requirements, and from then on
 every change to the existing code goes through the brownfield commands.
 
-## Existing code (brownfield, 8)
+## Existing code (brownfield, 9)
 
 | Command | When | Primary |
 |---------|------|---------|
+| `/prepare-story "<request>"` | optional clarification and a testable story before code search | main session |
 | `/build-context "<request>"` | every requirement, bug or refactor: task → Context Manifest, impact, risk, workflow, plan; a fresh-context review of the plan; on `fast-track` the implementation too | context-builder-agent, then goldfish-reviewer |
 | `/implement-change <id>` | after a person approved the plan (`fast-track` needs no command: `/build-context` continues): manifest-bounded code change, regression, reviewers, ledger, scorecard | change-agent, then the independent reviewers change-judge, code-review-agent, security-agent (guarded) |
 | `/evaluate-pilot` | end of the pilot: scorecard against the exit gates, go / extend / stop | main session (tool scorecard) |

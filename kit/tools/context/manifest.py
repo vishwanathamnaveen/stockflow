@@ -1208,7 +1208,7 @@ def product_decisions(folder: Path) -> tuple[list[str], list[str]]:
             raise ValueError("each product decision needs a unique product:<key> and a question")
         seen.add(key)
         answer = str(entry.get("answer") or "").strip()
-        if not answer or not str(entry.get("answered_by") or "").strip():
+        if not story.confirmed(entry):
             pending.append(key)
         else:
             accepted.append(f"{key[8:]} — {answer}")

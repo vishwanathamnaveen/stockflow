@@ -13,6 +13,13 @@ QUESTIONS = {
 }
 
 
+def confirmed(item):
+    """Unresolved placeholders cannot authorize retrieval or appear as product facts."""
+    placeholders = {"", "tbd", "unknown", "pending", "n/a", "?"}
+    return all(isinstance(item.get(key), str) and item[key].strip().casefold() not in placeholders
+               for key in ("answer", "answered_by"))
+
+
 def fields(answers):
     out = {}
     for key, item in answers.items():
@@ -22,8 +29,7 @@ def fields(answers):
         if field not in QUESTIONS and not re.fullmatch(r"accept_[1-9][0-9]*",field):
             continue
         answer = str(item.get("answer") or "").strip()
-        if (answer and str(item.get("answered_by") or "").strip()
-                and answer.casefold() not in {"tbd","unknown","pending","n/a","?"}):
+        if confirmed(item):
             out[field] = answer
     return out
 
