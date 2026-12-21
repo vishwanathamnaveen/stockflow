@@ -785,7 +785,7 @@ def e2e_files() -> list[Path]:
     return out
 
 
-def external_catalog_state(ref: str | None) -> dict:
+def external_catalog_state(ref: str | None, related=(), graph=None, affected=()) -> dict:
     """What brownfield.external_catalog actually proves. Only a local, parseable inventory that declares its
     `boundary` (which environments / registries it lists) supports a completeness claim; a URL is recorded but not
     fetched, and a missing or unparseable file proves nothing."""
@@ -794,8 +794,8 @@ def external_catalog_state(ref: str | None) -> dict:
     if re.match(r"^[a-z][a-z0-9+.-]*://", ref, re.I):
         return {"status": "not_verified", "reason": "remote catalogue is not fetched; export it to a file in the repo"}
     path = (ROOT / ref).resolve()
-    if not path.is_file():
-        return {"status": "not_verified", "reason": "file not found"}
+    if not path.is_relative_to(ROOT) or not path.is_file():
+        return {"status": "not_verified", "reason": "no local inventory in this checkout"}
     try:
         data = load_yaml(path)              # YAML is a superset of JSON
     except Exception as exc:                # noqa: BLE001 - any parse error means nothing is proven
@@ -805,7 +805,45 @@ def external_catalog_state(ref: str | None) -> dict:
     boundary = data.get("boundary") if isinstance(data, dict) else None
     if not boundary:
         return {**state, "status": "not_verified", "reason": "no declared `boundary` (what the inventory covers)"}
-    return {**state, "status": "verified", "boundary": boundary}
+    gaps = []
+    rows = data.get("consumers")
+    kinds = {"api", "event", "configuration", "data", "third_party", "native"}
+    channels = data.get("channels")
+    if (not isinstance(channels, list) or not all(isinstance(k,str) for k in channels)
+            or not kinds.issubset(channels) or not isinstance(rows, list)
+            or not isinstance(boundary, str) or not boundary.strip()
+            or not str(data.get("owner") or "").strip() or data.get("complete") is not True):
+        return {**state, "status":"not_verified", "reason":"need owner, boundary, complete flag, channels and consumers"}
+    try:
+        if not date.fromisoformat(state["as_of"]) <= date.today() <= date.fromisoformat(str(data["expires"])):
+            raise ValueError
+    except (TypeError, ValueError, KeyError):
+        return {**state, "status":"not_verified", "reason":"catalog needs a current as_of and expires date"}
+    graph = graph or {}
+    declared = set()
+    for row in rows:
+        if (not isinstance(row,dict) or not all(isinstance(row.get(k),str) and row[k].strip()
+                for k in ("provider","consumer","channel","owner","evidence"))
+                or row["channel"] not in kinds or type(row.get("critical")) is not bool):
+            return {**state, "status":"not_verified", "reason":"invalid consumer or missing ownership evidence"}
+        provider, consumer, channel = row["provider"], row["consumer"], row["channel"]
+        declared.add((provider, consumer, channel))
+        if provider not in related and consumer not in related:
+            continue
+        if consumer not in affected or consumer not in graph.get("services", {}):
+            gaps.append({"critical":row["critical"],"owner":row["owner"], "channel":channel,
+                         "provider":provider,"consumer":consumer,"evidence":row["evidence"]})
+    for pair in graph.get("dependencies", []):
+        if pair["provider"] not in related:
+            continue
+        for signal in pair.get("channels", []):
+            channel = "event" if signal.startswith("event:") else "api"
+            if (pair["provider"],pair["consumer"],channel) not in declared:
+                gaps.append({"critical":True,"owner":data["owner"],"channel":channel,
+                             "provider":pair["provider"],"consumer":pair["consumer"],"evidence":"service graph"})
+    if gaps:
+        return {**state, "status":"not_verified", "reason":"reconcile consumer inventory", "gaps":gaps}
+    return {**state, "status":"verified", "boundary":boundary, "owner":data["owner"], "channels":channels}
 
 
 @lru_cache(maxsize=1)
@@ -1994,7 +2032,14 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
 
     # ---- cross-service completeness (feedback #4): distinguish 'not found' from 'proven absent'
     external = cfg.get("external_catalog")
-    catalog = external_catalog_state(external)
+    catalog = external_catalog_state(external, must_change, graph, all_services)
+    for gap in catalog.get("gaps", []):
+        unknowns.append({"id":f"U-{len(unknowns)+1}", "severity":"blocking" if gap["critical"] else "major",
+                         "key":"catalog_gap", "text":f"Verify {gap['channel']} consumer {gap['consumer']} of "
+                         f"{gap['provider']} with {gap['owner']} using {gap['evidence']}."})
+    if external and catalog["status"] != "verified" and not catalog.get("gaps"):
+        unknowns.append({"id":f"U-{len(unknowns)+1}", "severity":"blocking", "key":"catalog_invalid",
+                         "text":f"Restore the declared consumer inventory: {catalog['reason']}."})
     proven = catalog["status"] == "verified"
     coverage = {"scope": "this repository + observed traces" + (f" + {catalog['boundary']}" if proven else ""),
                 "external_catalog": external or None, "catalog": catalog,
@@ -2176,6 +2221,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     if guard and semantic_trace is not None:
         semantic_trace["weak_seed_guard"] = {**guard, "selected_files": len(files), "workflow": workflow}
     return {
+        "schema_version": 2,
         "task": {"id": task_id, "objective": task.strip(), "type": kind or classify(task), "mode": mode,
                  "created": date.today().isoformat(), "commit": head_commit()},
         "intake": {"identifiers": terms["identifiers"], "apis": [f"{m} {p}".strip() for m, p in terms["apis"]],

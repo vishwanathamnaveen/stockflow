@@ -211,3 +211,22 @@ def test_inferred_path_is_visible_and_trial_only_limits_next_hop(monkeypatch, tm
     paths = manifest.graph_dependents(*args)
     assert len(paths) == 2 and "INFERRED 0.6 via ast" in paths[symbols["b"].key][2]
     assert list(manifest.graph_dependents(*args, trial_limit_weak=True)) == [symbols["b"].key]
+
+
+def test_boundary_alone_cannot_establish_complete_consumers(tmp_path,monkeypatch):
+    import json
+    monkeypatch.setattr(manifest,"ROOT",tmp_path)
+    p = tmp_path/"inventory.json"
+    def check():
+        p.write_text(json.dumps(doc))
+        return manifest.external_catalog_state(p.name, ["api"], {"services":{"api":{}}}, ["api"])
+    doc = {"boundary":"test"}
+    assert check()["status"]=="not_verified"
+    doc.update(owner="ops",complete=True,as_of="2019-01-01",expires="2999-01-01",consumers=[],
+               channels=["api","event","configuration","native","third_party","data"])
+    assert check()["status"]=="verified"
+    doc["consumers"].append(dict(owner="mobile",critical=True,consumer="ios",provider="api",
+                                 channel="native",evidence="catalog-42"))
+    assert check()["gaps"][0]["critical"]
+    doc["expires"]="2020-01-01"
+    assert check()["status"]=="not_verified"

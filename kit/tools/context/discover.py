@@ -942,8 +942,7 @@ def report(p: dict) -> str:
     if owned:
         out.append(f"owner: {', '.join(owned)}")
     if unowned:
-        out.append(f"no owner found for: {', '.join(unowned)} (nothing is blocked; the approver of a guarded change "
-                   "names the owner)")
+        out.append(f"no owner found for: {', '.join(unowned)} (strict release checks require a named owner)")
     if not p["services"]:
         out.append("no services found: describe the layout by hand in config/services.yaml (docs: LAYOUT-RECIPES.md)")
     return "\n".join(out)
@@ -976,6 +975,31 @@ def write(root: Path, p: dict, force: bool = False) -> list[str]:
     return written
 
 
+def resolve_registry(document):
+    """Defaults provide context only. Authorization, layout and suites remain layer-specific."""
+    rows = document.get("services") or {}
+    groups = document.get("module_defaults", {})
+    if not isinstance(groups, dict) or not isinstance(rows, dict):
+        raise ValueError("expected service and module mappings")
+    for group, default in groups.items():
+        if (not isinstance(group, str) or not isinstance(default, dict) or set(default) - {"description","conventions"}
+                or not isinstance(default.get("description", ""), str)):
+            raise ValueError("module defaults may only describe a module or its conventions")
+    resolved = {}
+    for name, row in rows.items():
+        if not isinstance(row, dict):
+            resolved[name] = row
+            continue
+        defaults = groups.get(row.get("module_group"), {})
+        merged = {**defaults, **row}
+        if defaults.get("description"):
+            if not isinstance(row.get("description", ""), str):
+                raise ValueError("expected a layer description")
+            merged["description"] = (defaults["description"] + " " + row.get("description", "")).strip()
+        resolved[name] = merged
+    return resolved
+
+
 def check_registry(root: Path, p: dict) -> None:
     """Resolve the installed YAML, including anchors, without writing or running project commands."""
     import yaml
@@ -1001,7 +1025,7 @@ def check_registry(root: Path, p: dict) -> None:
     config = root / ".claude/config.yaml"
     try:
         document = load(root / "config/services.yaml")
-        rows = document.get("services") or {}
+        rows = resolve_registry(document)
         exclusions = document.get("reviewed_exclusions", {})
         if not isinstance(exclusions, dict):
             raise ValueError("reviewed_exclusions must be a mapping")
@@ -1016,6 +1040,8 @@ def check_registry(root: Path, p: dict) -> None:
         issue("empty-registry", "config/services.yaml")
     paths = {}
     known = {s["path"]: s for s in p["services"]}
+    p["id_review"] = []
+    p["module_review"] = {}
     if p["common"]:
         known[p["common"]["path"]] = p["common"]
     targets = list(rows.items())
@@ -1046,6 +1072,13 @@ def check_registry(root: Path, p: dict) -> None:
                 issue("no-supported-source", rel, name)
         if rel in known and "name" in known[rel]:
             entry = known[rel]
+            proposed = entry["name"]
+            if proposed != name:
+                p["id_review"].append({"path":rel, "installed":name, "proposed":proposed,
+                                       "collision":proposed in rows, "action":"preserve installed ID"})
+            group = row.get("module_group") or entry.get("module_group") or name
+            p["module_review"].setdefault(group, []).append({"target":name,"path":rel,
+                "description":row.get("description"), "owner":row.get("owner"), "suite":bool(row.get("test_command"))})
             entry["name"] = name
             entry["registered"] = {k: row[k] for k in ("description", "owner") if row.get(k)}
             for key in ("deployment", "module_group"):

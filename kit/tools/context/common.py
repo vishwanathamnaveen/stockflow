@@ -68,7 +68,8 @@ def registry() -> dict[str, dict]:
         raise SystemExit(f"{rel(path)} not found under {ROOT.as_posix()}: the tools run from an application the "
                          "starter kit is installed in. Draft the registry with `python tools/context/discover.py "
                          "--write` (docs/context-engine/starter-kit/01-SETUP.md).")
-    return load_yaml(path).get("services") or {}
+    from discover import resolve_registry
+    return resolve_registry(load_yaml(path))
 
 
 @lru_cache
@@ -370,6 +371,9 @@ SOURCE_STATE_SUFFIXES = {".py", ".json", ".yaml", ".yml", ".md", ".xml", ".prope
 
 def source_state_paths() -> list[str]:
     paths = list(SOURCE_STATE_FIXED)
+    catalog = brownfield_config().get("external_catalog")
+    if isinstance(catalog, str) and "://" not in catalog and (ROOT/catalog).resolve().is_relative_to(ROOT):
+        paths.append(catalog)
     for target in code_targets():
         d = service_dir(target)
         if d is not None:

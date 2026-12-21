@@ -416,3 +416,18 @@ def test_common_library_cannot_be_waived(tmp_path):
     assert plan["common"]["path"] == "common"
     discover.check_registry(root, plan)
     assert any(f["issue"] == "invalid-exclusion" and f["blocking"] for f in plan["findings"])
+
+
+def test_resolved_group_defaults_preserve_boundaries():
+    import pytest
+    group = {"description":"Manage orders", "conventions":["spring"]}
+    doc = {"module_defaults":{"orders":group}, "services":{
+        "web":{"module_group":"orders","description":"UI","conventions":["express"],"owner":"a"},
+        "api":{"module_group":"orders","description":"API","owner":"b"}}}
+    rows = discover.resolve_registry(doc)
+    assert rows["web"]["description"]=="Manage orders UI"
+    assert rows["api"]["description"]=="Manage orders API"
+    assert rows["web"]["conventions"]==["express"] and rows["api"]["owner"]=="b"
+    for key in ("owner","path","test_command","deployment"):
+        with pytest.raises(ValueError):
+            discover.resolve_registry(dict(doc,module_defaults={"orders":{key:"x"}}))
