@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import time
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -44,6 +45,7 @@ from manifest import graph_freshness  # noqa: E402
 
 SNAPSHOT = LOCAL_STATE / "snapshot.json"
 ATTEMPTS = 2
+STAGES = []
 
 
 def targets() -> list[str]:
@@ -54,7 +56,22 @@ def targets() -> list[str]:
 def _run(cmd: list[str]) -> bool:
     print("$", " ".join(cmd[1:]) if cmd[0] == sys.executable else " ".join(cmd), flush=True)
     start = time.monotonic()
-    result = subprocess.call(cmd, cwd=ROOT)
+    with subprocess.Popen(cmd, cwd=ROOT) as child:
+        while True:
+            try:
+                result = child.wait(timeout=30)
+                break
+            except subprocess.TimeoutExpired:
+                print(f"  running {Path(cmd[1]).name} elapsed={time.monotonic()-start:.1f}s", flush=True)
+    peak = None
+    try:
+        import resource
+        rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        peak = round(rss / (1024**2 if sys.platform == "darwin" else 1024), 2)
+    except ImportError:  # Windows
+        pass
+    STAGES.append(dict(stage=Path(cmd[1]).name, seconds=round(time.monotonic()-start,3),
+                       exit=result, children_peak_mib=peak))
     print(f"  {Path(cmd[1]).name} exit={result} elapsed={time.monotonic()-start:.2f}s", flush=True)
     return result == 0
 
@@ -106,7 +123,7 @@ def is_stale(report: dict[str, dict], *, coverage: bool = True) -> bool:
 def refresh_once(explicit: list[str], stale: bool) -> tuple[bool, dict]:
     """One pass, in dependency order; stops at the first failed stage (later stages read earlier outputs)."""
     symbol_index.cache_clear()   # a retry must see the code as it is now, not as the previous attempt parsed it
-    done = {"graphify": [], "enrich": []}
+    done = {"graphify": [], "enrich": [], "causes": {s:"explicit" for s in explicit}}
     # first: enrichment reads its publish edges, and its freshness compares against them
     if not _run([sys.executable, "tools/context/service_graph.py"]):
         return False, done
@@ -115,6 +132,7 @@ def refresh_once(explicit: list[str], stale: bool) -> tuple[bool, dict]:
         for s in targets():
             f = graph_freshness(s)
             if f["code_graph"] != "fresh":
+                done["causes"][s] = {"state":f["code_graph"], "inputs":f.get("stale_files", [])[:5]}
                 (graphify if f["rebuild"] == "graphify" else enrich).add(s)
     enrich -= graphify
     if graphify:
@@ -225,6 +243,46 @@ def artifact_hashes(services):
     return hashes
 
 
+def job_identity():
+    """Scope local evidence to one checkout, installed kit and optional protected CI run."""
+    stamp = ROOT / ".claude/brownfield-kit.json"
+    return hashlib.sha256(json.dumps([str(ROOT), os.environ.get("BROWNFIELD_JOB_ID"),
+                          file_digest(stamp) if stamp.exists() else None]).encode()).hexdigest()
+
+
+def test_problems(services):
+    problems = []
+    path = LOCAL_STATE / "test-results.json"
+    if path.resolve() != path or not path.is_file():
+        return ["missing or linked suite evidence"]
+    tests = load_json(path)
+    if tests.get("revision") != test_revision() or tests.get("unchanged") is not True:
+        problems.append("test revision differs from current inputs")
+    for name in services:
+        result = tests["suites"].get(name, {})
+        if result.get("status") != "passed":
+            problems.append(f"{name} has no passing suite")
+            continue
+        for key, suffix in (("junit", "junit.xml"), ("coverage", "coverage.json")):
+            report = QUALITY / f"{name}-{suffix}"
+            if not result.get(key) or report.resolve()!=report or not report.is_file() or result[key] != file_digest(report):
+                problems.append(f"{name} missing or changed {key}")
+    return problems
+
+
+def readiness(services):
+    import discover
+    report = status(services)
+    plan = discover.plan(ROOT)
+    discover.check_registry(ROOT,plan)
+    gaps = [f.get("issue") for f in plan["findings"] if f.get("blocking")]
+    tests = test_problems(services)
+    return {"freshness":"stale" if is_stale(report,coverage=False) else "fresh",
+            "analysis":{"state":"partial" if gaps else "inventory checked", "gaps":gaps,
+                        "external":"check per change against declared catalog"},
+            "tests":{"state":"incomplete" if tests else "passed","problems":tests}, "targets":report}
+
+
 def strict_errors(services):
     """Separate registry coverage, suite readiness and artifact integrity from source freshness."""
     import discover
@@ -242,21 +300,14 @@ def strict_errors(services):
     try:
         if LOCAL_STATE.resolve() != LOCAL_STATE or QUALITY.resolve() != QUALITY:
             return ["linked local evidence directory"]
+        if SNAPSHOT.resolve() != SNAPSHOT:
+            return ["linked refresh snapshot"]
         snapshot = load_json(SNAPSHOT)
+        if snapshot.get("job_identity") != job_identity():
+            problems.append("snapshot belongs to another installation or CI run")
         if snapshot.get("artifact_hashes") != artifact_hashes(services):
             problems.append("generated artifacts differ from this job's snapshot")
-        tests = load_json(LOCAL_STATE / "test-results.json")
-        if tests.get("revision") != test_revision() or not tests.get("unchanged"):
-            problems.append("test revision differs from current inputs")
-        for name in services:
-            result = tests["suites"].get(name, {})
-            if result.get("status") != "passed":
-                problems.append(f"{name} has no passing suite")
-                continue
-            for key, suffix in (("junit", "junit.xml"), ("coverage", "coverage.json")):
-                report = QUALITY / f"{name}-{suffix}"
-                if not result.get(key) or report.is_symlink() or not report.is_file() or result[key] != file_digest(report):
-                    problems.append(f"{name} missing or changed {key}")
+        problems.extend(test_problems(services))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         problems.append(f"incomplete evidence ({exc})")
     return problems
@@ -271,8 +322,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--committed-only", action="store_true",
                         help="with --check: only artifacts reproducible from git (skip coverage and the semantic index)")
     parser.add_argument("--skip-index", action="store_true", help="with --check: do not check the semantic index")
+    parser.add_argument("--readiness", action="store_true", help="separate freshness, inventory and test evidence")
     parser.add_argument("--strict", action="store_true", help="require full fresh graphs, matching reports and local job snapshot")
     args = parser.parse_args(argv)
+    STAGES.clear()
+    if args.readiness:
+        if args.strict or args.skip_index or args.committed_only or args.stale or args.tests or args.services:
+            parser.error("--readiness reports all targets without running builds")
+        data = readiness(targets())
+        print(json.dumps(data,indent=2))
+        return 2 if data["freshness"]!="fresh" or data["analysis"]["gaps"] or data["tests"]["problems"] else 0
     if args.strict and (not args.check or args.committed_only or args.skip_index or args.services or args.tests or args.stale):
         parser.error("--strict requires --check with all targets and indexes")
     if args.strict:
@@ -320,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
                 _print(report)
                 stale = [n for n, i in report.items() if (i.get("state") or i.get("code_graph")) != "fresh"]
                 state = source_state(before)
-                snapshot = {**state, "refreshed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                snapshot = {**state, "job_identity":job_identity(), "stages":STAGES, "refreshed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                             "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
                             "refreshed": done, "semantic_index": _semantic_counts(),
                             "knowledge_base": _kb_counts(), "status": report}

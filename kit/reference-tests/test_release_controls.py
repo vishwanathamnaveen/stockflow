@@ -189,3 +189,35 @@ def test_approved_git_migration_preserves_disk_and_curated_changes(tmp_path):
     assert name not in git("ls-files") and path.read_text() == "{}"
     git("restore","--staged","--",name)
     assert name in git("ls-files") and curated.read_text()=="edited"
+
+
+def test_readiness_distinguishes_fresh_graphs_from_missing_tests(monkeypatch,tmp_path):
+    import discover
+    monkeypatch.setattr(refresh, "LOCAL_STATE",tmp_path)
+    monkeypatch.setattr(refresh,"status",lambda _:{"orders":{"code_graph":"fresh","coverage":"missing"}})
+    monkeypatch.setattr(discover,"plan",lambda _:{"findings":[]})
+    monkeypatch.setattr(discover,"check_registry",lambda *_:None)
+    result = refresh.readiness(["orders"])
+    assert result["freshness"]=="fresh" and result["tests"]["state"]=="incomplete"
+    monkeypatch.setenv("BROWNFIELD_JOB_ID","run-one")
+    first = refresh.job_identity()
+    monkeypatch.setenv("BROWNFIELD_JOB_ID","run-two")
+    assert refresh.job_identity()!=first
+
+
+def test_suite_readiness_rejects_changed_and_missing_reports(tmp_path, monkeypatch):
+    monkeypatch.setattr(refresh,"QUALITY",tmp_path)
+    monkeypatch.setattr(refresh,"LOCAL_STATE",tmp_path)
+    monkeypatch.setattr(refresh,"test_revision",lambda:{"inputs":"fixed"})
+    row = {"status":"passed"}
+    for k,suffix in [("coverage","coverage.json"),("junit","junit.xml")]:
+        p = tmp_path/("svc-"+suffix)
+        p.write_text("report")
+        row[k] = common.file_digest(p)
+    (tmp_path/"test-results.json").write_text(json.dumps(dict(suites={"svc":row},unchanged=True,
+                                                              revision={"inputs":"fixed"})))
+    assert not refresh.test_problems(["svc"])
+    assert refresh.test_problems(["svc","absent"])
+    (tmp_path/"svc-junit.xml").write_text("changed")
+    (tmp_path/"svc-coverage.json").unlink()
+    assert len(refresh.test_problems(["svc"]))==2
