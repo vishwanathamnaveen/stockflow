@@ -210,3 +210,5 @@ fails), index files replaced atomically. Without git, artifacts record a content
 ### Checking discovery suggestions
 
 Discovery keeps the file and line for repeated labels such as `index.save`. An ambiguous semantic match cannot select several files automatically. Up to five inspection suggestions share one budget. At most two point to file-qualified static API callers, handlers or MyBatis XML statements from the current service graph. The remaining slots use uncommon calls, admitted results sharing two leading file name words and underrepresented targets. A shared name is a hint. Verify the behavior at the cited location before confirming a seed. Explicit seeds stay under the caller's control. This reuses the current search pool without a second embedding query.
+
+When only one-word name matches remain and three direct code hits in at least two files agree on two other task words, discovery checks whether the search corroborated any matched file. If none did, it sets those names aside and asks for a confirmed seed. This can leave the proposed impact empty until the seed is confirmed. Explicit seeds bypass this check.

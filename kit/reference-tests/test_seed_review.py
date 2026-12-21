@@ -111,3 +111,18 @@ def test_graph_leads_use_exact_files_and_share_existing_budget():
     row["method_file"] = None
     edge["evidence"] = ["runtime"]
     assert not manifest.linked_review(g, [client, mapper], [], [])
+
+
+def test_conflicting_phrase_blocks_only_uncorroborated_word_matches():
+    seed = common.Symbol("web", "Catalog.java", "Catalog.list", "method", 1, 2)
+    evidence = {"matched": "task word 'listing'"}
+    seeds = dict(symbols=[seed], evidence=[evidence], identifiers=[], local_identifiers=[])
+    hits = [dict(file=f"{i}.java", rank=i, symbol=f"OrderHistory.find{i}", via="code query")
+            for i in range(3)]
+    words = ["order", "history", "listing"]
+    assert manifest.weak_seed_conflict(seeds, hits, words)
+    assert not manifest.weak_seed_conflict(seeds, hits, ["history"])
+    assert not manifest.weak_seed_conflict(seeds, [hits[0]] * 3, words)
+    assert not manifest.weak_seed_conflict(seeds, hits + [dict(hits[0], file=seed.file)], words)
+    assert not manifest.weak_seed_conflict(dict(seeds, identifiers=["list"]), hits, words)
+    assert not manifest.weak_seed_conflict(dict(seeds, evidence=[{"matched": "task API /catalog"}]), hits, words)

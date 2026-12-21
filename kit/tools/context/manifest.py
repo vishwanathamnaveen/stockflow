@@ -1224,11 +1224,11 @@ def candidate_symbols(index, candidate):
     return found if len(found) == 1 else []
 
 
-def linked_review(graph, candidates, seeds, previous):
+def linked_review(graph, candidates, seeds, previous, review_hits=()):
     """Use only existing, file-qualified bindings. Do not traverse the repository or add seeds."""
     anchors = {(s.service, s.file, s.name) for s in seeds}
     anchors.update((c["service"], c["file"], c["symbol"].split(".")[-1])
-                   for c in candidates[:4] if c.get("file") and not seeds)
+                   for c in [*candidates[:4], *review_hits] if c.get("file") and not seeds)
     seen = {s.file for s in seeds} | {c.get("file") for c in candidates}
     leads = []
 
@@ -1256,6 +1256,22 @@ def linked_review(graph, candidates, seeds, previous):
         if row.get("method_file") and (row["service"], row["method_file"], method) in anchors:
             suggest(row["service"], row["location"].split("#")[0], method, "mapper XML")
     return (leads + [p for p in previous if p["file"] not in seen])[:5]
+
+
+def weak_seed_conflict(seeds, candidates, words):
+    """Don't fan out from one word when three independent code hits agree on a different task phrase."""
+    top = candidates[:3]
+    if (len(top) < 3 or not seeds["symbols"] or seeds["identifiers"] or seeds["local_identifiers"]
+            or not seeds["evidence"] or not all(e["matched"].startswith(WORD_MATCH) for e in seeds["evidence"])
+            or any(not c["via"].startswith("code ") for c in top)):
+        return False
+    files = {c["file"] for c in top if c.get("file")}
+    if len(files) < 2 or len({c["rank"] for c in top}) < 3:
+        return False
+    if any(s.file == c.get("file") for s in seeds["symbols"] for c in candidates):
+        return False
+    shared = set(words).intersection(*(split_words(c["symbol"]) for c in top))
+    return len(shared) >= 2 and all(not shared.issubset(split_words(s.label())) for s in seeds["symbols"])
 
 
 def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str | None:
@@ -1324,6 +1340,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         seeds["symbols"], seeds["evidence"], seeds["unconfirmed"] = confirm_with_semantic(
             seeds["symbols"], seeds["evidence"], [candidate_symbols(index, c) for c in local], [c["score"] for c in local],
             float((cfg.get("semantic") or {}).get("confirm_band", CONFIRM_BAND)))
+    disputed = not explicit and weak_seed_conflict(seeds, candidates, terms["words"])
+    if disputed:
+        seeds["unconfirmed"].extend(seeds["evidence"])
+        seeds["symbols"], seeds["evidence"], seeds["name_matches"] = [], [], 0
     if not explicit and candidates and seeds["symbols"]:
         # The code a task's endpoints execute (graphify call edges from the routes it names) is where it lands when
         # the semantic search ranks it too: two independent signals, at or above min_dense_score.
@@ -1378,7 +1398,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         previous = semantic_trace.get("review_only", [])
         if strong:
             previous = [p for p in previous if not p.get("reason")]
-        leads = linked_review(graph, candidates, strong, previous)
+        # On disagreement, inspect actual routes for corroborating review hits, never infer a route by name.
+        anchors = [c for c in previous if c.get("score") and
+                   len(set(terms["words"]).intersection(split_words(c["symbol"]))) >= 2] if disputed else []
+        leads = linked_review(graph, candidates, strong, previous, anchors)
         if leads:
             semantic_trace["review_only"] = leads
         else:
@@ -1776,7 +1799,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "minor", "key": f"new_query_param:{q}",
                          "text": f"new query parameter `{q}` on {', '.join(a['id'] for a in apis) or 'the endpoint'}: additive "
                                  "API contract change; define type, validation and default, then regenerate contracts/openapi"})
-    if not seeds["symbols"] and not seeds["identifiers"]:
+    if disputed:
+        unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "blocking", "key": "seed_phrase_conflict",
+                         "text": "One-word matches conflict with the top code hits. Inspect the cited files and confirm with --seed."})
+    elif not seeds["symbols"] and not seeds["identifiers"]:
         unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "blocking", "key": "unmapped_task",
                          "text": "task could not be mapped to any code symbol in the code graph; name the symbols/fields "
                                  "involved (re-run with --seed)"})
