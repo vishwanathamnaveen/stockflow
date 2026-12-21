@@ -179,3 +179,21 @@ def test_c6_a_folder_with_an_evaluation_file_keeps_it(tmp_path, monkeypatch):
     (folder / "evaluation.md").write_text("old", encoding="utf-8")
     assert evaluate.write_evaluation("CR-1", evaluate.evaluate_change("CR-1", SUCCESS)) == folder / "evaluation.md"
     assert "generated:evaluation" not in (folder / "change.md").read_text(encoding="utf-8")
+
+
+def test_new_consumer_in_existing_file_and_actual_scope_drift():
+    edge = dict(type="rest", source="ui", target="orders", api="orders:GET /orders", client="list",
+                location="src/list.ts:20", evidence=["static"])
+    prior = {"files": ["src/list.ts"], "revision": 3}
+    before = {"revision": 3, "files": {"src/list.ts": "old"},
+              "dependencies": manifest.dependency_counts({"edges": [edge]})}
+    moved = dict(edge, location="src/list.ts:40")
+    current = {"src/list.ts": "new"}
+    assert not manifest.scope_drift(prior, {"edges": [moved]}, before, current)
+    drift = manifest.scope_drift(prior, {"edges": [moved, dict(edge, client="export")]},
+                                 before, {**current, "src/outside.ts": "added"})
+    assert "export" in drift["added_dependencies"][0]
+    assert drift["unplanned_edits"] == ["src/outside.ts"]
+    assert "added_dependencies" in manifest.scope_drift(prior, {"edges": [edge, moved]}, before, current)
+    assert "removed_dependencies" in manifest.scope_drift(prior, {}, before, current)
+    assert "baseline" in manifest.scope_drift(prior, {}, {}, current)

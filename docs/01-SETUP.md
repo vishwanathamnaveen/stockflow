@@ -41,9 +41,9 @@ What it does:
 | Action | Files |
 |---|---|
 | copy (kit-owned) | `.claude/**`, `tools/context/**`, `scripts/{_paths,graphify_all,run_tests,intake-safety-scan}.py`, `tools/context/reference-tests/`, `docs/context-engine/starter-kit/` (these guides; excluded from the knowledge index) |
-| copy only if missing | `config/services.yaml`, `config/conventions.yaml`, `contracts/events.yaml`, `docs/business-rules.md`, `.graphifyignore`, `knowledge/`; Python repos also `pytest.ini`, `.coveragerc` |
+| copy only if missing | `config/services.yaml`, `config/conventions.yaml`, `contracts/events.yaml`, `docs/business-rules.md`, `.graphifyignore`, `knowledge/` |
 | copy (toolchain) | `tools/context/requirements.txt`, `tools/context/constraints.txt` (the lock), `scripts/setup_toolchain.py` |
-| append missing lines | `.gitignore` (generated artifacts); Python repos: `requirements.txt` (toolchain block; your existing pins are kept and reported) |
+| append missing lines | `.gitignore` (generated artifacts) |
 | append a section | `CLAUDE.md` (the brownfield flow, so every session knows it) |
 | stamp | `.claude/brownfield-kit.json` (kit version) |
 
@@ -117,8 +117,7 @@ uv pip check --python $py
 With pip instead of uv: `py -3.12 -m venv .venv-context`, then the same two installs as
 `& $py -m pip install --no-deps "torch==<torch version>" --index-url https://download.pytorch.org/whl/cpu` and
 `& $py -m pip install -r "$env:TEMP\bf-requirements.txt" -c tools\context\constraints.txt`. The result is identical;
-pip is slower and backtracks for a long time on a conflict. Python repos sharing their own `requirements.txt` and
-deep repo paths are handled by the script only: use it there. Never `pip install -r` without `-c` (the lock).
+pip is slower and backtracks for a long time on a conflict. Use the setup script for deep repository paths. Keep application dependencies in the application environment. Never `pip install -r` without `-c` (the lock).
 
 Every later command, and every agent, must use this same `python`. The service's build tool (for `test_command`)
 must work from the same shell; behind a TLS-inspecting proxy the JDK / npm / NuGet may need the company root CA (see
@@ -154,8 +153,8 @@ The context-bootstrap-agent does the following:
 3. **Gate 1, you**: confirm module groups, deployment evidence, source folders, per-target test commands,
    coverage reports and QA locations. Review related descriptions together and keep target-specific exceptions.
    Descriptions feed the semantic index: the installer took each from the repository (build file, OpenAPI file,
-   README); correct one here if it is wrong, and never let the agent guess one. Owners come from `CODEOWNERS`; an
-   empty owner blocks nothing, and the approver of a `guarded` change names who signs for that service.
+   README); correct one here if it is wrong, and never let the agent guess one. Owners come from `CODEOWNERS`; a
+   missing or placeholder owner blocks strict CI. Configure the actual service owner before release.
 4. **Scaffold** missing inputs only, and set `brownfield.layout` in `.claude/config.yaml`.
 5. **First build**, stopping at the first failure:
 
@@ -212,13 +211,31 @@ After filling gaps, run `/refresh-context` (or `python tools/context/refresh.py 
   this repo. Without one, consumers outside the repo are "not ruled out", never "proven absent". It must be a
   repo-relative YAML/JSON export with a top-level `boundary:` (for example "prod API gateway, all regions") and
   optionally `as_of:`. Remote URLs are not fetched. A missing file, or one without a boundary, proves nothing.
-- Commit the setup (`.claude/`, `tools/`, `scripts/`, `config/`, `**/graphify-out/graph.json`,
-  `graphs/service-graph.json`), so the whole team and CI share the same graphs. The graph viewers
-  (`graphify-out/graph.html`, `GRAPH_TREE.html`, `*-callflow.html`) and graphify's Markdown wiki
-  (`graphify-out/wiki/`) are git-ignored: `scripts/graphify_all.py` rebuilds them on every refresh. In a repository that already tracks them, stop tracking once with
-  `git rm --cached "**/graphify-out/graph.html" "**/graphify-out/GRAPH_TREE.html" "**/graphify-out/*-callflow.html"`.
-  Then add
-  `python tools/context/refresh.py --check --committed-only` to CI.
+### Clean checkout and CI
+
+Track source, tests, the reviewed registry, contracts, tooling, human narratives and configuration. Rebuild generated graphs locally. Keep reviewed community names in `config/communities.yaml`. After a successful refresh, run `python scripts/graphify_all.py --viewers` only when the extra HTML and Graphify wiki exports are needed.
+
+Run each branch in its own checkout. Use an ephemeral, unprivileged runner with no deployment credentials. Registry commands and build scripts execute application code. Review changes to them and to CI independently before allowing any privileged job. The runner policy and protected merge checks must be maintained outside the change being tested. Use a clean checkout without restored generated outputs, with the approved tool environment and local model already available.
+
+```sh
+python tools/context/discover.py --check
+python scripts/setup_toolchain.py --check
+python tools/context/refresh.py --stale --tests
+python tools/context/refresh.py --check --strict
+```
+
+Stop on the first nonzero result. Use `--venv <path>` with setup if the same approved Python environment is installed outside the checkout. Keep writable indexes, test reports and snapshots local to one checkout. Never copy them between clients. When a worktree moves, run the full sequence again. The Graphify root can be relative or absolute. An outdated absolute root forces extraction.
+
+- A discovery-only refresh uses `--stale`. Adding `--tests` requests every registered suite. A named subset can still run independently. A subset does not certify the whole checkout.
+- External commands require a `junit` file pattern relative to the service directory. Configure a runner that emits JUnit XML with executed cases. Some generated command suggestions need a reporter added. For example, a Python application can run its own interpreter with `-m pytest --junitxml=reports/tests.xml --cov=app --cov-report=json:reports/coverage.json`. Declare `junit: reports/tests.xml` and `coverage: {format: coverage-py, path: reports/coverage.json}`. The local Python fallback uses the kit's test configuration under `tools/context/`. Legacy root files and previously appended dependency blocks require manual comparison with the pre-install revision.
+- Strict mode checks registry drift, owners, checkout and input identity, suite outcomes, report digests, graph and index files, then freshness. Its local snapshot detects change after creation. It cannot authenticate an untrusted writer that controls the snapshot or replace a protected CI decision. `--committed-only` is a diagnostic for older repositories.
+- After implementing an approved task, run `python tools/context/manifest.py --verify-scope TASK_ID` against the original reviewed artifacts. The change folder holds `baseline.json` with product hashes and static dependencies. New or removed HTTP clients, topic bindings and mapper table operations require review even within a previously approved file. Exit 4 means stop, investigate, amend the affected scope and obtain fresh approval. Refresh stale inputs first. Recreate legacy plans missing a baseline before execution. Preserve the original baseline and compare any amendment against it in review. The local check cannot prove who approved a change.
+
+### Existing repositories
+
+Run `python tools/context/discover.py --git-inventory` before migrating. Save the result outside the checkout. Review each Git root separately, including nested repositories, submodules and linked worktrees. The inventory lists generated and uncertain paths, status codes, bytes and a Git history estimate for graph paths. Check for operations, conflicts, staged changes and refresh locks. An ignore rule does not untrack a file.
+
+Prove clean CI first. After reviewing each path and protecting hand-maintained labels, use `git rm --cached -- "exact/path/to/graph.json"` only on approved generated files. Check `git diff --cached --name-status` and verify the local file remains. Restore the index before commit with `git restore --staged -- "exact/path/to/graph.json"`. Roll back a committed migration by reverting the reviewed ignore and CI change together and rebuilding. Coordinate branches before switching between tracked and ignored outputs. No history rewrite is needed.
 
 ## 6. First change request
 

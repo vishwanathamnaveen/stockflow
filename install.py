@@ -10,9 +10,7 @@ Never overwrites a file the target already has, except kit-owned files with --up
 any `pip install`. Writes nothing outside <target-repo>. Does not run git.
 
 Any language: the tools run on Python, the code they read can be Java, Kotlin, C#, TypeScript, JavaScript, Go, Ruby,
-PHP, Rust, Scala, Swift, Groovy, C/C++ or Python. The installer reports the languages it finds; Python-only scaffold
-(pytest.ini, .coveragerc) is installed only into Python repos, and
-the toolchain requirements go to tools/context/requirements.txt (appended to requirements.txt only in Python repos).
+PHP, Rust, Scala, Swift, Groovy, C/C++ or Python. The installer reports the languages it finds; The kit keeps its Python test configuration and dependencies under tools/context/.
 
 The target is just the application folder: a repository or not (git is optional), one service or a folder of
 many (services, shared library, QA test cases side by side). The layout is discovered from build files and folders
@@ -31,7 +29,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-KIT_VERSION = "2.15.0"
+KIT_VERSION = "2.16.0-dev"
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
 SKIP = {"__pycache__", ".pytest_cache"}
@@ -118,6 +116,8 @@ class Plan:
             return
         elif owned and self.upgrade and rel not in NEVER_OVERWRITE:
             self.note("upgrade", rel)
+            if self.apply:
+                print(f"Replacing kit-owned file {rel}", flush=True)
         elif rel in NEVER_OVERWRITE:
             # repo-specific once installed (the layout is written into it): --upgrade does not replace it either
             self.note("keep (yours)", rel)
@@ -144,33 +144,15 @@ class Plan:
             dst.write_text(text, encoding="utf-8")
 
 
-def package_name(line: str) -> str | None:
-    line = line.split("#")[0].strip()
-    if not line or line.startswith("-"):
-        return None
-    return re.split(r"[=<>!~\[; ]", line, maxsplit=1)[0].lower().replace("_", "-")
-
-
-def install_requirements(plan: Plan, python_repo: bool) -> None:
-    """The toolchain pins always go to tools/context/requirements.txt (kit-owned). A Python repo also gets them in
-    its requirements.txt (one environment for app and tools); other repos keep the tools' environment separate.
-    The lock (every transitive version verified together) is applied by scripts/setup_toolchain.py."""
+def install_requirements(plan: Plan) -> None:
+    """Keep the application dependency resolver and native test defaults untouched."""
     plan.copy(SCAFFOLD / "requirements-context.txt", "tools/context/requirements.txt", owned=True)
     plan.copy(SCAFFOLD / "constraints-context.txt", "tools/context/constraints.txt", owned=True)
-    if not python_repo:
-        return
-    src = (SCAFFOLD / "requirements-context.txt").read_text(encoding="utf-8").splitlines()
-    dst = plan.target / "requirements.txt"
-    existing = dst.read_text(encoding="utf-8").splitlines() if dst.exists() else []
-    have = {package_name(l) for l in existing} | {l.strip() for l in existing}
-    wanted = [l for l in src if (package_name(l) and package_name(l) not in have)
-              or (l.startswith("--extra-index-url") and l.strip() not in have)]
-    if wanted:
-        plan.append_lines("requirements.txt", wanted, "# --- brownfield context engine (starter kit)")
-    pinned_elsewhere = [package_name(l) for l in src if package_name(l) and package_name(l) in have
-                        and l.strip() not in {e.strip() for e in existing}]
-    if pinned_elsewhere:
-        plan.note("check pins (kept yours)", "requirements.txt: " + ", ".join(sorted(set(pinned_elsewhere))))
+    for name in sorted(PYTHON_ONLY):
+        plan.copy(SCAFFOLD / name, f"tools/context/{name}", owned=True)
+    old = plan.target / "requirements.txt"
+    if old.exists() and "# --- brownfield context engine (starter kit)" in old.read_text(encoding="utf-8", errors="replace"):
+        plan.note("review legacy pins", "requirements.txt (preserved, compare with the pre-install version)")
 
 
 def install_claude_md(plan: Plan) -> None:
@@ -238,6 +220,9 @@ def install_settings(plan: Plan) -> None:
 
 
 def stamp(plan: Plan) -> None:
+    if any(action == "keep (differs)" for action, _ in plan.rows):
+        plan.note("incomplete upgrade", "review differing kit files before recording this version")
+        return
     digest = hashlib.sha1()
     for src_root, _ in OWNED:
         for path in files_under(src_root):
@@ -263,6 +248,7 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="write files (default: dry run)")
     parser.add_argument("--upgrade", action="store_true", help="overwrite kit-owned files that differ")
     parser.add_argument("--no-discover", action="store_true", help="do not write the discovered layout")
+    parser.add_argument("--no-dashboard", action="store_true", help="leave optional Node dashboard settings untouched")
     args = parser.parse_args()
     target = args.target.resolve()
     if not target.is_dir():
@@ -275,9 +261,6 @@ def main() -> int:
 
     languages, builds = detect(target)
     layout = discover.plan(target)            # services, shared library, tests, QA, rules: from the folder alone
-    found = layout["services"] + ([{"language": "python"}] if layout["common"] and layout["common"].get("package")
-                                  and (target / layout["common"]["path"] / layout["common"]["package"] / "__init__.py").exists() else [])
-    python_repo = any(s.get("language") == "python" for s in found) or (not found and "python" in languages)
     plan = Plan(target, args.apply, args.upgrade)
     for src_root, dst_root in OWNED:
         for path in files_under(src_root):
@@ -292,14 +275,20 @@ def main() -> int:
                 (target / rel_path).unlink()
     for path in files_under(SCAFFOLD):
         rel_path = path.relative_to(SCAFFOLD).as_posix()
-        if path.name in SCAFFOLD_SPECIAL or (rel_path in PYTHON_ONLY and not python_repo):
+        if path.name in SCAFFOLD_SPECIAL or rel_path in PYTHON_ONLY:
             continue
         plan.copy(path, rel_path, owned=False)
-    plan.append_lines(".gitignore", (SCAFFOLD / "gitignore-snippet.txt").read_text(encoding="utf-8").splitlines(),
+    ignore = (SCAFFOLD / "gitignore-snippet.txt").read_text(encoding="utf-8").splitlines()
+    # Never hide a pre-existing hand-edited label file on migration.
+    if any(target.rglob("graphify-out/.graphify_labels.json")):
+        ignore = [line for line in ignore if ".graphify_labels" not in line]
+        plan.note("review labels", "keep curated names in config/communities.yaml before ignoring generated labels")
+    plan.append_lines(".gitignore", ignore,
                       "# --- brownfield context engine (starter kit)")
-    install_requirements(plan, python_repo)
+    install_requirements(plan)
     install_claude_md(plan)
-    install_settings(plan)
+    if not args.no_dashboard:
+        install_settings(plan)
     stamp(plan)
 
     width = max((len(a) for a, _ in plan.rows), default=0)
@@ -326,8 +315,7 @@ def main() -> int:
         print("what the engine reads:\n" + "\n".join(coverage(languages))
               + "\n  SQL (.sql)  tables, procedures, triggers and their links (graphify [sql]), joined to entities and to SQL in code"
               + "\n  not indexed as code: shell, HTML and other templates, infrastructure files, other languages")
-    if not python_repo:
-        print("toolchain: python scripts/setup_toolchain.py (creates .venv-context, installs the locked versions, "
+    print("toolchain: python scripts/setup_toolchain.py (creates .venv-context, installs the locked versions, "
               "fetches the model; the tools need Python 3.12, the code can stay in any language)")
     print("\n" + discover.report(layout))
     if not args.apply:

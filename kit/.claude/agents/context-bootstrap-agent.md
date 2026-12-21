@@ -32,7 +32,7 @@ and reports.
 - Layout inputs (created **only** when missing, minimal and valid, listed in the audit):
   `config/services.yaml`, `contracts/events.yaml`, `docs/business-rules.md` (header row only, unless the repo already
   has a rules file: point `brownfield.business_rules.files` at it instead), `.graphifyignore`, `.gitignore` entries,
-  `knowledge/`; Python repos only: `pytest.ini`, `.coveragerc`
+  `knowledge/`
 - `.claude/config.yaml` `brownfield:` block (copied from the kit's `.claude/config.yaml`, which is the only file that has
   it; leave `enabled_services: []`, which restricts nothing)
 - Built artifacts: `<services_root>/<svc>/graphify-out/graph.json` (+ the shared library when present, overall `graphify-out/`),
@@ -46,7 +46,7 @@ The tools assume this layout. Map the repo onto it before building anything.
 | Path | Read by | Required | If missing |
 |---|---|---|---|
 | `tools/context/*.py`, `scripts/{_paths,graphify_all,run_tests,intake-safety-scan}.py` | everything | yes | STOP: copy from the kit unchanged |
-| toolchain: `tools/context/requirements.txt` (graphifyy + tree-sitter grammars, faiss-cpu, sentence-transformers, torch CPU, PyYAML, pytest, pypdf, openpyxl) | a human runs `python scripts/setup_toolchain.py` (lock: `tools/context/constraints.txt`); the agent runs `--check` | yes | Python repos also have the block in `requirements.txt`; other repos use a separate tools venv (`.venv-context`) |
+| toolchain: `tools/context/requirements.txt` (graphifyy + tree-sitter grammars, faiss-cpu, sentence-transformers, torch CPU, PyYAML, pytest, pypdf, openpyxl) | a human runs `python scripts/setup_toolchain.py` (lock: `tools/context/constraints.txt`); the agent runs `--check` | yes | Keep all tooling in `.venv-context` |
 | `config/services.yaml` → `services: {<name>: {path, package, owner, description, test_command, coverage, conventions}}` | every tool | yes | **propose** from disk (step 2); human confirms (gate 1) |
 | each service folder (`path`, default `<services_root>/<name>`) with its source (`package`) and tests | graphify, enrichment, tests | yes | map the repo with the recipes in `docs/context-engine/starter-kit/LAYOUT-RECIPES.md`; never move files to fit the kit |
 | `brownfield.layout` in `.claude/config.yaml`: `services_root` (default `services`; `"."` with per-service `path:`), `common_root` (`null` = no shared library), `common_package`, `exclude` | every tool | yes | set from the layout plan; a shared library becomes the extra target `common` |
@@ -157,7 +157,7 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
 | `graphify is not installed` | wrong interpreter / venv | use the environment `setup_toolchain.py` built (`.venv-context`, or the one it named) |
 | `KeyError` on a service in `services.yaml` | registry name ≠ folder, or `package` wrong | correct the registry (re-confirm with human) |
 | graphify FAIL on `common` / `set brownfield.layout.common_package` | `common_root` points at a missing dir or holds several packages | set `common_root: null` or `common_package` |
-| `pytest: error: ... -c` | `pytest.ini` / `.coveragerc` missing (Python services) | scaffold them |
+| `pytest: error: ... -c` | `pytest.ini` / `.coveragerc` missing under `tools/context/` | reinstall the kit |
 | `skipped: no test_command` | non-Python service without a declared test command | propose one (step 2), human confirms |
 | `no coverage report written by this run` | report path wrong, or the coverage plugin did not run | fix `coverage.path` / the command; an older report is never reused |
 | `unmatched report paths` in the coverage meta | report paths do not end in the service's source paths | check `package` / `path`; generated sources can be excluded |

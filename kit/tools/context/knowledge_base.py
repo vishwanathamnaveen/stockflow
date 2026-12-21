@@ -39,7 +39,7 @@ from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (GRAPHS, KB_SUFFIXES, ROOT, brownfield_config, data_digest, file_digest, head_commit,  # noqa: E402
+from common import (load_faiss, GRAPHS, KB_SUFFIXES, ROOT, brownfield_config, data_digest, file_digest, head_commit,  # noqa: E402
                     is_generated_output, kb_roots, load_json, rel, write_atomic)
 
 KB_DIR = GRAPHS / "kb"
@@ -309,7 +309,7 @@ def build(full: bool = False) -> dict:
     vec_bytes = buf.getvalue()
     index_bytes = b""
     if chunks:
-        import faiss
+        faiss = load_faiss()
         index = faiss.IndexFlatIP(vectors.shape[1])
         index.add(vectors)
         index_bytes = faiss.serialize_index(index).tobytes()
@@ -345,7 +345,7 @@ def available() -> bool:
 
 
 def _read_consistent():
-    import faiss
+    faiss = load_faiss()
     import numpy as np
     import semantic_index
     meta_path, chunks_path, _, index_path = _paths()

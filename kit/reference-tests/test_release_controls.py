@@ -1,0 +1,104 @@
+"""Offline checks of the installer-independent CI and inventory boundaries."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+import common
+import git_inventory
+import refresh
+
+HERE = Path(__file__).resolve()
+APP = next(p for p in HERE.parents if (p / "scripts/run_tests.py").exists())
+sys.path.insert(0, str(APP / "scripts"))
+import run_tests as runner  # noqa: E402
+
+
+def test_mixed_suite_and_old_reports_cannot_pass(tmp_path, monkeypatch):
+    suite = {"dir": tmp_path, "cfg": {"test_command": "fixture", "junit": "result.xml"}}
+    skipped = {"dir": tmp_path, "cfg": {}}
+    for key, value in {"ROOT": tmp_path, "LOCAL_STATE": tmp_path / "context", "QUALITY": tmp_path / "quality",
+                       "test_revision": lambda: {"inputs": "fixed"}, "is_python": lambda *_: False,
+                       "suites": lambda: {"one": suite, "two": skipped}}.items():
+        monkeypatch.setattr(runner, key, value)
+    xml = tmp_path / "result.xml"
+
+    def run(*args, **kwargs):
+        xml.write_text('<testsuite><testcase name="ok"/></testsuite>')
+        return 0
+
+    monkeypatch.setattr(runner.subprocess, "call", run)
+    assert runner.main([]) == 1
+    results = json.loads((runner.LOCAL_STATE / "test-results.json").read_text())
+    assert results["suites"]["one"]["status"] == "passed"
+    assert results["suites"]["two"]["status"] == "skipped"
+    monkeypatch.setattr(runner.subprocess, "call", lambda *a, **kw: 0)
+    assert runner.main(["one"]) == 1
+    assert not (runner.QUALITY / "one-junit.xml").exists()
+
+
+@pytest.mark.parametrize("body", ["", "<testcase><skipped/></testcase>", "<testcase><error/></testcase>",
+                                  "<testcase><failure/></testcase>"])
+def test_empty_skipped_or_failed_junit_blocks(tmp_path, body):
+    xml = tmp_path / "tests.xml"
+    xml.write_text(f"<testsuite>{body}</testsuite>")
+    assert not runner.junit_result([xml])
+
+
+def test_checkout_marker_resolves_relative_to_service(tmp_path):
+    marker = tmp_path / "graphify-out/.graphify_root"
+    marker.parent.mkdir()
+    for value in (".", str(tmp_path.resolve())):
+        marker.write_text(value)
+        assert common.graph_root_matches(tmp_path)
+    marker.write_text(str(tmp_path.parent))
+    assert not common.graph_root_matches(tmp_path)
+
+
+def test_strict_cannot_skip_inputs(monkeypatch):
+    monkeypatch.setattr(refresh, "targets", lambda: ["svc"])
+    for args in (["--strict"], ["--check", "--strict", "--skip-index"],
+                 ["--check", "--strict", "--committed-only"], ["--check", "--strict", "svc"]):
+        with pytest.raises(SystemExit) as exc:
+            refresh.main(args)
+        assert exc.value.code == 2
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="Git optional")
+def test_read_only_inventory_separates_custom_files_and_nested_roots(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    git("init", "-q")
+    graph = tmp_path / "custom dir/graphify-out"
+    graph.mkdir(parents=True)
+    (graph / "graph.json").write_text("{}")
+    (graph / "manual.md").write_text("preserve")
+    (tmp_path / ".gitignore").write_text("*.html\n")
+    (graph / "graph.html").write_text("viewer")
+    git("add", ".")
+    git("init", "-q", "nested")
+    idx = tmp_path / ".git/index"
+    before = idx.read_bytes(), idx.stat().st_mtime_ns
+    root, nested = git_inventory.roots(tmp_path)
+    assert before == (idx.read_bytes(), idx.stat().st_mtime_ns)
+    assert nested["root"] == str(tmp_path / "nested")
+    rows = {Path(f["path"]).name: f for f in root["files"]}
+    assert rows["graph.json"]["tracked"] and rows["graph.json"]["kind"] == "generated"
+    assert rows["graph.html"]["status"] == "!!"
+    assert rows["manual.md"]["kind"] == "review"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node dashboard optional")
+def test_metrics_omit_prompt_tool_inputs_and_subagent_descriptions():
+    source = """
+    import { toRecord, emptyTotals } from './.claude/hooks/lib/token-usage.mjs';
+    import { htmlReport } from './.claude/hooks/lib/token-report-html.mjs';
+    const marker = "SYNTHETIC_PRIVATE_123";
+    const raw = { sessionId:"fixture", models:[], project:marker, transcriptPath:marker, totals:emptyTotals(),
+      prompts:[{index:1, promptId:marker, command:marker, text:marker, models:[], totals:emptyTotals(),
+        subagents:[{description:marker, agentType:marker, ...emptyTotals()}], steps:[{tools:["Read"],label:marker,...emptyTotals()}]}]};
+    if ([JSON.stringify(toRecord(raw)),htmlReport([raw])].some(out=>out.includes(marker))) process.exit(1);
+    """
+    subprocess.run(["node", "--input-type=module", "-e", source], cwd=APP, check=True)

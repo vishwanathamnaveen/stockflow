@@ -173,18 +173,22 @@ service is registered yet). From then on, changes to that code start with `/buil
 
 ## Token dashboard
 
-The installer wires two Claude Code features into `.claude/settings.json`, merging them with any settings already
+Pass `--no-dashboard` to leave existing dashboard settings untouched. By default the installer wires two Claude Code features into `.claude/settings.json`, merging them with any settings already
 there (both need Node.js):
 
 - **Status line:** tokens and cost for the current prompt and the session, live, in the Claude Code status bar.
 - **Stop / SessionEnd hook:** after each reply it records the session's exact token usage in
   `artifacts/metrics/token-usage/<session>.json` and rebuilds the dashboard `artifacts/metrics/token-report.html`
-  (per prompt, slash command, subagent and step). A one-line note in the chat shows the prompt's tokens and cost.
+  (per prompt number, subagent and step). A one-line note in the chat shows the prompt's tokens and cost.
 
 From the terminal (plain Node, costs no tokens): `node tools/token-report.mjs` (latest session),
-`--watch` (live), `--by-command`, `--sessions`, `--html`. Prices are in `.claude/token-pricing.json`; update it when
-Anthropic prices change. `artifacts/metrics/` is gitignored because it holds prompt text. Turn parts off with
+`--watch` (live), `--sessions`, `--html`. Prices are in `.claude/token-pricing.json`; update it when
+Anthropic prices change. Metrics omit prompt text, command strings, tool inputs, subagent descriptions and transcript paths. Existing raw files and source transcripts are unchanged. Review retention separately before sharing any output. Command rollups are unavailable for anonymized records. `artifacts/metrics/` stays local. Turn parts off with
 `TOKEN_METRICS_NOTE=0`, `TOKEN_METRICS_HTML=0`; `TOKEN_METRICS_DIR` moves the output.
+
+## Before release
+
+[Clean checkout and CI](docs/01-SETUP.md#clean-checkout-and-ci) covers Git inventory, independent test evidence, worktrees and rollback. Python dependencies and test settings live under `tools/context/`. Review native commands and configure JUnit XML and coverage before running the full test gate.
 
 ## Ground rules
 

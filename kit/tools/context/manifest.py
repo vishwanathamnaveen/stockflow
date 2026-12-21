@@ -28,7 +28,7 @@ import argparse
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
 
@@ -43,9 +43,9 @@ import test_cases as qa  # noqa: E402
 from common import (DEFAULT_CONFIG_FILES, WORKFLOW_POLICY_VERSION, config_entries, config_files,  # noqa: E402,F401
                     config_key_norm, config_readers, effective_workflow, file_digest, load_yaml, source_state, stricter)
 from common import (CHANGES, COMMON, has_git, product_files, CONTEXT_ENGINE_VERSION, GRAPHS, MEMORY, QUALITY, ROOT, Symbol, brownfield_config,  # noqa: E402
-                    build_config, build_config_hash, business_rule_id_pattern, git, handler_topics,
+                    build_config, build_config_hash, business_rule_id_pattern, git, handler_topics, source_state_files,
                     EVALUATION_SECTION, VERIFICATION_SECTION, put_section_block, section_body, is_test_path,
-                    head_commit, is_business_rule_file, knowledge_excluded, load_json, migration_markers,
+                    head_commit, graph_root_matches, is_business_rule_file, knowledge_excluded, load_json, migration_markers,
                     openapi_file, in_service, refresh_in_progress, registry, rel, route_of, service_dir, service_prefix, sql_catalog, sql_name, sql_reach, sql_table, sql_uses,
                     doc_paths, source_extensions, source_files, source_hashes, service_excludes, split_words,
                     symbol_index, test_case_sources)
@@ -370,6 +370,8 @@ def graph_freshness(service: str, *, include_local: bool = True) -> dict:
     path = base / "graphify-out" / "graph.json"
     if not path.exists():
         return {"code_graph": "missing", "rebuild": "graphify", "stale_files": []}
+    if include_local and not graph_root_matches(base):
+        return {"code_graph": "stale", "rebuild": "graphify", "stale_files": ["(checkout moved)"]}
     graph = load_json(path)
     built = graph.get("built_at_commit") or ""
     enrichment = (graph.get("graph") or {}).get("context_enrichment") or {}
@@ -1272,7 +1274,8 @@ def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str 
 
 def analyse(task: str, task_id: str, service: str | None, explicit: list[str], kind: str | None, mode: str,
             expansions: list[str] | None = None, semantic: str = "auto",
-            revision: int = 0, scope_changes: list | None = None, answers: dict | None = None) -> dict:
+            revision: int = 0, scope_changes: list | None = None, answers: dict | None = None,
+            input_hashes: dict | None = None) -> dict:
     cfg = brownfield_config()
     answers = answers or {}
     depth = int(cfg.get("transitive_depth", 3))
@@ -2087,7 +2090,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         "runtime_evidence": runtime,
         "memory": memory,
         "freshness": {**freshness, "service_graph_commit": graph.get("built_at_commit"), "build_config": build_config(),
-                      "source_state": source_state(),
+                      "source_state": source_state(input_hashes),
                       **({"knowledge_base": kb_state["state"]} if kb_state["state"] != "absent" else {})},
         "unknowns": unknowns,
         "conflicts": conflicts,
@@ -2266,10 +2269,11 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
         out.append(f"- semantic candidates (source `{m['seeds']['source']}`"
                    + (f", expansions: {'; '.join(m['seeds']['expansions'])}" if m["seeds"]["expansions"] else "") + "):")
         preview = m["seeds"]["semantic_candidates"]
-        if files and any(s["matched"].startswith(("task identifier ", "task API ")) for s in m["seeds"]["symbols"]):
+        if files:
             # Keep directly named methods visible and trim incidental matches in the discovery preview.
             named = {s["symbol"].split(".")[-1] for s in m["seeds"]["symbols"]}
-            preview = [c for n, c in enumerate(preview) if n < 3 or c["symbol"].split(".")[-1] in named]
+            exact = any(s["matched"].startswith(("task identifier ", "task API ")) for s in m["seeds"]["symbols"])
+            preview = [c for n, c in enumerate(preview) if n < (3 if exact else 5) or c["symbol"].split(".")[-1] in named]
             if len(preview) < len(m["seeds"]["semantic_candidates"]):
                 out.append("  - More candidates in the manifest")
         for c in preview:
@@ -2282,7 +2286,7 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
         for c in review:
             reason = c.get("reason") or c.get("call") or f"alternate hit {c['score']:.2f}"
             location = f" L{c['line']}" if c.get("line") else ""
-            if c.get("reason"):
+            if c.get("reason") and c["reason"] != "shared file name words":
                 location = f" `{c['file']}`" + location
             out.append(f"  - `{c['service']}:{c['symbol']}`{location} — {reason}")
     ss = m["seeds"].get("semantic_search") or {}
@@ -2544,7 +2548,38 @@ def task_text(text: str) -> str:
 _RISK_ORDER = ["low", "medium", "high", "critical"]
 
 
-def verify_scope(prior: dict, answers: dict | None = None) -> dict:
+def dependency_counts(graph: dict) -> dict:
+    """Compare static calls by identity and count. Moving a call down a line is harmless."""
+    facts = Counter()
+    for edge in graph.get("edges", []):
+        if edge["type"] not in ("rest", "calls_api", "publishes", "consumes"):
+            continue
+        if not set(edge.get("evidence", [])) & {"static", "contract", "config"}:
+            continue
+        path = (edge.get("location") or "").rsplit(":", 1)[0]
+        name = edge.get("client") or edge.get("symbol") or edge.get("handler") or ""
+        facts[f"{edge['type']} {edge['source']} {path} {name} -> {edge.get('api') or edge['target']}"] += 1
+    for row in graph.get("mapper_statements", []):
+        for action in ("reads", "writes"):
+            for table in row[action]:
+                facts[f"{row['location']} {action} {table}"] += 1
+    return dict(facts)
+
+
+def scope_drift(prior, graph, baseline, current):
+    """Compare real product edits and service dependencies even inside an already approved file."""
+    if not baseline or "dependencies" not in baseline or "files" not in baseline or baseline.get("revision") != prior.get("revision", 0):
+        return {"baseline": ["missing or wrong revision, regenerate and review the plan"]}
+    before = baseline["files"]
+    allowed = set(prior["files"]) | set(prior.get("supporting_files", []))
+    changed = {f for f in set(before) | set(current) if before.get(f) != current.get(f)}
+    outside = sorted(f for f in changed - allowed if not is_test_path(f))
+    old, new = Counter(baseline["dependencies"]), Counter(dependency_counts(graph))
+    return {key: value for key, value in (("unplanned_edits", outside),
+            ("added_dependencies", sorted(new - old)), ("removed_dependencies", sorted(old - new))) if value}
+
+
+def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None = None) -> dict:
     """Post-change scope check (rule 40.4): re-analyse the approved manifest's explicit seeds against the refreshed
     graphs. The code now contains the change, so readers, callers, consumers and gates it introduced become visible.
     Anything beyond the approved scope needs a scope-change request (--amend). Test files may always change.
@@ -2554,9 +2589,10 @@ def verify_scope(prior: dict, answers: dict | None = None) -> dict:
         raise ValueError("manifest records no explicit_seeds (built from lexical seeds only, or by an older engine); "
                          "re-run /build-context and confirm the seeds with --seed")
     task = prior["task"]
+    hashes = source_state_files()
     now = analyse(task["objective"], task["id"], prior["services"]["primary"], seeds, task.get("type"),
                   task.get("mode", "execute"), semantic="off", revision=prior.get("revision", 0),
-                  scope_changes=prior.get("scope_changes", []), answers=answers)
+                  scope_changes=prior.get("scope_changes", []), answers=answers, input_hashes=hashes)
 
     def scope_files(m: dict) -> set[str]:
         return set(m["files"]) | set(m.get("supporting_files") or [])
@@ -2565,7 +2601,8 @@ def verify_scope(prior: dict, answers: dict | None = None) -> dict:
         return set(m["services"]["must_change"]) | set(m["services"]["impacted"])
 
     def consumers(m: dict) -> set[str]:
-        return {f"{c['service']} via {c['via']}" for c in m["dependencies"]["cross_service"]}
+        return {f"{c['service']} via {c['via']} {c.get('client') or c.get('handler') or ''}".strip()
+                for c in m["dependencies"]["cross_service"]}
 
     def gates(m: dict) -> set[str]:
         return {g["gate"] for g in m["risk"].get("mandatory_gates", [])}
@@ -2582,6 +2619,12 @@ def verify_scope(prior: dict, answers: dict | None = None) -> dict:
         "workflow": (f"{approved_workflow} -> {now['workflow']['selected']}"
                      if stricter(approved_workflow, now["workflow"]["selected"]) != approved_workflow else None),
     }
+    if baseline is not None:
+        grew.update(scope_drift(prior, service_graph(), baseline, product_files(hashes)))
+        if now["freshness"]["code_graph"] != "fresh" or sg.freshness()["state"] != "fresh" or refresh_in_progress():
+            grew["freshness"] = ["refresh graphs and repeat verification"]
+        if now["seeds"].get("unresolved"):
+            grew["unresolved_seeds"] = [str(item) for item in now["seeds"]["unresolved"]]
     grew = {k: v for k, v in grew.items() if v}
     return {"task_id": task["id"], "within_scope": not grew, "grew": grew,
             "new_test_files": [f for f in added if "/tests/" in f],
@@ -2807,7 +2850,8 @@ def main() -> int:
         out = args.out or CHANGES / args.verify_scope
         prior = yaml.safe_load((out / "context-manifest.yaml").read_text(encoding="utf-8"))
         try:
-            result = verify_scope(prior, load_answers(out))
+            snapshot = out / "baseline.json"
+            result = verify_scope(prior, load_answers(out), load_json(snapshot) if snapshot.exists() else {})
         except ValueError as exc:
             parser.error(str(exc))
         where = write_scope_check(out, result)
@@ -2849,6 +2893,7 @@ def main() -> int:
 
 def _build(args, parser) -> int:
 
+    hashes = None if args.discover else source_state_files()
     revision, scope_changes = 0, []
     if args.amend:
         task_id = args.amend
@@ -2867,7 +2912,7 @@ def _build(args, parser) -> int:
             "added_seeds": added,
             "from": {"risk": prior["risk"]["level"], "workflow": effective_workflow(prior), "files": len(prior["files"])}}]
         manifest = analyse(task, task_id, service, explicit, kind, mode, args.expand, args.semantic, revision, scope_changes,
-                           answers=load_answers(out))
+                           answers=load_answers(out), input_hashes=hashes)
         if prior.get("builder_notes"):   # keep the agent's escalation: an amend must never relax the workflow
             manifest["builder_notes"] = {**prior["builder_notes"], "carried_from_revision": revision - 1}
         scope_changes[-1]["to"] = {"risk": manifest["risk"]["level"], "workflow": manifest["workflow"]["selected"],
@@ -2878,17 +2923,19 @@ def _build(args, parser) -> int:
         task_id = args.id or f"CR-{date.today():%Y%m%d}-{slug}"
         out = args.out or CHANGES / task_id
         manifest = analyse(task, task_id, args.service, args.seed, args.type, args.mode, args.expand, args.semantic,
-                           answers=load_answers(out))
+                           answers=load_answers(out), input_hashes=hashes)
     if args.discover:      # the analysis of a full run, reported instead of written: no folder, baseline or documents
         print(discovery_report(manifest))
         return 0
     out.mkdir(parents=True, exist_ok=True)
     baseline = out / "baseline.json"
-    # Without a git commit to diff against, the files a change touched are found from a content snapshot taken when
-    # the change was first analysed (kept on --amend). With a commit, git history is that record: no snapshot.
-    if not baseline.exists() and not manifest["task"].get("commit"):
-        baseline.write_text(json.dumps({"created": date.today().isoformat(), "commit": head_commit(),
-                                        "files": product_files()}, indent=0, sort_keys=True), encoding="utf-8")
+    # The first product snapshot survives amendments. A reviewed amendment can accept a new dependency set.
+    saved = load_json(baseline) if baseline.exists() else {}
+    if not saved:
+        saved = {"created": date.today().isoformat(), "commit": head_commit(), "files": product_files(hashes)}
+    if "dependencies" not in saved or args.amend:
+        saved.update(revision=manifest.get("revision", 0), dependencies=dependency_counts(service_graph()))
+        baseline.write_text(json.dumps(saved, sort_keys=True), encoding="utf-8")
     (out / "context-manifest.yaml").write_text(
         "# Context Manifest — generated by tools/context/manifest.py. Contract between system intelligence and\n"
         "# implementation agents. Agents may add unknowns/conflicts or raise risk; never lower risk or raise confidence.\n"

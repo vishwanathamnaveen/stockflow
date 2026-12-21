@@ -42,7 +42,7 @@ from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (COMMON, GRAPHS, code_targets, ROOT, brownfield_config, doc_paths, handler_topics, head_commit,  # noqa: E402
+from common import (load_faiss, COMMON, GRAPHS, code_targets, ROOT, brownfield_config, doc_paths, handler_topics, head_commit,  # noqa: E402
                     config_entries, config_files, config_key_norm, config_readers,
                     is_business_rule_file, knowledge_excluded, label_for, load_json, registry, rel, route_of,
                     service_dir, service_prefix, source_state, symbol_index, write_atomic)
@@ -327,7 +327,7 @@ def build(full: bool = False) -> dict:
     whose source disappeared are dropped, because the corpus is regenerated from the current graphs every time."""
     import io
 
-    import faiss
+    faiss = load_faiss()
     import numpy as np
     cfg = settings()
     state = source_state()
@@ -386,7 +386,7 @@ def build(full: bool = False) -> dict:
 
 
 def _read_consistent():
-    import faiss
+    faiss = load_faiss()
     import numpy as np
     meta_path = INDEX_DIR / "meta.json"
     for attempt in range(4):

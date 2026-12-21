@@ -33,7 +33,7 @@ Repo: ____________  Tech lead: ____________  Pilot service: ____________  Start 
 - [ ] `contracts/events.yaml` strict YAML (if it has events)
 - [ ] `/refresh-context` after the gap fixes; `--check` exit 0
 - [ ] optional: pilot limited to named services in `brownfield.enabled_services` (human edit; empty = no limit)
-- [ ] decided whether to commit graphs and add `refresh.py --check --committed-only` to CI: ____
+- [ ] verified a clean build with local graphs and `refresh.py --check --strict` in isolated CI
 
 ## Weeks 1–3: pilot ([02-CHANGE-FLOW.md](../docs/02-CHANGE-FLOW.md))
 - [ ] team walked through one change together (fast-track)

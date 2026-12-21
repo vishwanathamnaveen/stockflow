@@ -6,6 +6,7 @@ when the repo has one) and one for the whole application (repo root).
     python scripts/graphify_all.py --full            # full extraction even where an incremental update would do
     python scripts/graphify_all.py --label           # name communities with an LLM (claude CLI); implies --full
 
+Run python scripts/graphify_all.py --viewers for optional exports after refresh.
 Each target gets <target>/graphify-out/:
   graph.json             the knowledge graph (nodes, edges, communities), enriched by
                          tools/context/enrich_graph.py with signature, docstring, route, events, BRs, tests;
@@ -15,7 +16,7 @@ Each target gets <target>/graphify-out/:
   GRAPH_TREE.html        collapsible file -> symbol tree
   <name>-callflow.html   Mermaid architecture / call-flow diagrams
   wiki/index.md          graphify's Markdown wiki (communities, most connected classes, their relations): a
-                         token-free map for agents; rewritten on every build
+                         token-free map for agents, rewritten by --viewers
 
 Extraction is local AST parsing with graphify's tree-sitter grammars (about 40 languages, no API key); with the
 [sql] extra, .sql files add tables, views, routines, foreign keys and reads_from edges. A target whose graph was built
@@ -41,7 +42,7 @@ from pathlib import Path
 import yaml
 
 from _paths import COMMON, ROOT, has_common, registry, service_dir
-from common import CONTEXT_ENGINE_VERSION, SKIP_PARTS
+from common import CONTEXT_ENGINE_VERSION, SKIP_PARTS, graph_root_matches
 
 PROJECT = (yaml.safe_load((ROOT / ".claude" / "config.yaml").read_text(encoding="utf-8")) or {}).get("project", {}).get(
     "name", ROOT.name) if (ROOT / ".claude" / "config.yaml").exists() else ROOT.name
@@ -79,7 +80,7 @@ def incremental(directory: Path, full: bool) -> bool:
     """`graphify update` is enough when this engine version built the graph: it re-parses only changed files and
     yields the same nodes and edges as a full extraction. A first build or an engine upgrade (new extractors, such as
     the [sql] grammar, must see unchanged files too) runs the full extraction."""
-    return not full and built_version(directory) == CONTEXT_ENGINE_VERSION
+    return not full and graph_root_matches(directory) and built_version(directory) == CONTEXT_ENGINE_VERSION
 
 
 def sql_files_without_grammar(directory: Path) -> int:
@@ -130,12 +131,16 @@ def steps_for(graphify: str, name: str, *, update: bool, label: bool, backend: s
     return steps, set(range(first_optional, len(steps)))
 
 
-def build(graphify: str, name: str, directory: Path, label: bool, backend: str, full: bool) -> bool:
+def build(graphify: str, name: str, directory: Path, label: bool, backend: str, full: bool, *, phase="all") -> bool:
     if not directory.is_dir():
         print(f"  FAIL  {name:<13} missing target {directory}. Check config/services.yaml")
         return False
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
+    print(f"  START {name} ({phase})", flush=True)
+    if (directory / "graphify-out").is_symlink() or env.get("GRAPHIFY_OUT", "graphify-out") != "graphify-out":
+        print(f"  FAIL {name} requires a checkout-local graphify-out directory")
+        return False
     update = incremental(directory, full or label)
     skipped_sql = sql_files_without_grammar(directory)
     if skipped_sql:
@@ -144,6 +149,10 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
     steps, optional = steps_for(graphify, name, update=update, label=label, backend=backend)
     started = time.monotonic()
     for i, cmd in enumerate(steps):
+        if phase == "extract" and cmd[1] not in ("extract", "cluster-only", "update"):
+            continue
+        if phase == "viewers" and i not in optional:
+            continue
         if cmd[1:3] == ["export", "wiki"]:   # graphify adds articles but never removes them: start from empty
             shutil.rmtree(directory / "graphify-out" / "wiki", ignore_errors=True)
         result = subprocess.run(cmd, cwd=directory, env=env, capture_output=True, text=True, encoding="utf-8",
@@ -155,10 +164,14 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
         if result.returncode != 0:
             print(f"  FAIL  {name:<13} {' '.join(cmd[1:3])}\n{result.stdout}{result.stderr}")
             return False
-    report = (directory / "graphify-out" / "GRAPH_REPORT.md").read_text(encoding="utf-8")
+    output = directory / "graphify-out"
+    if not all((output / f).is_file() for f in ("graph.json", "GRAPH_REPORT.md")):
+        print(f"  FAIL {name} missing graph or report", flush=True)
+        return False
+    report = (output / "GRAPH_REPORT.md").read_text(encoding="utf-8")
     summary = next((line[2:] for line in report.splitlines() if line.startswith("- ") and "nodes" in line), "")
     print(f"  OK    {name:<13} {summary.replace(' · ', ', ')} "
-          f"({'incremental' if update else 'full'}, {time.monotonic() - started:.0f}s)")
+          f"({'incremental' if update else 'full'}, {time.monotonic() - started:.2f}s)", flush=True)
     return True
 
 
@@ -168,7 +181,10 @@ def main() -> int:
     parser.add_argument("--full", action="store_true", help="full extraction even where an incremental update would do")
     parser.add_argument("--label", action="store_true", help="name communities with an LLM backend (implies --full)")
     parser.add_argument("--backend", default="claude-cli", help="LLM backend for --label (default: claude-cli)")
+    parser.add_argument("--viewers", action="store_true", help="only regenerate optional exports from existing graphs")
     args = parser.parse_args()
+    if args.viewers and (args.full or args.label):
+        parser.error("--viewers uses current graphs and cannot rebuild or relabel them")
 
     selected = targets()
     if args.names:
@@ -178,7 +194,20 @@ def main() -> int:
         selected = {k: v for k, v in selected.items() if k in args.names}
 
     graphify = _graphify()
-    failed = [name for name, directory in selected.items() if not build(graphify, name, directory, args.label, args.backend, args.full)]
+    phase = "viewers" if args.viewers else "extract"
+    failed = [name for name, directory in selected.items()
+              if not build(graphify, name, directory, args.label, args.backend, args.full, phase=phase)]
+    ready = [name for name in selected if name not in failed]
+    if ready and not args.viewers:
+        # enrich_graph.context() indexes the entire repository. Build it once for the batch.
+        for script in ("enrich_graph.py", "community_names.py"):
+            cmd = [sys.executable, str(ROOT / "tools/context" / script), *ready]
+            if args.label and script == "community_names.py":
+                cmd.append("--keep-labels")
+            print(f"  {script} ({len(ready)} targets)", flush=True)
+            if subprocess.call(cmd, cwd=ROOT):
+                print(f"FAILED: {script}", flush=True)
+                return 1
     print("\nFAILED: " + ", ".join(failed) if failed else "\nall graphs built")
     return 1 if failed else 0
 

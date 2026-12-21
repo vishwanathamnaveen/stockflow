@@ -1,10 +1,8 @@
-# Brownfield context engine toolchain (Python 3.12+). Installed as tools/context/requirements.txt; Python repos also get
-# these lines appended to their requirements.txt. The code being analysed can be in any language.
+# Brownfield tooling only. Install through scripts/setup_toolchain.py in its own environment.
 # torch comes from the CPU-only index (nothing leaves the machine after the one-time model download).
 # Install with `python scripts/setup_toolchain.py`: it applies tools/context/constraints.txt (the exact versions of
 # every transitive package, so transformers / huggingface_hub / numpy cannot drift), installs torch from the CPU
 # index first, and fetches the embedding model once. By hand: pip install -r requirements.txt -c constraints.txt
---extra-index-url https://download.pytorch.org/whl/cpu
 
 # --- tests and code graphs
 PyYAML==6.0.3

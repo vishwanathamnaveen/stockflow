@@ -400,6 +400,27 @@ def is_generated_output(path: Path) -> bool:
     return rel(path).startswith(GENERATED_OUTPUT)
 
 
+def graph_root_matches(directory: Path) -> bool:
+    """Both absolute extraction markers and relative Graphify update markers are valid."""
+    marker = directory / "graphify-out/.graphify_root"
+    if not marker.exists():
+        return True
+    try:
+        value = marker.read_text(encoding="utf-8-sig").strip()
+        return bool(value) and (directory / value).resolve() == directory.resolve()
+    except (OSError, ValueError):
+        return False
+
+
+def load_faiss():
+    """Initialise Torch first on Apple silicon. Keep lightweight discovery imports model-free."""
+    import platform
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        import torch  # noqa: F401
+    import faiss
+    return faiss
+
+
 def file_digest(path: Path) -> str:
     """Raw bytes for binary documents (a CRLF fold would corrupt nothing but means nothing either); normalised text otherwise."""
     return hashlib.md5(path.read_bytes()).hexdigest() if path.suffix.lower() in KB_BINARY_SUFFIXES else normalized_md5(path)
@@ -443,22 +464,39 @@ def source_state(files: dict[str, str] | None = None) -> dict:
     return {"source_state_digest": data_digest(files), "base_commit": head_commit(), "working_tree": bool(dirty)}
 
 
-def product_files() -> dict[str, str]:
+def test_revision() -> dict:
+    """Bind suite results to this checkout's revision and inputs, excluding reports they write."""
+    files = {p: h for p, h in source_state_files().items() if not p.startswith("var/quality/")}
+    for name, cfg in registry().items():
+        for pattern in (cfg.get("junit"), (cfg.get("coverage") or {}).get("path")):
+            if pattern and not Path(pattern).is_absolute():
+                for path in service_dir(name).glob(pattern):
+                    if path.suffix.lower() in (".xml", ".json") and not path.name.endswith("Mapper.xml"):
+                        files.pop(rel(path), None)
+    return {"commit": head_commit(), "inputs": data_digest(files), "checkout": data_digest(str(ROOT))}
+
+
+def product_files(hashes: dict | None = None) -> dict[str, str]:
     """Normalised hash of every product file a change can touch: each code target's source and tests, contracts,
-    config and business-rule files. Written as a change's baseline; diffed to find what the change touched (no git)."""
+    config and business-rule files. Written as a change's baseline; diffed to find what the change touched across revisions."""
+    def remember(path):
+        key = rel(path)
+        out[key] = hashes[key] if hashes is not None and key in hashes else normalized_md5(path)
+
     out = {}
     for target in code_targets():
         base = service_dir(target)
-        for p in source_files(base, exclude=service_excludes(target)):
-            out[rel(p)] = normalized_md5(p)
+        for p in source_files(base, exclude=service_excludes(target), extra_suffixes=(".sql", ".xml")):
+            if p.suffix.lower() != ".xml" or p.name.lower().endswith("mapper.xml"):
+                remember(p)
     for entry in ["contracts", "config"]:
         root = ROOT / entry
         for p in sorted(root.rglob("*")) if root.is_dir() else []:
             if p.is_file() and not SKIP_PARTS & set(p.relative_to(ROOT).parts):
-                out[rel(p)] = normalized_md5(p)
+                remember(p)
     for p in business_rule_files():
         if p.exists():
-            out[rel(p)] = normalized_md5(p)
+            remember(p)
     return out
 
 

@@ -381,25 +381,25 @@ export function fmtCost(c) {
 // Compact, serialisable session summary (what the Stop hook stores).
 export function toRecord(session) {
   return {
-    schema: 1,
+    schema: 2,
     sessionId: session.sessionId,
-    project: session.project,
-    transcriptPath: session.transcriptPath,
+    project: null,
     startedAt: session.startedAt,
     updatedAt: session.updatedAt,
     models: session.models,
     totals: session.totals,
     prompts: session.prompts.map((p) => ({
       index: p.index,
-      promptId: p.promptId,
+      promptId: String(p.index),
       timestamp: p.timestamp,
-      command: p.command,
-      text: p.text,
+      command: null,
+      text: `Prompt ${p.index}`,
       models: p.models,
       totals: p.totals,
       byTool: p.byTool,
-      subagents: p.subagents,
-      steps: p.steps,
+      subagents: (p.subagents || []).map(({ description, agentType, ...usage }) =>
+        ({ ...usage, description: 'Subagent' })),
+      steps: (p.steps || []).map((s) => ({ ...s, label: s.tools?.join(', ') || 'Model' })),
     })),
   };
 }

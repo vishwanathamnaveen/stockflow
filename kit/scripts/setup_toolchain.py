@@ -2,7 +2,7 @@
 
     python scripts/setup_toolchain.py                       # create .venv-context, install, fetch the model, verify
     python scripts/setup_toolchain.py --check               # verify only: versions, imports, model offline, smoke
-    python scripts/setup_toolchain.py --venv .venv          # Python repos: the repo's own environment
+    python scripts/setup_toolchain.py --venv /path/to/kit-env  # separate tooling environment
     python scripts/setup_toolchain.py --model-cache bge.zip # no Hugging Face access: import a teammate's export
     python scripts/setup_toolchain.py --export-model bge.zip  # share this machine's model with the team
     python scripts/setup_toolchain.py --torch-index default # torch from pip's configured index (internal mirror)
@@ -55,7 +55,6 @@ ROOT = Path(__file__).resolve().parents[1]
 REQUIREMENTS = ROOT / "tools" / "context" / "requirements.txt"
 LOCK = ROOT / "tools" / "context" / "constraints.txt"
 CONFIG = ROOT / ".claude" / "config.yaml"
-KIT_BLOCK = "# --- brownfield context engine (starter kit)"   # what install.py appends to a Python repo's requirements
 VERIFIED_PYTHON = (3, 12)
 LOCK_MIN_PYTHON = (3, 12)                                # lowest Requires-Python among the locked packages (numpy, scipy)
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
@@ -91,6 +90,7 @@ except Exception as exc:
 
 SMOKE = r"""
 import sys
+import torch
 import faiss
 from sentence_transformers import SentenceTransformer
 vectors = SentenceTransformer(sys.argv[1], device="cpu", local_files_only=True).encode(
@@ -390,40 +390,19 @@ def install_requirements(python: Path, uv: str | None, use_lock: bool) -> None:
                                           if not l.lstrip().startswith(("--extra-index-url", "--index-url"))),
                                 encoding="utf-8")
     args = ["-r", kit_requirements]
-    repo_requirements = ROOT / "requirements.txt"
-    shared = repo_requirements.exists() and KIT_BLOCK in repo_requirements.read_text(encoding="utf-8")
-    repo_copy = None
-    if shared:
-        # Python repo: app and tools share one environment. The kit block appended there repeats the CPU index line;
-        # drop that one too (uv takes each package from the first index that has it, so `packaging` would come from
-        # download.pytorch.org at an old version). The repo's own index lines stay. The copy sits next to the original
-        # so its relative `-r` / `-c` includes still resolve.
-        lines = repo_requirements.read_text(encoding="utf-8").splitlines()
-        kept = [l for l in lines if not (l.lstrip().startswith(("--extra-index-url", "--index-url"))
-                                         and TORCH_CPU_INDEX in l)]
-        if len(kept) < len(lines):
-            repo_copy = ROOT / ".requirements-setup-toolchain.txt"
-            repo_copy.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        args += ["-r", repo_copy or repo_requirements]
     if use_lock:
         # passed by bare name, run from the lock's folder: uv 0.12 splits a `-c` path at spaces (`-r` is fine), so an
         # absolute lock path under a repo folder with spaces, like "orders service + QA tests", fails with "File not found"
         args += ["-c", Path(LOCK.name)]
-    shown = [REQUIREMENTS if a == kit_requirements else repo_requirements if a == repo_copy
+    shown = [REQUIREMENTS if a == kit_requirements
              else LOCK if a == Path(LOCK.name) else a for a in args]
     say("packages", "installing " + " ".join(str(a.relative_to(ROOT)) if isinstance(a, Path) else a for a in shown))
     try:
         result = run(pip_cmd(python, uv, "install") + args, cwd=LOCK.parent)
     finally:
         shutil.rmtree(kit_requirements.parent, ignore_errors=True)
-        if repo_copy:
-            repo_copy.unlink(missing_ok=True)
     if result.returncode:
-        hint = ("This Python repo installs its own requirements.txt into the same environment (its tests run in it): "
-                "if pip reports a conflict, a repo pin disagrees with tools/context/constraints.txt; align that pin "
-                "as a normal change, or ask the kit owner to re-verify the lock. "
-                if shared else "")
-        raise Failed(f"package install failed (see {'uv' if uv else 'pip'}'s message above). " + hint +
+        raise Failed(f"package install failed (see {'uv' if uv else 'pip'}'s message above). " +
                      f"A 'requires a different Python' / 'No matching distribution' message means the environment's "
                      f"Python is not {VERIFIED_PYTHON[0]}.{VERIFIED_PYTHON[1]}: delete the environment and rerun with "
                      f"that version. An SSL / certificate error means the company root certificate is not trusted "
@@ -533,7 +512,8 @@ def ensure_model(python: Path, name: str, offline: bool) -> None:
 def smoke(python: Path, name: str) -> None:
     out = run([python, "-c", SMOKE, name], env={"HF_HUB_OFFLINE": "1"}, capture=True)
     if out.returncode:
-        raise Failed("offline embedding smoke failed:\n" + out.stderr.strip()[-600:])
+        status = f"signal {-out.returncode}" if out.returncode < 0 else f"exit {out.returncode}"
+        raise Failed(f"offline embedding smoke failed ({status}):\n" + out.stderr.strip()[-600:])
     say("smoke", "offline " + out.stdout.strip())
     graphify = shutil.which("graphify", path=str(python.parent))
     if not graphify or run([graphify, "--help"], capture=True).returncode:

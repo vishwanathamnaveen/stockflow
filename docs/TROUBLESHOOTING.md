@@ -26,7 +26,7 @@ Never work around exit 5 (another interpreter, `--semantic off`) and never delet
 | `KeyError: '<service>'` | registry name differs from the folder name, or `package` is wrong | fix `config/services.yaml` (re-confirm with the owner) |
 | `set brownfield.layout.common_package` | `common_root` has 0 or several packages | set `common_package`, or `common_root: null` |
 | graphify `FAIL ... extract` with `No such file or directory ... graphify-out\cache\...tmp` | Windows path over 260 characters | see below |
-| `pytest: error ... -c` | `pytest.ini` / `.coveragerc` missing at the root (Python services) | rerun `install.py --apply` (it adds missing ones in Python repos) |
+| `pytest: error ... -c` | `pytest.ini` / `.coveragerc` missing under `tools/context/` (Python services) | rerun `install.py --apply` (it adds missing ones in Python repos) |
 | `skipped: no test_command for <svc>` | a non-Python service has no declared test command | add `test_command` + `coverage` to `config/services.yaml` (the message suggests one) |
 | `no coverage report written by this run` | wrong `coverage.path`, the coverage plugin did not run, or the tests failed before the report | fix the path / command; a report from an earlier run is never reused |
 | coverage meta lists `unmatched` report paths | report paths do not end in the service's source paths | check `path` / `package`; exclude generated sources |

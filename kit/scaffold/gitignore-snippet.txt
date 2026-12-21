@@ -2,14 +2,16 @@
 __pycache__/
 *.pyc
 .venv/
-var/
+/var/context/
+/var/quality/
+/var/traces/
 .coverage*
 !.coveragerc
 .pytest_cache/
 **/graphify-out/cache/
 **/graphify-out/20*/
 **/graphify-out/.graphify_root
-# graph viewers: rebuilt from graph.json by scripts/graphify_all.py on every refresh (graph.json stays committed)
+# Known generated outputs. Keep manually maintained labels and narrative under review.
 **/graphify-out/graph.html
 **/graphify-out/GRAPH_TREE.html
 **/graphify-out/*-callflow.html
@@ -19,5 +21,15 @@ graphs/kb/
 artifacts/wiki/*
 !artifacts/wiki/narrative/
 .venv-context/
-# --- token dashboard: per-session usage JSON + HTML report (contain prompt text)
+# --- local token usage reports
 artifacts/metrics/
+**/graphify-out/graph.json
+**/graphify-out/manifest.json
+**/graphify-out/GRAPH_REPORT.md
+**/graphify-out/.graphify_analysis.json
+**/graphify-out/.graphify_build.json
+**/graphify-out/.graphify_partition_cache.json
+/graphs/service-graph.json
+/graphs/SERVICE_GRAPH.md
+**/graphify-out/.graphify_labels.json
+**/graphify-out/.graphify_labels.json.sig

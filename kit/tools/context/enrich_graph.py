@@ -255,16 +255,18 @@ def main() -> int:
     separate = not any(service_dir(t) is not None and service_dir(t).resolve() == ROOT.resolve() for t in code_targets())
     targets = args.targets or code_targets() + (["overall"] if separate else [])
     ctx = context()
+    failed = False
     for target in targets:
         if target == "overall" and not separate:
             continue                       # a service at the repo root: its graph is the overall graph
         graph_dir = ROOT if target == "overall" else (COMMON if target == "common" else service_dir(target))
         if not (graph_dir / "graphify-out" / "graph.json").exists():
-            print(f"  skip  {target:<13} no graphify-out/graph.json")
+            print(f"  FAIL  {target:<13} no graphify-out/graph.json", flush=True)
+            failed = True
             continue
         result = enrich(target, ctx)
-        print(f"  OK    {target:<13} enriched {result['enriched']}/{result['code_nodes']} code nodes")
-    return 0
+        print(f"  OK    {target:<13} enriched {result['enriched']}/{result['code_nodes']} code nodes", flush=True)
+    return int(failed)
 
 
 if __name__ == "__main__":

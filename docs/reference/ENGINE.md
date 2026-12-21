@@ -195,7 +195,7 @@ fails), index files replaced atomically. Without git, artifacts record a content
 | after the last edit of `/implement-change` | `/refresh-context <id> --tests` + `manifest.py --verify-scope` |
 | close of `/implement-change` | `refresh.py --check` must exit 0 |
 | after pulls / branch switches outside the agents | `/refresh-context` (or a git hook, a team decision) |
-| CI on push / PR | `refresh.py --check --committed-only` once graph JSON is committed |
+| CI on push / PR | clean checkout, `refresh.py --stale --tests`, then `refresh.py --check --strict` |
 
 ## 5. Limits, and how they are guarded
 

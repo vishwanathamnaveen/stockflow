@@ -4,7 +4,7 @@
     python tools/context/refresh.py orders --tests       # also re-run tests -> per-test coverage (quality graph)
     python tools/context/refresh.py --check orders       # report freshness only, change nothing (no names = every service)
     python tools/context/refresh.py --stale              # refresh only what changed (hooks / agents / CI)
-    python tools/context/refresh.py --check --committed-only   # portable check of committed artifacts (CI)
+    python tools/context/refresh.py --check --strict   # CI in a clean, isolated checkout after --stale --tests
 
 What is stale, and what --stale rebuilds:
   code graph      a service source file changed / new / deleted, or tooling/config  -> graphify + enrichment
@@ -27,6 +27,8 @@ the lock.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import time
 import json
 import subprocess
 import sys
@@ -37,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import service_graph  # noqa: E402
 from common import (CONTEXT_ENGINE_VERSION, LOCAL_STATE, QUALITY, ROOT, RefreshLocked, build_config_hash,  # noqa: E402
                     code_targets, load_json, refresh_lock, registry, rel, service_dir, source_state, source_state_files,
-                    symbol_index, write_atomic)
+                    symbol_index, write_atomic, test_revision, file_digest, refresh_in_progress)
 from manifest import graph_freshness  # noqa: E402
 
 SNAPSHOT = LOCAL_STATE / "snapshot.json"
@@ -51,7 +53,10 @@ def targets() -> list[str]:
 
 def _run(cmd: list[str]) -> bool:
     print("$", " ".join(cmd[1:]) if cmd[0] == sys.executable else " ".join(cmd), flush=True)
-    return subprocess.call(cmd, cwd=ROOT) == 0
+    start = time.monotonic()
+    result = subprocess.call(cmd, cwd=ROOT)
+    print(f"  {Path(cmd[1]).name} exit={result} elapsed={time.monotonic()-start:.2f}s", flush=True)
+    return result == 0
 
 
 def _index_freshness() -> dict:
@@ -144,7 +149,7 @@ def _kb_counts() -> dict:
 
 def _print(report: dict[str, dict]) -> None:
     for name, info in report.items():
-        print(f"{name:<14} {info}")
+        print(f"{name:<14} {info}", flush=True)
 
 
 def _plural(n: int, word: str) -> str:
@@ -204,6 +209,59 @@ def _print_contents(report: dict[str, dict]) -> None:
             print(line)
 
 
+def artifact_hashes(services):
+    """Pin generated inputs to the job that built them. The snapshot itself must stay job-local."""
+    paths = [service_dir(t) / "graphify-out/graph.json" for t in services] + [ROOT / "graphs/service-graph.json"]
+    for name, docs in (("semantic", "docs.jsonl"), ("kb", "chunks.jsonl")):
+        base = ROOT / "graphs" / name
+        if name == "semantic" or (base / "meta.json").exists():
+            paths.extend(base / f for f in (docs, "meta.json", "index.faiss", "vectors.npy"))
+    hashes = {}
+    for path in paths:
+        if path.resolve() != path.absolute() or not path.is_file():
+            raise ValueError(f"missing or linked artifact {path}")
+        with path.open("rb") as stream:
+            hashes[rel(path)] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return hashes
+
+
+def strict_errors(services):
+    """Separate registry coverage, suite readiness and artifact integrity from source freshness."""
+    import discover
+    problems = []
+    if not services or refresh_in_progress():
+        problems.append("no targets or refresh active")
+    plan = discover.plan(ROOT)
+    discover.check_registry(ROOT, plan)
+    problems.extend(f"{r['issue']} {r.get('path', '')}" for r in plan["findings"] if r.get("blocking"))
+    for name, cfg in registry().items():
+        if str(cfg.get("owner") or "").strip().upper() in ("", "TBD", "UNKNOWN"):
+            problems.append(f"{name} needs a named owner in config/services.yaml")
+    if problems:
+        return problems
+    try:
+        if LOCAL_STATE.resolve() != LOCAL_STATE or QUALITY.resolve() != QUALITY:
+            return ["linked local evidence directory"]
+        snapshot = load_json(SNAPSHOT)
+        if snapshot.get("artifact_hashes") != artifact_hashes(services):
+            problems.append("generated artifacts differ from this job's snapshot")
+        tests = load_json(LOCAL_STATE / "test-results.json")
+        if tests.get("revision") != test_revision() or not tests.get("unchanged"):
+            problems.append("test revision differs from current inputs")
+        for name in services:
+            result = tests["suites"].get(name, {})
+            if result.get("status") != "passed":
+                problems.append(f"{name} has no passing suite")
+                continue
+            for key, suffix in (("junit", "junit.xml"), ("coverage", "coverage.json")):
+                report = QUALITY / f"{name}-{suffix}"
+                if not result.get(key) or report.is_symlink() or not report.is_file() or result[key] != file_digest(report):
+                    problems.append(f"{name} missing or changed {key}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        problems.append(f"incomplete evidence ({exc})")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("services", nargs="*", choices=targets() + [[]], default=[])
@@ -213,7 +271,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--committed-only", action="store_true",
                         help="with --check: only artifacts reproducible from git (skip coverage and the semantic index)")
     parser.add_argument("--skip-index", action="store_true", help="with --check: do not check the semantic index")
+    parser.add_argument("--strict", action="store_true", help="require full fresh graphs, matching reports and local job snapshot")
     args = parser.parse_args(argv)
+    if args.strict and (not args.check or args.committed_only or args.skip_index or args.services or args.tests or args.stale):
+        parser.error("--strict requires --check with all targets and indexes")
+    if args.strict:
+        errors = strict_errors(targets())
+        for error in errors:
+            print("BLOCKED:", error)
+        if errors:
+            return 2
 
     if args.check:
         report = status(args.services or targets(), committed_only=args.committed_only,
@@ -229,12 +296,14 @@ def main(argv: list[str] | None = None) -> int:
         _wiki_status()
         return 0
 
+    if any(path.resolve() != path for path in (LOCAL_STATE, QUALITY, ROOT / "graphs")):
+        print("BLOCKED: shared mutable state must be local to the checkout")
+        return 3
     try:
         with refresh_lock():
             tested = []
             if args.tests:   # before the guarded loop: tests rewrite coverage, which is itself an input
-                tested = sorted(set(args.services) | ({s for s in targets() if graph_freshness(s)["code_graph"] != "fresh"}
-                                                      if args.stale else set()))
+                tested = targets() if args.stale else sorted(set(args.services))
                 if tested and not _run([sys.executable, "scripts/run_tests.py", *tested]):
                     print("FAILED: tests failed; graphs and index were not refreshed")
                     return 1
@@ -266,6 +335,8 @@ def main(argv: list[str] | None = None) -> int:
                         "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
                         "refreshed": done, "semantic_index": _semantic_counts(),
                         "knowledge_base": _kb_counts(), "status": report}
+            if args.tests and set(tested) == set(targets()):
+                snapshot["artifact_hashes"] = artifact_hashes(targets())
             write_atomic(SNAPSHOT, json.dumps(snapshot, indent=2))
     except RefreshLocked as exc:
         print(f"BLOCKED: {exc}")

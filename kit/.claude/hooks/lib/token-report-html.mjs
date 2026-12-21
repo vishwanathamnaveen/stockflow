@@ -21,7 +21,7 @@ export function loadRecords(dir) {
   const out = [];
   for (const f of files) {
     try {
-      out.push(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
+      out.push(toRecord(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))));
     } catch {
       /* skip unreadable file */
     }
@@ -32,7 +32,7 @@ export function loadRecords(dir) {
 // Prefer the live transcript when it still exists (it may have newer turns).
 export function refresh(rec) {
   if (rec.transcriptPath && fs.existsSync(rec.transcriptPath)) return toRecord(parseSession(rec.transcriptPath));
-  return rec;
+  return toRecord(rec);
 }
 
 export function commandRollup(records) {
@@ -57,6 +57,7 @@ export function writeHtmlReport(records, outFile) {
 }
 
 export function htmlReport(records) {
+  records = records.map(toRecord);
   const all = records.reduce((t, r) => addTotals(t, r.totals), emptyTotals());
   const cmds = commandRollup(records);
   const sessionBlocks = [...records]

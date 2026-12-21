@@ -7,6 +7,7 @@ already states (build file, OpenAPI file, README) and its owner from a CODEOWNER
     python tools/context/discover.py --write         # write config/services.yaml + .claude/config.yaml layout
     python tools/context/discover.py --write --force # also replace an existing service registry
     python tools/context/discover.py --check         # read-only registry check after setup (requires PyYAML)
+    python tools/context/discover.py --git-inventory # local Git state and generated paths by checkout
     python tools/context/discover.py --json          # the plan as JSON
 
 The installer runs it on the target path, so a user only gives the application folder. Preview and drafting use only the standard library (runs
@@ -817,6 +818,8 @@ def services_yaml(p: dict) -> str:
             lines.append(f"    test_cwd: {_q(s['test_cwd'])}")
         if s.get("coverage"):
             lines.append(f"    coverage: {{format: {s['coverage']['format']}, path: {_q(s['coverage']['path'])}}}")
+        if s.get("test_command") and not s.get("junit"):
+            lines.append("    # Configure a JUnit XML reporter and junit path before running the suite.")
         if s.get("junit"):
             lines.append(f"    junit: {_q(s['junit'])}")
         if s.get("openapi"):
@@ -1058,7 +1061,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="replace a service registry that already has services")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--check", action="store_true", help="check the installed registry read-only; exit 2 on drift")
+    parser.add_argument("--git-inventory", action="store_true", help="read-only Git roots and generated file inventory as JSON")
     args = parser.parse_args(argv)
+    if args.git_inventory:
+        if args.write or args.force or args.check:
+            parser.error("--git-inventory is a separate read-only preview")
+        import git_inventory
+        try:
+            print(json.dumps(git_inventory.roots(Path(args.path).resolve()), indent=2))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        return 0
     if args.check and (args.write or args.force):
         parser.error("--check is read-only")
     root = Path(args.path).resolve()
