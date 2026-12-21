@@ -102,3 +102,37 @@ def test_metrics_omit_prompt_tool_inputs_and_subagent_descriptions():
     if ([JSON.stringify(toRecord(raw)),htmlReport([raw])].some(out=>out.includes(marker))) process.exit(1);
     """
     subprocess.run(["node", "--input-type=module", "-e", source], cwd=APP, check=True)
+
+
+@pytest.mark.parametrize("keep_editing", [False, True])
+def test_edit_during_final_validation_retries_before_snapshot(tmp_path, monkeypatch, keep_editing):
+    source = tmp_path / "svc.py"
+    source.write_bytes(b"initial\r\n")
+    writes, runs, checks = [], [], []
+
+    def validate(services):
+        checks.append(services)
+        if keep_editing or len(checks) == 1:
+            source.write_text(str(len(checks)))
+        return {"svc": {"code_graph": "fresh"}}
+
+    def hashes():
+        return {source.name: common.normalized_md5(source)}
+
+    monkeypatch.setattr(common, "LOCK_PATH", tmp_path / "state" / "refresh.lock")
+    monkeypatch.setattr(common, "has_git", lambda: False)
+    for key, value in {
+        "targets": lambda: ["svc"], "source_state_files": hashes,
+        "refresh_once": lambda *a: (True, {"graphify": ["svc"], "enrich": []}),
+        "_run": lambda args: runs.append(args) or True, "status": validate,
+        "artifact_hashes": lambda *_: {}, "_semantic_counts": dict, "_kb_counts": dict,
+        "build_config_hash": lambda: "fixture", "_wiki_status": lambda: None,
+        "write_atomic": lambda path, data: writes.append(json.loads(data))
+    }.items():
+        monkeypatch.setattr(refresh, key, value)
+    assert refresh.main(["svc", "--tests"]) == int(keep_editing)
+    assert len(runs) == len(checks) == 2
+    if keep_editing:
+        assert not writes
+    else:
+        assert len(writes) == 1 and writes[0]["source_state_digest"] == common.data_digest(hashes())

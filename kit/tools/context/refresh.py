@@ -301,42 +301,45 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     try:
         with refresh_lock():
-            tested = []
-            if args.tests:   # before the guarded loop: tests rewrite coverage, which is itself an input
-                tested = targets() if args.stale else sorted(set(args.services))
-                if tested and not _run([sys.executable, "scripts/run_tests.py", *tested]):
-                    print("FAILED: tests failed; graphs and index were not refreshed")
-                    return 1
             for attempt in range(1, ATTEMPTS + 1):
+                tested = []
+                if args.tests:  # coverage is an input. Repeat tests if sources moved during validation.
+                    tested = targets() if args.stale else sorted(set(args.services))
+                    if tested and not _run([sys.executable, "scripts/run_tests.py", *tested]):
+                        print("FAILED: tests failed; graphs and index were not refreshed")
+                        return 1
                 before = source_state_files()
                 ok, done = refresh_once(args.services, args.stale)
                 done["tests"] = tested
                 if not ok:
                     print("FAILED: a refresh stage failed; artifacts after it were not rebuilt (see output above)")
                     return 1
+                touched = sorted(set(args.services) | set(done["graphify"]) | set(done["enrich"])
+                                 | (set(targets()) if args.stale else set()))
+                report = status(touched)
+                _print(report)
+                stale = [n for n, i in report.items() if (i.get("state") or i.get("code_graph")) != "fresh"]
+                state = source_state(before)
+                snapshot = {**state, "refreshed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
+                            "refreshed": done, "semantic_index": _semantic_counts(),
+                            "knowledge_base": _kb_counts(), "status": report}
+                if args.tests and set(tested) == set(targets()):
+                    snapshot["artifact_hashes"] = artifact_hashes(targets())
                 after = source_state_files()
                 if after == before:
                     break
                 moved = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+                if any(k.startswith(("config/", ".claude/", "tools/", "scripts/")) for k in moved):
+                    print("FAILED: configuration or tooling changed. Restart refresh with the new inputs.")
+                    return 1
                 print(f"inputs changed during refresh (attempt {attempt}/{ATTEMPTS}): {', '.join(moved[:5])}")
             else:
                 print("FAILED: inputs kept changing during the refresh; stop editing and run it again")
                 return 1
-            touched = sorted(set(args.services) | set(done["graphify"]) | set(done["enrich"])
-                             | (set(targets()) if args.stale else set()))
-            report = status(touched)
-            _print(report)
-            stale = [n for n, i in report.items() if (i.get("state") or i.get("code_graph")) != "fresh"]
             if stale:
                 print(f"FAILED: still stale after refresh: {', '.join(stale)}")
                 return 1
-            state = source_state(after)
-            snapshot = {**state, "refreshed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                        "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
-                        "refreshed": done, "semantic_index": _semantic_counts(),
-                        "knowledge_base": _kb_counts(), "status": report}
-            if args.tests and set(tested) == set(targets()):
-                snapshot["artifact_hashes"] = artifact_hashes(targets())
             write_atomic(SNAPSHOT, json.dumps(snapshot, indent=2))
     except RefreshLocked as exc:
         print(f"BLOCKED: {exc}")
