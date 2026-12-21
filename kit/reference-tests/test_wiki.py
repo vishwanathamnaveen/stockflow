@@ -423,3 +423,15 @@ def test_generation_retention_guards_and_rollback(repo,monkeypatch):
         return
     with pytest.raises(ValueError):
         store.retain(old,"quarantine")
+
+
+def test_query_refreshes_in_order_and_halts_before_stale_query(monkeypatch,repo):
+    import subprocess
+    called=[]
+    monkeypatch.setattr(wiki,"policy",lambda *a,**kw:{"level":"simple"})
+    monkeypatch.setattr(wiki_query,"main",lambda *_:called.append("query") or 0)
+    monkeypatch.setattr(subprocess,"call",lambda args,**kw:called.append(Path(args[1]).name) or 0)
+    assert wiki.main(["query","orders","--refresh"])==0
+    assert called==["refresh.py","wiki.py","query"]
+    monkeypatch.setattr(subprocess,"call",lambda *a,**kw:2)
+    assert wiki.main(["query","orders","--refresh"])==2 and called.count("query")==1

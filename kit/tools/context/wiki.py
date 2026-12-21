@@ -1232,6 +1232,7 @@ def main(argv: list[str] | None = None) -> int:
     q = sub.add_parser("query")
     q.add_argument("question")
     q.add_argument("--service")
+    q.add_argument("--refresh", action="store_true", help="refresh stale inputs and publish the current wiki before querying")
     q.add_argument("-k", type=int, default=8)
     q.add_argument("--out", type=Path)
     q.add_argument("--allow-stale", action="store_true", help="answer from stale context (marked in the result)")
@@ -1251,6 +1252,18 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_accept(pol, args.drafts)
     if args.cmd == "validate":
         return cmd_validate(pol, args.draft)
+    if args.refresh:
+        import subprocess
+        if args.allow_stale:
+            parser.error("--refresh cannot be combined with --allow-stale")
+        for cmd in ([sys.executable, str(ROOT/"tools/context/refresh.py"), "--stale"],
+                    [sys.executable, str(ROOT/"tools/context/wiki.py"), "build", "--level", pol["level"]]):
+            code = subprocess.call(cmd, cwd=ROOT, stdout=sys.stderr)
+            if code:
+                return code
+        # Refresh ran outside this interpreter. Clear cached symbols before reading new evidence.
+        import wiki_evidence
+        wiki_evidence.reset_cache()
     import wiki_query
     return wiki_query.main(args, pol)
 
