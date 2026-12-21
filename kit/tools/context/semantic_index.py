@@ -585,11 +585,7 @@ def call_peers(docs: list[dict], anchor: str, seen: set[str]) -> list[dict]:
 
 def review_alternatives(hits: list[dict], admitted: list[dict], identifiers: set[str], cfg: dict,
                         peers: list[dict], limit: int = 5) -> list[dict]:
-    """Find other services in the existing fused pool, without voting them into scope.
-
-    Keep the original ranking intact. Prefer call peers and related file names,
-    then services with fewer than two files already represented.
-    """
+    """Use the existing pool without promoting suggestions to seeds. Diversity is opt-in."""
     if cfg.get("review_strategy", "ranked") == "ranked":
         seen = {c["file"] for c in admitted if c.get("file")}
         ranked = []
@@ -645,6 +641,16 @@ def review_alternatives(hits: list[dict], admitted: list[dict], identifiers: set
     return (peers + siblings + others)[:limit]
 
 
+def exact_query_hit(hit, query):
+    """Only the original request may pin an exact API or qualified program symbol."""
+    name = query.strip().strip("`").removesuffix("()")
+    if hit["type"] == "api":
+        return bool(re.fullmatch(r"(GET|POST|PUT|PATCH|DELETE) /\S+", name)
+                    and hit["title"].partition(":")[2] == name)
+    return (hit["type"] == "code" and "." in name
+            and any(link.get("symbol") == name for link in hit["links"]))
+
+
 def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) -> tuple[list[dict], dict]:
     """Code symbols reached by the top hits: direct code hits, or symbols linked from rules/APIs/topics/config.
     Config hits also yield their file/key (trace `config_candidates`): inspection scope until a human or the
@@ -660,12 +666,14 @@ def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) ->
     log = []
     admitted = 0
     hits = search(query, k=pool, expansions=expansions, types=SEED_TYPES)
+    # Stable partition. Never promote a fuzzy match or a query expansion over a named target.
+    hits = sorted(hits, key=lambda h: not exact_query_hit(h, query))
     for rank, hit in enumerate(hits):
         if admitted >= k:
             break
         entry = {"rank": rank + 1, "id": hit["id"], "type": hit["type"], "service": hit["service"],
                  "title": hit["title"][:100], "dense": hit["dense"], "bm25": hit["bm25"], "fused": hit["fused"]}
-        basis = admission(hit, identifiers, cfg)
+        basis = "exact" if exact_query_hit(hit, query) else admission(hit, identifiers, cfg)
         if basis is None:
             log.append({**entry, "outcome": "dropped: below min_dense_score, no exact or strong lexical match"})
             continue

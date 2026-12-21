@@ -164,3 +164,17 @@ def test_shadow_decision_does_not_mutate_seeds_and_logs_thresholds():
     for bad in ({"guard_terms": 1}, {"guard_hits": 2, "guard_files": 3}, {"weak_seed_guard": "ignore"}):
         with pytest.raises(ValueError):
             manifest.guard_decision(bad, *args)
+
+
+def test_exact_standalone_route_or_qualified_name_precedes_fuzzy_ranking(monkeypatch):
+    named = hit(2, score=0.01)
+    named["links"][0]["symbol"] = "Orders.list"
+    route = dict(named, type="api", title="orders:GET /orders")
+    monkeypatch.setattr(si, "settings", lambda: si.DEFAULTS)
+    monkeypatch.setattr(si, "_loaded", lambda: (None, [], {"model": "fake"}, None))
+    monkeypatch.setattr(si, "rel", lambda _: "graphs/semantic")
+    for q, h in [("GET /orders", route), ("Orders.list()", named)]:
+        monkeypatch.setattr(si, "search", lambda *a, **kw: [hit(1), h])
+        result, trace = si.seed_search(q, k=1)
+        assert result[0]["symbol"] == "Orders.list" and result[0]["admitted_by"] == "exact"
+        assert si.seed_search("change listing", k=1, expansions=[q])[0][0]["symbol"] == "process1"
