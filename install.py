@@ -29,7 +29,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-KIT_VERSION = "2.16.0-dev"
+KIT_VERSION = "2.16.0-rc.1"
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
 SKIP = {"__pycache__", ".pytest_cache"}
@@ -239,7 +239,42 @@ def stamp(plan: Plan) -> None:
     if plan.apply:
         stamp_file.write_text(json.dumps(
             {"kit": "brownfield-starter-kit", "version": KIT_VERSION, "installed": date.today().isoformat(),
-             "kit_digest": digest.hexdigest()[:16]}, indent=2) + "\n", encoding="utf-8")
+             "kit_digest": digest.hexdigest()[:16], "schemas":{"manifest":2, "policy":2, "adapter":1, "embedding":2}}, indent=2) + "\n", encoding="utf-8")
+
+
+def managed_names():
+    names = {f"{dst}/{path.relative_to(src).as_posix()}" for src, dst in OWNED for path in files_under(src)}
+    names.update(p.relative_to(SCAFFOLD).as_posix() for p in files_under(SCAFFOLD)
+                 if p.name not in SCAFFOLD_SPECIAL and p.name not in PYTHON_ONLY)
+    return names | set(RETIRED) | {".gitignore", "CLAUDE.md", ".claude/settings.json",
+            ".claude/brownfield-kit.json", "tools/context/requirements.txt", "tools/context/constraints.txt",
+            *("tools/context/"+name for name in PYTHON_ONLY)}
+
+
+def identity(path):
+    if path.resolve() != path or path.is_symlink() or (path.exists() and
+            (not path.is_file() or path.stat().st_nlink != 1)):
+        raise SystemExit(f"unsafe install destination: {path}")
+    if not path.exists():
+        return None
+    return [hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mode & 0o777]
+
+
+def restore(target, backup, apply):
+    record = json.loads((backup/"restore.json").read_text(encoding="utf-8"))
+    if record.get("root") != str(target) or not set(record["changes"]) <= managed_names():
+        raise SystemExit("backup does not match this checkout or installer")
+    for name, (old, new) in record["changes"].items():
+        if identity(target/name) != new or identity(backup/"files"/name) != old:
+            raise SystemExit(f"changed since installation or damaged backup: {name}")
+    for name, (old, _) in record["changes"].items():
+        print("restore", name)
+        if apply:
+            if old is None:
+                (target/name).unlink()
+            else:
+                (target/name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup/"files"/name, target/name)
 
 
 def main() -> int:
@@ -249,12 +284,32 @@ def main() -> int:
     parser.add_argument("--upgrade", action="store_true", help="overwrite kit-owned files that differ")
     parser.add_argument("--no-discover", action="store_true", help="do not write the discovered layout")
     parser.add_argument("--no-dashboard", action="store_true", help="leave optional Node dashboard settings untouched")
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument("--backup", type=Path, help="new private directory outside the checkout for recovery")
+    recovery.add_argument("--restore", type=Path, help="preview recovery or restore with --apply")
     args = parser.parse_args()
     target = args.target.resolve()
     if not target.is_dir():
         raise SystemExit(f"not a directory: {target}")
     if target == HERE or HERE in target.parents:
         raise SystemExit("target is inside the starter kit; point it at the repository to onboard")
+    if args.restore:
+        if args.upgrade:
+            parser.error("restore and upgrade are separate operations")
+        restore(target, args.restore.resolve(), args.apply)
+        return 0
+    before = {name:identity(target/name) for name in sorted(managed_names())}
+    if args.backup:
+        args.backup = args.backup.resolve()
+        if args.backup.is_relative_to(target) or args.backup.exists():
+            parser.error("use a new private backup directory outside the application")
+        if args.apply:
+            args.backup.mkdir(mode=0o700, parents=True)
+            for name, previous in before.items():
+                if previous:
+                    dest = args.backup/"files"/name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(target/name, dest)
     if not (target / ".git").exists():
         print(f"note: {target} has no git repository. That is fine: freshness is content-based. Without git, "
               "manifests carry no change history and the files a change touched are found from content snapshots.")
@@ -330,6 +385,10 @@ def main() -> int:
               "environment it names, `python tools/context/refresh.py --stale --tests`, "
               "then open the folder in Claude Code and run /build-context. If the "
               "layout above is wrong, run /setup-context in Claude Code instead of refresh.py (docs/01-SETUP.md).")
+    if args.backup and args.apply:
+        changes = {name:[old, new] for name, old in before.items() if (new:=identity(target/name)) != old}
+        (args.backup/"restore.json").write_text(json.dumps({"root":str(target),"changes":changes},
+                                                          indent=2), encoding="utf-8")
     return 0
 
 
