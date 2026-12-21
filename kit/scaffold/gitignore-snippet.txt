@@ -5,6 +5,7 @@ __pycache__/
 /var/context/
 /var/quality/
 /var/traces/
+/var/wiki/
 .coverage*
 !.coveragerc
 .pytest_cache/

@@ -1,4 +1,4 @@
-"""Read-only Git diagnostics for discover.py. Never stage files or invoke a repository build."""
+"""Read-only diagnostics for discover.py. Only the explicit approved CLI migration stages removals."""
 from __future__ import annotations
 
 import os
