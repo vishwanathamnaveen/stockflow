@@ -37,3 +37,20 @@ def test_overlap_and_pressure(tmp_path):
     assert workers(roots,2,2,1024,500)==2
     with pytest.raises(ValueError):
         workers([roots[0],roots[0]/"child"],2,2,1024,500)
+
+
+def test_marker_scan_finds_staged_and_exported_markers_without_echo(tmp_path):
+    import subprocess
+    import json
+    from canary import scan
+    marker="test-marker-2026-only"
+    subprocess.run(["git","init","-q"],cwd=tmp_path,check=True)
+    for path in ("graphs/semantic/docs.jsonl","graphs/kb/chunks.jsonl","logs/output","artifacts/wiki/page",
+                 "graphify-out/graph.json","exports/report.html"):
+        dest = tmp_path/path
+        dest.parent.mkdir(exist_ok=True,parents=True)
+        dest.write_text(marker)
+    subprocess.run(["git","add","--force","exports/report.html"],cwd=tmp_path,check=True)
+    (tmp_path/"exports/report.html").write_text("redacted")
+    result=scan(tmp_path,marker,True)
+    assert result["matches"]==5 and result["staged_matches"]==1 and marker not in json.dumps(result)
