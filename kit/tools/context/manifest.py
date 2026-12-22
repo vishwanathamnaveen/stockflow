@@ -1445,6 +1445,52 @@ def story_call_review(service, entry, candidates, depth):
     return review
 
 
+def check_entry_links(graph, entry, depth):
+    """Check cross-boundary evidence without broadening edit authority or doing another search."""
+    method, path = route_of(entry)
+    api = f"{entry.service}:{method} {path}"
+    mismatches = []
+    callers = set()
+    for edge in graph.get("edges", []):
+        if edge["type"] not in ("rest", "calls_api") or "static" not in edge.get("evidence", []):
+            continue
+        if edge.get("api") == api and edge.get("location"):
+            callers.add(edge.get("location"))
+        elif (edge.get("client") == entry.name and edge.get("target") == entry.service
+              and edge.get("api") and edge.get("location")):
+            mismatches.append({"service": edge["source"], "actual": edge["api"],
+                               "location": edge["location"], "symbol": entry.name})
+    chain = call_chain(entry.service, [entry], min(depth, 3))
+    methods = [entry] + [sym for sym, level, _ in chain.values() if level <= 2 and sym.kind == "method"]
+    rows, ambiguous = mybatis.trace_calls(graph, methods[:16], symbol_index)
+    return dict(route=api, static_callers=len(callers), route_mismatches=mismatches[:3],
+                mapper_links=rows[:5], ambiguous_mappers=ambiguous[:3], graph_reached=len(chain),
+                truncated=len(methods)>16 or len(rows)>5 or len(mismatches)>3 or len(ambiguous)>3)
+
+
+def boundary_review(check, leads, previous, entry):
+    """Give concrete route conflicts and mapper gaps slots within the five-file inspection budget."""
+    gaps = []
+    for row in check["route_mismatches"]:
+        path, _, line = row["location"].rpartition(":")
+        gaps.append(dict(service=row["service"], file=path, line=int(line) if line.isdigit() else None,
+                         symbol=row["symbol"], reason="same name, different route " + row["actual"]))
+    for row in check["mapper_links"]:
+        reason = "possible SQL via " + (row["adapter"] or row["caller"])
+        if row["issues"]:
+            reason += " (" + ", ".join(row["issues"]) + ")"
+        gaps.append(dict(service=row["service"], file=row["location"].split("#")[0],
+                         symbol=row["statement"], reason=reason))
+    out = []
+    seen = {entry.file}
+    for lead in gaps[:1] + leads + gaps[1:] + previous:
+        if lead.get("file") and lead["file"] not in seen:
+            out.append(lead)
+            seen.add(lead["file"])
+    check["omitted_gap_files"] = len({g["file"] for g in gaps} - {r["file"] for r in out[:5]})
+    return out[:5]
+
+
 def weak_seed_conflict(seeds, candidates, words, hits=3, files_required=2, terms_required=2):
     """Don't fan out from one word when three independent code hits agree on a different task phrase."""
     top = candidates[:hits]
@@ -1739,6 +1785,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             index = symbol_index(primary)
     entry_review = (story_pilot and (explicit or seeds.get("story_entry")) and len(seeds["symbols"]) == 1
                     and seeds["symbols"][0].service == primary and route_of(seeds["symbols"][0]))
+    boundary = None
     if semantic_trace is not None and (not explicit or entry_review):
         strong = [sym for sym, ev in zip(seeds["symbols"], seeds["evidence"])
                   if ev["matched"].startswith(("task identifier ", "task API "))]
@@ -1752,8 +1799,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             entry = seeds["symbols"][0]
             leads = linked_review(graph, candidates, [entry], [])
             leads.extend(story_call_review(primary, entry, candidates, int(cfg.get("call_chain_depth", 3))))
-            covered = {item["file"] for item in leads} | {entry.file}
-            leads = (leads + [item for item in previous if item["file"] not in covered])[:5]
+            boundary = check_entry_links(graph, entry, int(cfg.get("call_chain_depth", 3)))
+            leads = boundary_review(boundary, leads, previous, entry)
         else:
             leads = linked_review(graph, candidates, strong, previous, anchors)
         if leads:
@@ -2143,6 +2190,22 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         unknowns.append({"id": "U-1", "severity": "blocking", "key": "seed_service_conflict",
                          "text": f"Weak name matches in {primary} disagree with the top three code hits in {competing}. "
                                  "Check both services and confirm with `--service` and `--seed`."})
+    if boundary:
+        warnings = []
+        if boundary["route_mismatches"]:
+            warnings.append("same-named client calls another route")
+        if boundary["ambiguous_mappers"] or any(row["issues"] for row in boundary["mapper_links"]):
+            warnings.append("ambiguous or dynamic SQL")
+        if boundary["truncated"] or boundary["omitted_gap_files"]:
+            warnings.append("bounded inspection omitted evidence")
+        if not boundary["static_callers"]:
+            warnings.append("no static caller found")
+        if not boundary["graph_reached"]:
+            warnings.append("no mapped downstream calls")
+        if warnings:
+            unknowns.append(dict(id=f"U-{len(unknowns)+1}", severity="major", key="entry_boundary",
+                                 text="Verify before implementation: " + ", ".join(warnings) +
+                                      ". See dependencies.entry_check. No edit permission is implied."))
     gaps = incomplete_targets()
     if gaps:
         severity = registry_gap_severity(gaps, all_services, graph, mode == "analyze" and service and not seeds["unresolved"])
@@ -2391,6 +2454,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         workflow, reason = "fast-track", f"confidence {overall} >= {thresholds['execute']} and risk low"
     else:
         workflow, reason = "plan-approve-execute", f"confidence {overall}, risk {level}"
+    if workflow == "fast-track" and any(u["key"] == "entry_boundary" for u in unknowns):
+        workflow, reason = "plan-approve-execute", "review unresolved HTTP or SQL evidence before editing"
     if workflow in ("fast-track", "plan-approve-execute") and gate_floors:
         floor = stricter(workflow, *[g[1] for g in gate_floors])
         if floor != workflow:
@@ -2465,6 +2530,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         # must_change_services[].direct
         "apis": apis,
         "dependencies": {
+            **({"entry_check": boundary} if boundary else {}),
             "direct": [sym_entry(d["symbol"], d["why"]) for d in direct.values()],
             "transitive": [sym_entry(s, why, lvl) for s, lvl, why in transitive.values() if not s.is_test],
             "cross_service": cross,
@@ -2682,7 +2748,9 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
                    + (", ".join(prior[:5]) or "none") + (" (more in manifest)" if len(prior) > 5 else ""))
     if m["seeds"]["identifiers"]:
         out.append(f"- identifiers: {', '.join(f'`{i}`' for i in m['seeds']['identifiers'])}")
-    if m["seeds"].get("semantic_candidates"):
+    if files and m["seeds"].get("story_entry"):
+        out.append("- Ranked alternatives remain in the manifest. See --shortlist for the original top three.")
+    elif m["seeds"].get("semantic_candidates"):
         out.append(f"- semantic candidates (source `{m['seeds']['source']}`"
                    + (f", expansions: {'; '.join(m['seeds']['expansions'])}" if m["seeds"]["expansions"] else "") + "):")
         preview = m["seeds"]["semantic_candidates"]
@@ -2701,6 +2769,9 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
     guard = trace.get("weak_seed_guard") or {}
     if guard.get("fired") and guard["mode"] == "shadow":
         out.append("- Shadow warning: weak name conflicts with ranked code. Scope is unchanged. Check the cited symbols.")
+    if check := m.get("dependencies", {}).get("entry_check"):
+        out.append(f"- Targeted checks for {check['route']} — {check['static_callers']} static caller(s), "
+                   f"{len(check['mapper_links'])} possible mapper statement(s). External coverage remains unknown.")
     review = trace.get("review_only", [])
     if review:
         out.append("- Inspect only (outside seed selection):")
@@ -2747,7 +2818,7 @@ def discovery_report(m: dict) -> str:
            f"gates={[g['gate'] for g in m['risk']['mandatory_gates']]} workflow={m['workflow']['selected']}",
            f"scope with these seeds: {len(d['direct'])} direct symbol(s), {len(d['transitive'])} transitive, "
            f"{len(m['files'])} file(s), {len(m['apis'])} API(s), {len(d['cross_service'])} cross-service edge(s)"]
-    if len(scores) > 1:
+    if len(scores) > 1 and not m["seeds"].get("story_entry"):
         top = dict(sorted(scores.items(), key=lambda item: -item[1])[:5])
         more = f" (+{len(scores) - len(top)} in manifest intake.service_scores)" if len(scores) > len(top) else ""
         out.append(f"service scores: {top}{more}")
@@ -2756,7 +2827,7 @@ def discovery_report(m: dict) -> str:
     if serious:
         out += ["", "Unknowns (blocking / major):"] + [f"- {u['id']} {u['severity']}: {u['text']}" for u in serious]
     minor = len(m["unknowns"]) - len(serious)
-    if m["seeds"].get("story_entry"):
+    if m["seeds"].get("story_entry") or any(u.get("key") == "verify_story_scope" for u in serious):
         guidance = ("Check the proposed handler, previous matches and affected consumers in source. "
                     "Resolve any disagreement, then rerun with --service and the verified --seed values. "
                     "Repeating this proposal cannot authorize edits.")
@@ -3489,10 +3560,23 @@ def main() -> int:
             candidates, reason, _ = semantic_seeds(args.query_text or args.task, [])
             if reason:
                 raise ValueError(reason)
-            print(json.dumps({"review_only":story.shortlist(candidates),
-                              "instruction":"Check the source and confirm the intended operation before expansion."},
-                             indent=2))
-            return 0 if candidates else 3
+            preview = {"review_only": story.shortlist(candidates),
+                       "instruction": "Check the source and confirm the intended operation before expansion."}
+            cfg = brownfield_config().get("semantic") or {}
+            choices = []
+            if args.story_query and cfg.get("story_entry") is True:
+                terms = intake_terms(args.task, load_answers(args.out or CHANGES / args.id))
+                if not any(terms[k] for k in ("identifiers", "apis", "business_rules", "query_params")):
+                    result = story_entry(candidates, service_graph(), confirmed["action"],
+                                         float(cfg.get("min_dense_score", 0.55)), choices=choices)
+                    if result:
+                        preview["route_for_review"] = result[1]
+                    elif choices:
+                        preview["alternatives"] = choices
+                        preview["instruction"] = ("Check which records and filters distinguish these operations. "
+                                                  "Ask one business question before expanding scope.")
+            print(json.dumps(preview, indent=2))
+            return 0 if candidates and not choices else 3
         except (ValueError, OSError, ImportError) as exc:
             parser.error(str(exc))
     if args.service and args.service not in registry():

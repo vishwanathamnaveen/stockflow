@@ -162,3 +162,31 @@ def test_tie_needs_unique_ranked_graph_support(orders, monkeypatch):
     assert m.story_entry(hits, graph, "list orders", .55)[0] == second
     graph["edges"][0]["location"] = "sales/store.py:80"
     assert m.story_entry(hits, graph, "list orders", .55) is None
+
+
+def test_shortlist_pauses_before_expansion_on_tied_routes(orders, monkeypatch, tmp_path, capsys):
+    import json
+    import sys
+    import semantic_index
+    add, _, hits = orders
+    add("list_active_orders", "/active")
+    add("list_archived_orders", "/archived")
+    monkeypatch.setattr(m, "analyse", lambda *a, **kw: pytest.fail("expanded dependencies"))
+    monkeypatch.setattr(m, "brownfield_config", lambda: {"semantic": {"story_entry": True}})
+    monkeypatch.setattr(semantic_index, "INDEX_DIR", tmp_path)
+    monkeypatch.setattr(m, "refresh_in_progress", lambda: False)
+    monkeypatch.setattr(m, "semantic_seeds", lambda *args: (hits, None, {}))
+    monkeypatch.setattr(m, "source_state", lambda: dict(source_state_digest="current"))
+    monkeypatch.setattr(sys, "argv", ["manifest.py", "--task", "Improve order listing", "--story-query",
+                                      "action", "--shortlist", "--out", str(tmp_path)])
+    (tmp_path/"meta.json").write_text('{"source_state_digest":"current"}')
+    (tmp_path/"clarifications.yaml").write_text(
+        'answers: [{key: "product:action", question: "Which?", answer: "list orders", answered_by: "owner"}]')
+    assert m.main() == 3
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["alternatives"] == ["sales:GET /active", "sales:GET /archived"]
+    assert "route_for_review" not in preview
+    hits.pop()
+    assert m.main() == 0
+    assert json.loads(capsys.readouterr().out)["route_for_review"]["route"] == "sales:GET /active"
+    assert not (tmp_path/"baseline.json").exists()

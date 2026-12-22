@@ -136,3 +136,88 @@ def impact(graph, service, direct, touched, entities):
         result.append({**row, "via": "method" if via_method else "table",
                        "entities": sorted(name for name, table in entities.items() if table.lower() in refs)})
     return result
+
+
+# These checks are bounded to already indexed JVM source. They provide review leads, not SQL execution proof.
+_JAVA_LITERAL = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
+_RECEIVER = re.compile(r'\b(\w+)\s*\.\s*(\w+)\s*\(')
+
+
+def _calls(index, sym):
+    text = index.texts.get(sym.file, "")
+    body = "\n".join(text.splitlines()[sym.start-1:sym.end])
+    return set(_RECEIVER.findall(_JAVA_LITERAL.sub(" ", body)))
+
+
+def trace_calls(graph, methods, get_index):
+    """Follow a typed call directly or through one imported interface to a matching mapper statement."""
+    by_method = defaultdict(list)
+    for row in graph.get("mapper_statements", []):
+        by_method[row["statement"].rsplit(".", 1)[-1]].append(row)
+    found = {}
+    ambiguous = set()
+    adapter_services = set()
+    for caller in methods:
+        if caller.language != "java":
+            continue
+        source = get_index(caller.service)
+        text = _JAVA_LITERAL.sub(" ", source.texts.get(caller.file, ""))
+        imports = set(re.findall(r"\bimport\s+([\w.]+)\s*;", text))
+        for receiver, name in sorted(_calls(source, caller)):
+            if name not in by_method:
+                continue
+            types = set(re.findall(r"\b(\w+)\s+" + re.escape(receiver) + r"\s*[;=,)]", text))
+            owners = {item for item in imports if item.rsplit(".", 1)[-1] in types}
+            if len(owners) != 1:
+                continue
+            owner = owners.pop()
+            options = []
+            for row in by_method[name]:
+                namespace = row["statement"].rsplit(".", 1)[0]
+                if namespace == owner:
+                    options.append((row, None))
+                    continue
+                # A DAO may dispatch through a typed implementation in the mapper module.
+                if row["service"] not in graph.get("services", {}):
+                    continue
+                # Avoid opening every service index for common method names.
+                if row["service"] not in adapter_services and len(adapter_services) >= 3:
+                    ambiguous.add(caller.label() + " -> " + name + " (adapter limit)")
+                    continue
+                adapter_services.add(row["service"])
+                idx = get_index(row["service"])
+                interface = owner.rsplit(".", 1)[-1]
+                interfaces = [s for s in idx.find(interface) if s.kind == "class" and not s.is_test
+                              and (pkg := PACKAGE.search(idx.texts.get(s.file, "")))
+                              and pkg[1] + "." + s.qualname == owner]
+                if len(interfaces) != 1 or not any(s.file == interfaces[0].file
+                                                   for s in idx.find(interface + "." + name)):
+                    continue
+                for target in idx.find(name):
+                    if target.is_test or target.kind != "method":
+                        continue
+                    parent = target.qualname.rsplit(".", 1)[0]
+                    if not any(interface in cls.bases and cls.file == target.file for cls in idx.find(parent)):
+                        continue
+                    impl = _JAVA_LITERAL.sub(" ", idx.texts.get(target.file, ""))
+                    if not re.search(r"\bimport\s+" + re.escape(namespace) + r"\s*;", impl):
+                        continue
+                    mapper = re.escape(namespace.rsplit(".", 1)[-1])
+                    inherited = re.search(r"\bextends\s+[\w.]+\s*<[^>{}]*\b" + mapper + r"\b", impl)
+                    for field, operation in _calls(idx, target):
+                        if operation != name:
+                            continue
+                        declared = set(re.findall(r"\b(\w+)\s+" + re.escape(field) + r"\s*[;=,)]", impl))
+                        if declared == {mapper} or (not declared and inherited):
+                            options.append((row, target))
+                            break
+            if not options:
+                continue
+            if len(options) != 1 or not options[0][0].get("method_file"):
+                ambiguous.add(caller.label() + " -> " + name)
+                continue
+            row, adapter = options[0]
+            found[row["location"]] = dict(service=row["service"], statement=row["statement"],
+                location=row["location"], caller=caller.label(), method_file=row["method_file"],
+                adapter=adapter.label() if adapter else None, issues=row.get("issues", []))
+    return [found[key] for key in sorted(found)], sorted(ambiguous)

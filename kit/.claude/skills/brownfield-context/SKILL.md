@@ -74,6 +74,9 @@ opening the file.
    the manifest and `change.md` are written once, by the run in phase 4.
    In the optional HTTP pilot, `Seeds (source story)` is a proposed entry. Compare its binding and all previous
    matches in `seeds.story_entry` against the request. Inspect the handler, client and possible delegates in source.
+   Check `dependencies.entry_check` for route conflicts, mapper leads and truncated results. A missing static
+   caller leaves coverage unknown. The pilot preview omits duplicate rankings. For unresolved shortlist ties
+   (exit 3), clarify the affected records or filters before expansion. Resolve `verify_story_scope` in source.
    Return ambiguity to the requester. Never auto-copy the proposed symbol into `--seed`. Confirm all required
    services explicitly before implementation. The proposal cannot authorize edits.
    `Seeds (source semantic)` means no name matched: treat every landing point as a hypothesis until you read it.
