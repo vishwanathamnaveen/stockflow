@@ -1411,6 +1411,32 @@ def linked_review(graph, candidates, seeds, previous, review_hits=()):
     return (leads + [p for p in previous if p["file"] not in seen])[:5]
 
 
+def story_call_review(service, entry, candidates, depth):
+    """Inspect at most two likely delegates. Graph reachability alone is not edit authority."""
+    if not route_of(entry) or entry.service != service:
+        return []
+    chain = call_chain(service, [entry], min(depth, 3))
+    if not chain:
+        return []
+    index = symbol_index(service)
+    ranked = {s.key for hit in candidates[:10] if hit["service"] == service and hit.get("file")
+              for s in candidate_symbols(index, hit)}
+    review = []
+    seen = {entry.file}
+    for sym, level, origin in sorted(chain.values(), key=lambda row: (row[0].key not in ranked, row[1], row[0].key)):
+        if sym.file in seen or sym.kind == "class" or sym.is_test:
+            continue
+        if sym.key not in ranked and sym.name != entry.name:
+            continue
+        reason = "ranked" if sym.key in ranked else "same method name"
+        review.append(dict(service=service, file=sym.file, symbol=sym.label(), line=sym.start,
+                           reason=f"possible delegate of {origin} (graph depth {level}, {reason})"))
+        seen.add(sym.file)
+        if len(review) == 2:
+            break
+    return review
+
+
 def weak_seed_conflict(seeds, candidates, words, hits=3, files_required=2, terms_required=2):
     """Don't fan out from one word when three independent code hits agree on a different task phrase."""
     top = candidates[:hits]
@@ -1463,7 +1489,7 @@ _ENTRY_SKIP = set("the and for from with this that then into when which where ca
 def story_entry(candidates, graph, action, floor):
     """Find a single code-backed HTTP entry in the admitted pool. No additional search."""
     words = set(re.findall(r"[a-z][a-z0-9]{2,}", change_text(action).lower())) - _ENTRY_SKIP
-    if len(words) < 2:
+    if len(words) < 2 or re.search(r"\b(?:not|never|except|without)\b", action, re.I):
         return None
     routes = defaultdict(list)
     for api in graph["apis"]:
@@ -1481,6 +1507,13 @@ def story_entry(candidates, graph, action, floor):
         sym = matches[0]
         route = route_of(sym)
         if not route or route[0] == "ANY" or sym.label() != hit["symbol"]:
+            continue
+        # Do not suggest a deletion for a read, or a read for a requested deletion.
+        if (route[0] == "DELETE") != bool(words & {"delete", "remove"}):
+            continue
+        if route[0] == "GET" and words & {"create", "update", "edit"}:
+            continue
+        if route[0] in ("POST", "PUT", "PATCH") and words & {"list", "view", "read", "show", "download"}:
             continue
         bindings = routes.get((service, *route), [])
         if len(bindings) != 1:
@@ -1550,7 +1583,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     cfg = brownfield_config()
     answers = answers or {}
     depth = int(cfg.get("transitive_depth", 3))
-    terms = intake_terms(task, answers)
+    story_pilot = bool(story_query) and (cfg.get("semantic") or {}).get("story_entry") is True
+    terms = intake_terms(task, answers) if story_pilot else extract_terms(task)
     primary, service_scores = resolve_service(terms, service)
     expansions = expansions or []
     candidates, semantic_note, semantic_trace = [], None, None
@@ -1648,14 +1682,16 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                 seeds["evidence"].append({"symbol": f"{sym.service}:{sym.label()}", "file": sym.file,
                                           "matched": f"{why}, ranked by the semantic search {score:.2f}"})
     graph = service_graph()
-    if story_query and candidates and not (explicit or service or disputed or competing or expansions):
+    if story_pilot and candidates and not (explicit or service or disputed or competing or expansions):
         action = story.fields(answers).get("action")
         proposed = propose_story_entry(candidates, graph, action, cfg.get("semantic") or {}, terms, seeds, primary)
         if proposed:
             seeds = proposed
             primary = seeds["story_entry"]["service"]
             index = symbol_index(primary)
-    if semantic_trace is not None and not explicit:
+    entry_review = (story_pilot and (explicit or seeds.get("story_entry")) and len(seeds["symbols"]) == 1
+                    and seeds["symbols"][0].service == primary and route_of(seeds["symbols"][0]))
+    if semantic_trace is not None and (not explicit or entry_review):
         strong = [sym for sym, ev in zip(seeds["symbols"], seeds["evidence"])
                   if ev["matched"].startswith(("task identifier ", "task API "))]
         previous = semantic_trace.get("review_only", [])
@@ -1664,7 +1700,14 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         # On disagreement, inspect actual routes for corroborating review hits, never infer a route by name.
         anchors = [c for c in previous if c.get("score") and
                    len(set(terms["words"]).intersection(split_words(c["symbol"]))) >= 2] if disputed else []
-        leads = linked_review(graph, candidates, strong, previous, anchors)
+        if entry_review:
+            entry = seeds["symbols"][0]
+            leads = linked_review(graph, candidates, [entry], [])
+            leads.extend(story_call_review(primary, entry, candidates, int(cfg.get("call_chain_depth", 3))))
+            covered = {item["file"] for item in leads} | {entry.file}
+            leads = (leads + [item for item in previous if item["file"] not in covered])[:5]
+        else:
+            leads = linked_review(graph, candidates, strong, previous, anchors)
         if leads:
             semantic_trace["review_only"] = leads
         else:

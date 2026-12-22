@@ -106,3 +106,33 @@ def test_proposal_is_opt_in_and_preserves_previous_evidence(orders):
     assert "explicit" not in chosen["evidence"][0]["matched"]
     prior["symbols"] = [target]
     assert select() is None
+
+
+@pytest.mark.parametrize("name,method,action", [
+    ("list_orders", "GET", "delete orders from list"),
+    ("delete_orders", "DELETE", "list orders"),
+    ("delete_orders", "DELETE", "never delete orders"),
+    ("edit_order", "GET", "edit order"),
+    ("create_order", "POST", "show create order"),
+])
+def test_conflicting_http_action_and_negative_requests_abstain(orders, name, method, action):
+    add, graph, hits = orders
+    add(name, "/orders", method)
+    assert m.story_entry(hits, graph, action, 0.55) is None
+
+
+def test_graph_delegates_are_bounded_and_require_corroboration(monkeypatch):
+    route = Symbol("sales", "sales/views.py", "place", "function", 2, 9, route=("POST","/order"))
+    syms = [Symbol("sales", f"sales/{name}.py", method, "function", 10, 13)
+            for name, method in [("api","place"), ("impl","place"), ("billing","charge"), ("misc","log")]]
+    hit = dict(service="sales", file=syms[2].file, line=10, symbol=syms[2].label())
+    def chain(service, entries, depth):
+        assert service == "sales" and entries == [route] and depth == 3
+        return {s.key: (s, i + 1, route.label()) for i, s in enumerate(syms)}
+    monkeypatch.setattr(m, "call_chain", chain)
+    monkeypatch.setattr(m, "symbol_index", lambda service: SimpleNamespace(find=lambda label: [syms[2]]))
+    leads = m.story_call_review("sales", route, [hit], 8)
+    assert [row["symbol"] for row in leads] == ["billing.charge", "api.place"]
+    assert "ranked" in leads[0]["reason"] and "same method name" in leads[1]["reason"]
+    assert m.story_call_review("other", route, [hit], 8) == []
+    assert m.story_call_review("sales", syms[0], [hit], 8) == []
