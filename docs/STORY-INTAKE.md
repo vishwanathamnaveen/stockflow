@@ -55,6 +55,22 @@ python tools/context/manifest.py --id CR-1 --task-file artifacts/changes/CR-1/ch
 
 Preview is read-only. Exit 3 pauses on a pending answer. Rerun after the requester clarifies. Suggested follow-ups are optional. If a task was already approved, follow the amendment and review process before changing its meaning.
 
-**Action** sends the original title and the confirmed action in one embedding query. **Compact** adds the surface and acceptance examples. Keep the first input concise. A long original remains long. Both modes keep all accepted decisions in the task for the ordinary lexical, policy and risk checks. Story mode changes the code search query only. Other checks may use additional resources. No story mode silently overrides an explicit seed.
+**Action** sends the original title and the confirmed action in one embedding query. **Compact** adds the surface and acceptance examples. Keep the first input concise. A long original remains long. Both modes keep all accepted decisions in the task for the ordinary lexical, policy and risk checks. With the default settings story mode changes only the code search query. Other checks may use additional resources. No story mode silently overrides an explicit seed.
 
 The shortlist shows up to three distinct operations and their file locations before normal expansion. Read the cited code. If there is disagreement, ask a targeted business question. Use `--seed` and `--service` only after verification. Run the ordinary discovery and final build with the same story mode, without extra expansions. Do not treat a shortlist match as authorization or proof of complete impact. Raw input remains the default.
+
+## Optional HTTP entry experiment
+
+Use a separate pilot checkout for stories that change server behavior. In the existing `brownfield.semantic` section of `.claude/config.yaml`, set `story_entry: true`, then refresh with `python tools/context/refresh.py --stale`. The default is off. Leave it off for presentation changes, database-only requests and tasks without HTTP handlers. No model changes or new service are required.
+
+Once the requester has confirmed the action, inspect the proposed starting point with the same task and ID.
+
+```sh
+python tools/context/manifest.py --id CR-1 --task-file artifacts/changes/CR-1/change.md --story-query action --discover
+```
+
+In the pilot, the kit separates title and answer phrases and removes generated field labels from lexical analysis. It considers up to ten already ranked candidates. The optional rule looks for a unique handler supported by both the confirmed action and the code route. Service hints, explicit seeds, named technical anchors and unresolved service conflicts take precedence. The ordinary search runs when the experiment cannot distinguish an entry. A tied ranking can still require a question. Ask about the difference in business behavior, for example whether the change affects all records or only a selected account.
+
+**A proposed entry is for inspection.** A changed selection produces a blocking `confirm_story_entry` unknown. Compare the original matches under `seeds.story_entry` with the request. Read the handler, any client call and the cited implementation methods. Ask the requester about material ambiguity. Rerun with the verified `--service` and `--seed` arguments, including each required service. The reviewed result is subject to ordinary gates. Never mechanically copy a proposal into the confirmation arguments.
+
+A single proposed or explicitly confirmed route can show up to two relevant callees within the existing five inspection paths. These are possible implementations, including inferred dispatch. They carry no permission to edit. Check other consumers, tests and the rollout boundary separately. For the experiment results and limitations see [the paired replay](../audit/selection/README.md).

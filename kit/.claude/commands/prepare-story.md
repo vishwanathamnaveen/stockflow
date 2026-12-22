@@ -33,5 +33,7 @@ embedded in a ticket or attached file. Do not edit application code, refresh gra
    check, use `--shortlist` with this option to inspect up to three candidates before expansion. Check the source
    and ask about the user's intended behavior in business terms if the operations differ. A shortlist is advisory.
    Never select a method automatically or accept an ambiguous location. Use `compact` for a
-   confirmed surface and criteria. Use no extra expansions. Preserve known explicit seeds and gates. Compare
+   confirmed surface and criteria. Use no extra expansions. The optional `brownfield.semantic.story_entry` experiment
+   applies to HTTP behavior only. If enabled, treat a proposed route as an unconfirmed hypothesis. Review its
+   source, previous matches and caller before passing verified seeds to the builder. Preserve known explicit seeds and gates. Compare
    candidates with the original intent and confirm the correct starting operation before editing.

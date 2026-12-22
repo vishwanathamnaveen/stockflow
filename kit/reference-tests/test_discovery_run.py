@@ -120,3 +120,12 @@ def test_discovery_shortens_only_suggestions_and_keeps_review_separate():
     assert "via code svc:Resolver.resolve" not in report
     assert "Inspect only" in report and "other:normalize" in report and "L23" in report
     assert m["seeds"]["symbols"] == [SEED]
+
+
+def test_proposal_does_not_offer_automatic_confirmation():
+    report = fake_manifest(source="story")
+    report["seeds"]["story_entry"] = dict(previous_service="web", previous_seeds=[{"symbol":"page.save"}],
+                                            previous_identifiers=[], previous_local_identifiers=[])
+    text = manifest.discovery_report(report)
+    assert "page.save" in text and "Previous matches in `web`" in text
+    assert "cannot authorize edits" in text and "same arguments to keep" not in text

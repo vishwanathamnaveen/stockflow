@@ -161,8 +161,8 @@ brownfield:
     required: true                    # every manifest runs semantic search (also with explicit --seed, as a
                                        # cross-check) and the knowledge base; missing faiss/sentence-transformers or
                                        # a missing/torn index -> manifest.py exits 5, writes nothing. --semantic off refused
-    # candidates become seeds only when name matching finds nothing and no --seed was given; semantic-only landing
-    # points add a major unknown and can never be fast-track
+    # The story entry experiment can propose a different binding and blocks until confirmed.
+    # Semantic-only landing points add a major unknown and can never be fast-track.
   knowledge_base:                      # tools/context/knowledge_base.py — retrieval over PDFs / Excel / CSV / notes
     roots: [knowledge]                 # drop documents here; refresh.py detects added/changed/removed files by content
     chunk_chars: 1200                  # passage size (pdf pages and sheet row groups are split above this)

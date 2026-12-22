@@ -72,6 +72,10 @@ opening the file.
    its file and what matched it, the *semantic candidates* (score + the rule/API/topic/code hit that led there), the
    one-word matches set aside and the blocking/major unknowns. That report (a few KB) is all you read from this run;
    the manifest and `change.md` are written once, by the run in phase 4.
+   In the optional HTTP pilot, `Seeds (source story)` is a proposed entry. Compare its binding and all previous
+   matches in `seeds.story_entry` against the request. Inspect the handler, client and possible delegates in source.
+   Return ambiguity to the requester. Never auto-copy the proposed symbol into `--seed`. Confirm all required
+   services explicitly before implementation. The proposal cannot authorize edits.
    `Seeds (source semantic)` means no name matched: treat every landing point as a hypothesis until you read it.
    Semantic search is **required** (`brownfield.semantic.required`): every run, including the final `--seed` run,
    searches FAISS + BM25 and the knowledge base and records `seeds.semantic_search.ran: true`. Exit 5 means the

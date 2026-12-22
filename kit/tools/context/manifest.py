@@ -2700,9 +2700,14 @@ def discovery_report(m: dict) -> str:
     if serious:
         out += ["", "Unknowns (blocking / major):"] + [f"- {u['id']} {u['severity']}: {u['text']}" for u in serious]
     minor = len(m["unknowns"]) - len(serious)
-    out += ["", (f"{minor} minor unknown(s) not listed. " if minor else "")
-            + "Next: read the seeds' source, then run again without --discover to write the manifest and change.md: "
-              "with `--seed <symbol>` for each landing point, or with the same arguments to keep these seeds."]
+    if m["seeds"].get("story_entry"):
+        guidance = ("Check the proposed handler, previous matches and affected consumers in source. "
+                    "Resolve any disagreement, then rerun with --service and the verified --seed values. "
+                    "Repeating this proposal cannot authorize edits.")
+    else:
+        guidance = ("read the seeds' source, then run again without --discover to write the manifest and change.md: "
+                    "with `--seed <symbol>` for each landing point, or with the same arguments to keep these seeds.")
+    out += ["", (f"{minor} minor unknown(s) not listed. " if minor else "") + "Next: " + guidance]
     return "\n".join(out)
 
 
