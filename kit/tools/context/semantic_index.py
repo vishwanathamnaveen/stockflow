@@ -223,6 +223,37 @@ def corpus() -> list[dict]:
 
 
 @lru_cache
+def encoder_runtime():
+    """Identify the actual import target without loading PyTorch or recording local paths."""
+    from importlib import metadata, util
+
+    spec = util.find_spec("sentence_transformers")
+    origin = Path(spec.origin) if spec and spec.origin else None
+    runtime = {"loader": _sha(origin.read_bytes()) if origin and origin.is_file() else "missing"}
+    for package in ("sentence-transformers", "transformers", "tokenizers", "torch", "onnxruntime"):
+        try:
+            runtime[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            pass
+    return runtime
+
+
+def encoder_profile(name):
+    """Track the cached Hub revision when present. No network or model load on a warm build."""
+    profile = dict(encoder_runtime())
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", name) and not Path(name).is_dir():
+        try:
+            from huggingface_hub.constants import HF_HUB_CACHE
+            ref = Path(HF_HUB_CACHE) / ("models--" + name.replace("/", "--")) / "refs/main"
+            revision = ref.read_text(encoding="ascii").strip()
+            if re.fullmatch("[0-9a-f]{40}", revision):
+                profile["revision"] = revision
+        except (ImportError, OSError, UnicodeError):
+            pass
+    return profile
+
+
+@lru_cache
 def model(name: str):
     """Load from the local cache first (no network, works air-gapped); download only on first use."""
     from sentence_transformers import SentenceTransformer  # heavy import: only when needed
@@ -339,9 +370,7 @@ class IndexInconsistent(RuntimeError):
 def _cache_trusted(meta: dict, docs_bytes: bytes, vec_bytes: bytes) -> bool:
     """Reusing vectors by position is only safe when docs.jsonl and vectors.npy come from the same build; a torn
     write would otherwise attach one document's vector to another's hash and poison every later build."""
-    if "docs_sha" not in meta:      # built before checksums existed: trust it, as earlier versions did
-        return True
-    return meta["docs_sha"] == _sha(docs_bytes) and meta.get("vectors_sha") == _sha(vec_bytes)
+    return meta.get("docs_sha") == _sha(docs_bytes) and meta.get("vectors_sha") == _sha(vec_bytes)
 
 
 def freshness() -> dict:
@@ -360,9 +389,12 @@ def freshness() -> dict:
             "metadata_changed": sorted(i for i in common_ids if now[i][0] == indexed[i][0] and now[i][1] != indexed[i][1])}
     model_changed = meta.get("model") != settings()["model"]
     embed_changed = meta.get("embed_version", 1) != EMBED_VERSION
-    stale = model_changed or embed_changed or any(diff.values())
+    runtime_changed = meta.get("encoder") != encoder_profile(settings()["model"])
+    stale = model_changed or embed_changed or runtime_changed or any(diff.values())
     out = {"state": "stale" if stale else "fresh", **{k: len(v) for k, v in diff.items()},
            "examples": (diff["changed"] + diff["new"] + diff["removed"] + diff["metadata_changed"])[:5]}
+    if runtime_changed:
+        out["encoder_changed"] = True
     if embed_changed:
         out["embed_version_changed"] = f"{meta.get('embed_version', 1)} -> {EMBED_VERSION}"
     if model_changed:
@@ -396,7 +428,8 @@ def build(full: bool = False) -> dict:
         if not trusted:
             print("warning: vectors.npy and docs.jsonl are from different builds; re-embedding everything")
         if (not full and trusted and old_meta.get("model") == cfg["model"]
-                and old_meta.get("embed_version", 1) == EMBED_VERSION):
+                and old_meta.get("embed_version", 1) == EMBED_VERSION
+                and old_meta.get("encoder") == encoder_profile(cfg["model"])):
             old_vectors = np.load(io.BytesIO(vec_bytes))
             for i, old in enumerate(old_docs):
                 if old.get("hash") and i < len(old_vectors):
@@ -423,7 +456,8 @@ def build(full: bool = False) -> dict:
     write_atomic(docs_path, docs_bytes)
     write_atomic(vec_path, vec_bytes)
     write_atomic(INDEX_DIR / "index.faiss", index_bytes)
-    meta = {"model": cfg["model"], "embed_version": EMBED_VERSION, "dim": int(vectors.shape[1]), "documents": len(docs),
+    meta = {"model": cfg["model"], "encoder": encoder_profile(cfg["model"]),
+            "embed_version": EMBED_VERSION, "dim": int(vectors.shape[1]), "documents": len(docs),
             "embedded_now": len(todo), "windows_encoded": windows, "reused": len(docs) - len(todo),
             "removed": len(old_ids - {d["id"] for d in docs}),
             "by_type": dict(Counter(d["type"] for d in docs)), "commit": head_commit(), **state,
@@ -444,15 +478,18 @@ def _read_consistent():
         index_bytes = (INDEX_DIR / "index.faiss").read_bytes()
         meta = json.loads(meta_text)
         docs = [json.loads(line) for line in docs_bytes.decode("utf-8").splitlines()]
-        index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype="uint8"))
+        if meta.get("encoder") != encoder_profile(settings()["model"]):
+            raise IndexInconsistent("semantic encoder changed or unknown, run refresh.py --stale")
+        if meta.get("embed_version") != EMBED_VERSION or meta.get("model") != settings()["model"]:
+            raise IndexInconsistent("semantic model or document format changed, run refresh.py --stale")
         consistent = (meta_path.read_text(encoding="utf-8") == meta_text          # no rebuild landed mid-read
-                      and index.ntotal == len(docs) == meta.get("documents", len(docs))
-                      and ("docs_sha" not in meta or (meta["docs_sha"] == _sha(docs_bytes)
-                                                      and meta.get("index_sha") == _sha(index_bytes))))
+                      and meta.get("documents") == len(docs)
+                      and meta.get("docs_sha") == _sha(docs_bytes)
+                      and meta.get("index_sha") == _sha(index_bytes))
         if consistent:
-            if meta.get("embed_version", 1) != EMBED_VERSION or meta.get("model") != settings()["model"]:
-                raise IndexInconsistent("semantic model or document format changed, run refresh.py --stale")
-            return index, docs, meta
+            index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype="uint8"))
+            if index.ntotal == len(docs) and index.d == meta.get("dim"):
+                return index, docs, meta
         time.sleep(0.5 * (attempt + 1))
     raise IndexInconsistent(f"semantic index files in {rel(INDEX_DIR)}/ do not match each other (a refresh is "
                             "running or a build crashed); run `python tools/context/refresh.py --stale`")

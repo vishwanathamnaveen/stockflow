@@ -234,11 +234,14 @@ def freshness() -> dict:
     diff = {"new": sorted(set(files) - set(built)), "removed": sorted(set(built) - set(files)),
             "changed": sorted(f for f in set(files) & set(built) if files[f] != built[f])}
     cfg = settings()
+    import semantic_index
     reasons = []
     if meta.get("settings_digest") != settings_digest(cfg):
         reasons.append("chunking settings, safety screen or knowledge-base version changed")
     if meta.get("model") != cfg["model"]:
         reasons.append(f"model {meta.get('model')} -> {cfg['model']}")
+    elif meta.get("encoder") != semantic_index.encoder_profile(cfg["model"]):
+        reasons.append("knowledge-base encoder changed or unknown")
     stale = bool(reasons) or any(diff.values())
     out = {"state": "stale" if stale else "fresh", "sources": len(files), **{k: len(v) for k, v in diff.items()},
            "examples": (diff["changed"] + diff["new"] + diff["removed"])[:5]}
@@ -265,7 +268,8 @@ def build(full: bool = False) -> dict:
         if not trusted:
             print("warning: knowledge-base files are from different builds; re-extracting and re-embedding everything")
             old_meta, old_chunks = {}, []
-        elif not full and old_meta.get("model") == cfg["model"] and vec_bytes:
+        elif (not full and old_meta.get("model") == cfg["model"] and vec_bytes
+              and old_meta.get("encoder") == semantic_index.encoder_profile(cfg["model"])):
             vectors = np.load(io.BytesIO(vec_bytes))
             cached = {c["hash"]: vectors[i] for i, c in enumerate(old_chunks) if i < len(vectors)}
     reuse = not full and old_meta.get("settings_digest") == digest
@@ -319,6 +323,7 @@ def build(full: bool = False) -> dict:
     write_atomic(index_path, index_bytes)
     old_ids = {c["id"] for c in old_chunks}
     meta = {"kb_version": KB_VERSION, "model": cfg["model"], "settings_digest": digest,
+            "encoder": semantic_index.encoder_profile(cfg["model"]),
             "documents": len(chunks), "sources": hashes, "extracted_now": extracted,
             "embedded_now": len(todo), "reused": len(chunks) - len(todo),
             "removed": len(old_ids - {c["id"] for c in chunks}),
@@ -358,6 +363,9 @@ def _read_consistent():
               and meta.get("chunks_sha") == semantic_index._sha(chunk_bytes)
               and meta.get("index_sha") == semantic_index._sha(index_bytes))
         if ok:
+            name = settings()["model"]
+            if meta.get("model") != name or meta.get("encoder") != semantic_index.encoder_profile(name):
+                raise IndexInconsistent("knowledge-base encoder changed or unknown, run refresh.py --stale")
             index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype="uint8"))
             if index.ntotal == len(chunks):
                 return index, chunks, meta

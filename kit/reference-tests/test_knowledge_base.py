@@ -317,3 +317,18 @@ def test_k10_retrieval_log_shows_passages_the_score_floor_dropped(env, monkeypat
     assert trace["dropped_not_listed"] == trace["passages"] - 2
     unfiltered = kb.search("return window", k=2, min_dense=1.01)
     assert unfiltered == []                                       # same documents as the filtered search
+
+
+def test_kb_encoder_change_reuses_extraction_only(env, monkeypatch):
+    root, fake = env
+    (root / "returns.csv").write_text("item,policy\ncard,exchange")
+    monkeypatch.setattr(semantic_index, "encoder_profile", lambda _: {"loader": "old"})
+    first = kb.build()
+    assert first["embedded_now"] > 0
+    monkeypatch.setattr(semantic_index, "encoder_profile", lambda _: {"loader": "new"})
+    assert kb.freshness()["state"] == "stale"
+    with pytest.raises(kb.IndexInconsistent, match="encoder"):
+        kb.search("policy")
+    fresh = kb.build()
+    assert fresh["embedded_now"] == first["documents"] and fresh["extracted_now"] == []
+    assert kb.build()["embedded_now"] == 0
