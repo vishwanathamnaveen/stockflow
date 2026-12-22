@@ -1,0 +1,45 @@
+........................................................................ [ 23%]
+........................................................................ [ 46%]
+........................................................................ [ 69%]
+........................................................................ [ 92%]
+.......................                                                  [100%]
+311 passed in 4.53s
+........................................................................ [ 23%]
+........................................................................ [ 46%]
+........................................................................ [ 69%]
+........................................................................ [ 92%]
+.......................                                                  [100%]
+311 passed in 3.57s
+....                                                                     [100%]
+4 passed in 0.09s
+Dry run unchanged. Upgrade preserved client inputs. Conflicting restore refused. All original file hashes restored.
+Success
+  graphify: ['orders']  enrich-only: -  tests: -
+  semantic index: 2 docs (2 embedded, 0 reused, 0 removed)
+Registry changes {'owner': ['orders']}
+Renew owner authorization before execution for orders
+  graphify: -  enrich-only: -  tests: -
+  semantic index: 2 docs (1 embedded, 1 reused, 0 removed)
+Registry changes {'description': ['orders']}
+  graphify: -  enrich-only: -  tests: -
+  semantic index: 2 docs (1 embedded, 1 reused, 0 removed)
+Cold KB build and retrieval passed
+Warm KB reuse and damaged FAISS recovery passed
+Cold and warm index agree 4207 documents 4251 windows
+A top 1 / 3 / 10 0 2 7 queries 16
+B top 1 / 3 / 10 1 3 7 queries 16
+C top 1 / 3 / 10 5 12 16 queries 16
+D top 1 / 3 / 10 6 12 16 queries 16
+E top 1 / 3 / 10 7 11 16 queries 16
+F top 1 / 3 / 10 6 8 16 queries 48
+G top 1 / 3 / 10 4 11 15 queries 16
+action {'handler': 16, 'controller': 16, 'files': 153, 'paths': 79, 'bytes': 46569} proposals 11 misses []
+compact {'handler': 13, 'controller': 14, 'files': 572, 'paths': 74, 'bytes': 45392} proposals 10 misses ['01', '06', '08']
+Previously disputed bindings matching the Spring probe 31
+original 219 matched of 222
+additional 1 matched of 2
+MyBatis permission and filter checks 8
+namespace not indexed 3
+method not indexed 1
+conditional table access 9
+dynamic or unresolved SQL 2

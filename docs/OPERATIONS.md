@@ -13,6 +13,12 @@ python install.py APP --restore PRIVATE_NEW_DIRECTORY --apply
 
 The last two commands preview and perform recovery. Recovery compares the expected post-installation state before changing any file. Reconcile later edits separately. Recovery covers successfully completed installs and managed files only. Snapshot the workspace externally before migration to cover interruption. Restore the matching toolchain, rebuild incompatible indexes, and repeat the application tests. Never infer a missing legacy baseline from modified sources.
 
+### Index compatibility and ownership changes
+
+After upgrading, run `python tools/context/refresh.py --stale` with the approved environment and model cache. Budget for one complete embedding pass on older indexes that lack encoder metadata. The kit compares loader, library versions and the local Hub revision when available. Keep model files immutable. If local weights were replaced under the same name without a revision change, run `python tools/context/semantic_index.py build --full` and, for projects with document sources, `python tools/context/knowledge_base.py build --full`. Refresh again and check freshness. Use only trusted local artifacts. Checksums can identify interrupted writes but cannot verify who created a cache.
+
+Inspect `refreshed.registry_changes` in the refresh snapshot for changes to service owners or descriptions. Owner changes require a new approved record and sign-off from the current owner in the protected qualification process. A local refresh does not grant authorization.
+
 ## Checkout choices
 
 | Layout | Action |

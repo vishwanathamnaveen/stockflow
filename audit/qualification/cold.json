@@ -1,0 +1,33 @@
+{
+  "model": "BAAI/bge-small-en-v1.5",
+  "encoder": {
+    "loader": "20019c9c1e93e523631f8cccc912f70834e0d7bf",
+    "sentence-transformers": "6.1.0",
+    "transformers": "5.17.0",
+    "tokenizers": "0.23.2",
+    "torch": "2.14.0+cpu",
+    "revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+  },
+  "embed_version": 2,
+  "dim": 384,
+  "documents": 4207,
+  "embedded_now": 4207,
+  "windows_encoded": 4251,
+  "reused": 0,
+  "removed": 0,
+  "by_type": {
+    "code": 3895,
+    "api": 240,
+    "doc": 3,
+    "service": 3,
+    "config": 66
+  },
+  "commit": "",
+  "source_state_digest": "ede121c496471974",
+  "base_commit": "",
+  "working_tree": null,
+  "built_at": "2026-12-22T03:45:03+00:00",
+  "docs_sha": "4cfaa63487475dbf523faf7c1de2b0798a661d3f",
+  "vectors_sha": "d978fb78e17a51d589f3185b2b7672ef55baf477",
+  "index_sha": "3d7a8bc0dad83ffd20062a8587ba807ce9af224a"
+}

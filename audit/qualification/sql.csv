@@ -1,0 +1,9 @@
+method,admin,search,permission_value,permission_table,search_filter,parameters
+queryVisibleProjectListPaging,false,false,2,true,false,1
+queryVisibleProjectListPaging,false,true,2,true,true,3
+queryVisibleProjectListPaging,true,false,7,false,false,0
+queryVisibleProjectListPaging,true,true,7,false,true,2
+queryVisibleProjects,false,false,2,true,false,1
+queryVisibleProjects,false,true,2,true,false,1
+queryVisibleProjects,true,false,7,false,false,0
+queryVisibleProjects,true,true,7,false,false,0
