@@ -136,3 +136,29 @@ def test_graph_delegates_are_bounded_and_require_corroboration(monkeypatch):
     assert "ranked" in leads[0]["reason"] and "same method name" in leads[1]["reason"]
     assert m.story_call_review("other", route, [hit], 8) == []
     assert m.story_call_review("sales", syms[0], [hit], 8) == []
+
+
+def test_tie_needs_unique_ranked_graph_support(orders, monkeypatch):
+    add, graph, hits = orders
+    first = add("list_active_orders", "/active")
+    second = add("list_archived_orders", "/archived")
+    helper = Symbol("sales", "sales/store.py", "active", "function", 3, 8)
+    index = m.symbol_index("sales")
+    lookup = index.find
+    index.find = lambda name: [helper] if name == helper.label() else lookup(name)
+    hits.append(dict(service="sales", symbol=helper.label(), file=helper.file, line=4, score=.8, via="code store"))
+    def chain(service, entries, depth):
+        assert depth == 2
+        return {helper.key: (helper, 1, "list_active_orders")} if entries == [first] else {}
+    monkeypatch.setattr(m, "call_chain", chain)
+    sym, info = m.story_entry(hits, graph, "list orders", .55)
+    assert sym == first and info["corroboration"] == ["calls store.active"]
+    graph["edges"] = [dict(type="rest", source="sales", api="sales:GET /archived", client="active",
+                           location="sales/store.py:3", evidence=["static"])]
+    choices = []
+    assert m.story_entry(hits, graph, "list orders", .55, choices=choices) is None
+    assert len(choices) == 2
+    monkeypatch.setattr(m, "call_chain", lambda *args: {})
+    assert m.story_entry(hits, graph, "list orders", .55)[0] == second
+    graph["edges"][0]["location"] = "sales/store.py:80"
+    assert m.story_entry(hits, graph, "list orders", .55) is None

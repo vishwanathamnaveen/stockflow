@@ -331,13 +331,9 @@ def graphify_neighbors(service: str, seeds: list[Symbol]) -> list[tuple[Symbol, 
 CHAIN_RELATIONS = {"calls", "dispatches_to", "indirect_call"}
 
 
-def call_chain(service: str, entries: list[Symbol], depth: int = 3) -> dict[str, tuple[Symbol, int, str]]:
-    """What the entry points (the routes or handlers a task names) execute: graphify's call edges followed forward,
-    `dispatches_to` included (an interface call reaches its implementation), up to `depth` hops, mapped to AST
-    symbols. {key: (symbol, depth, the entry it was reached from)}; tests and the entries themselves excluded."""
-    path = service_dir(service) / "graphify-out" / "graph.json"
-    if not entries or not path.exists():
-        return {}
+@lru_cache(maxsize=4)
+def _forward_calls(service, path, mtime, size):
+    """Reuse the mapped call edges across a bounded set of possible entries in one analysis."""
     graph, by_id = mapped_graph(service, path)
     forward: dict[str, set[str]] = defaultdict(set)
     symbols = {}
@@ -346,6 +342,18 @@ def call_chain(service: str, entries: list[Symbol], depth: int = 3) -> dict[str,
         if src and dst and src.key != dst.key and link["relation"] in CHAIN_RELATIONS:
             forward[src.key].add(dst.key)
             symbols[dst.key] = dst
+    return forward, symbols
+
+
+def call_chain(service: str, entries: list[Symbol], depth: int = 3) -> dict[str, tuple[Symbol, int, str]]:
+    """What the entry points (the routes or handlers a task names) execute: graphify's call edges followed forward,
+    `dispatches_to` included (an interface call reaches its implementation), up to `depth` hops, mapped to AST
+    symbols. {key: (symbol, depth, the entry it was reached from)}; tests and the entries themselves excluded."""
+    path = service_dir(service) / "graphify-out" / "graph.json"
+    if not entries or not path.exists():
+        return {}
+    stat = path.stat()
+    forward, symbols = _forward_calls(service, path, stat.st_mtime_ns, stat.st_size)
     start = {e.key for e in entries}
     found: dict[str, tuple[Symbol, int, str]] = {}
     frontier = [(e.key, e.label()) for e in entries]
@@ -1486,7 +1494,39 @@ _ENTRY_VERBS = set("get list read show search find query view create add edit pu
 _ENTRY_SKIP = set("the and for from with this that then into when which where can should would has are was".split())
 
 
-def story_entry(candidates, graph, action, floor):
+def route_support(winners, candidates, graph):
+    """Break a tie only when one entry has a separately ranked caller or callee."""
+    ranked = {}
+    for hit in candidates[:10]:
+        if (hit.get("file") and hit.get("line") and hit["service"] in registry()
+                and hit["via"].startswith("code ")):
+            for item in candidate_symbols(symbol_index(hit["service"]), hit):
+                if not route_of(item):
+                    ranked[item.key] = item
+    if not ranked:
+        return []
+    supported = []
+    for entry, info in winners:
+        evidence = set()
+        if any(s.service == entry.service for s in ranked.values()):
+            for key in call_chain(entry.service, [entry], 2):
+                if key in ranked and ranked[key].file != entry.file and ranked[key].kind != "class":
+                    evidence.add("calls " + ranked[key].label())
+        for edge in graph.get("edges", []):
+            if (edge["type"] != "rest" or edge.get("api") != info["route"]
+                    or "static" not in edge.get("evidence", [])):
+                continue
+            path, _, line = edge.get("location", "").rpartition(":")
+            for sym in ranked.values():
+                if (sym.file == path and sym.service == edge["source"] and sym.name == edge.get("client")
+                        and line.isdigit() and sym.start <= int(line) <= sym.end):
+                    evidence.add("called by " + sym.service + ":" + sym.label())
+        if evidence:
+            supported.append((entry, {**info, "corroboration": sorted(evidence)[:2]}))
+    return supported
+
+
+def story_entry(candidates, graph, action, floor, *, choices=None):
     """Find a single code-backed HTTP entry in the admitted pool. No additional search."""
     words = set(re.findall(r"[a-z][a-z0-9]{2,}", change_text(action).lower())) - _ENTRY_SKIP
     if len(words) < 2 or re.search(r"\b(?:not|never|except|without)\b", action, re.I):
@@ -1538,8 +1578,13 @@ def story_entry(candidates, graph, action, floor):
         return None
     high = max(score for score, _, _ in best.values())
     winners = [(sym, info) for score, sym, info in best.values() if score == high]
-    if len(winners) != 1:
-        return None
+    if len(winners) > 1:
+        supported = route_support(winners, candidates, graph)
+        if len(supported) != 1:
+            if choices is not None:
+                choices.extend(info["route"] for _, info in winners[:3])
+            return None
+        winners = supported
     sym, info = winners[0]
     # The service graph collapses duplicate route IDs. Check the source index as well.
     index = symbol_index(sym.service)
@@ -1549,13 +1594,13 @@ def story_entry(candidates, graph, action, floor):
     return sym, info
 
 
-def propose_story_entry(candidates, graph, action, config, terms, seeds, primary):
+def propose_story_entry(candidates, graph, action, config, terms, seeds, primary, *, choices=None):
     """Return a separate analysis hypothesis, never a confirmed edit or a broader service allowlist."""
     if (not action or config.get("story_entry") is not True
             or terms["identifiers"] or terms["apis"] or terms["business_rules"] or terms["query_params"]
             or seeds["unresolved"] or seeds["config_keys"] or seeds["topic_consumers"]):
         return None
-    result = story_entry(candidates, graph, action, float(config.get("min_dense_score", 0.55)))
+    result = story_entry(candidates, graph, action, float(config.get("min_dense_score", 0.55)), choices=choices)
     if not result:
         return None
     sym, info = result
@@ -1579,6 +1624,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             input_hashes: dict | None = None, story_query: str | None = None) -> dict:
     config_locations.cache_clear()
     _mapped_graph.cache_clear()
+    _forward_calls.cache_clear()
     _NODE_IDS.clear()
     cfg = brownfield_config()
     answers = answers or {}
@@ -1682,9 +1728,11 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                 seeds["evidence"].append({"symbol": f"{sym.service}:{sym.label()}", "file": sym.file,
                                           "matched": f"{why}, ranked by the semantic search {score:.2f}"})
     graph = service_graph()
+    entry_choices = []
     if story_pilot and candidates and not (explicit or service or disputed or competing or expansions):
         action = story.fields(answers).get("action")
-        proposed = propose_story_entry(candidates, graph, action, cfg.get("semantic") or {}, terms, seeds, primary)
+        proposed = propose_story_entry(candidates, graph, action, cfg.get("semantic") or {}, terms, seeds, primary,
+                                       choices=entry_choices)
         if proposed:
             seeds = proposed
             primary = seeds["story_entry"]["service"]
@@ -2085,6 +2133,12 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                          "text": f"Check proposed {proposal['route']} against the original matches in "
                                  f"{proposal['previous_service']}. Confirm the intended operation and all "
                                  "required services with --service and --seed before editing."})
+    elif story_pilot and not (explicit or competing or disputed or terms["apis"] or terms["identifiers"]):
+        reason = ("Multiple routes remain plausible: " + ", ".join(entry_choices) +
+                  ". Clarify which records and filters the requester means." if entry_choices else
+                  "Check the intended action against the selected files before proceeding.")
+        unknowns.append({"id": "U-1", "severity": "blocking", "key": "verify_story_scope",
+                         "text": reason + " Rerun with verified --service and --seed."})
     if competing:
         unknowns.append({"id": "U-1", "severity": "blocking", "key": "seed_service_conflict",
                          "text": f"Weak name matches in {primary} disagree with the top three code hits in {competing}. "
@@ -2621,6 +2675,8 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
     out += [f"- `{s['symbol']}`" + (f" ({s['file']})" if files and s.get("file") else "") + f" — {s['matched']}"
             for s in m["seeds"]["symbols"]] or ["- none resolved"]
     if info := m["seeds"].get("story_entry"):
+        if info.get("corroboration"):
+            out.append("- Ranked graph evidence — " + ", ".join(info["corroboration"]))
         prior = [e["symbol"] for e in info["previous_seeds"]] + info["previous_identifiers"] + info["previous_local_identifiers"]
         out.append(f"- Review before editing. Previous matches in `{info['previous_service']}` — "
                    + (", ".join(prior[:5]) or "none") + (" (more in manifest)" if len(prior) > 5 else ""))
