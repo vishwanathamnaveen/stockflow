@@ -2,6 +2,8 @@
 
 **Try one question first.** For a vague request, ask which action should change and for whom. Keep the confirmed story for planning. Search with the title and confirmed action, inspect the shortlist and check the code before expanding dependencies. The [intake guide](../../docs/STORY-INTAKE.md) shows the template. This remains opt-in.
 
+See the [subsequent selection experiment](../selection/README.md) for the opt-in HTTP rule and its separate confirmation gate. The figures here describe the original pipeline.
+
 ## Search results
 
 The [protocol](protocol.md) and [16 cases](cases.csv) were committed in `81e4f5e` before scoring. Each case has one expected API handler. The author used known routes to construct examples. The experiment assumes useful, accurate answers. It did not test whether people supply them, measure authoring time or establish which files actually need edits.
