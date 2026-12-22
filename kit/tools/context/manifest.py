@@ -1449,7 +1449,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     cfg = brownfield_config()
     answers = answers or {}
     depth = int(cfg.get("transitive_depth", 3))
-    terms = extract_terms(task)
+    terms = extract_terms(story.lexical_text(task, answers))
     primary, service_scores = resolve_service(terms, service)
     expansions = expansions or []
     candidates, semantic_note, semantic_trace = [], None, None

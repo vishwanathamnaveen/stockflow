@@ -109,3 +109,16 @@ def test_unresolved_answers_stay_out_of_query_and_story(tmp_path, field, value):
     (tmp_path / "clarifications.yaml").write_text(yaml.safe_dump({"answers": [row]}))
     assert manifest.product_decisions(tmp_path) == (["product:action"], [])
     assert story.fields({"product:action": row}) == {}
+
+
+def test_intake_labels_are_not_identifiers_or_seed_words():
+    import story
+    title = "Change the `invoiceId` field"
+    answers = {"product:action": {"answer": "list invoices", "answered_by": "owner"},
+               "product:accept_1": {"answer": "Keep `tax_code`", "answered_by": "owner"}}
+    task = title + "\n\nAccepted product decisions\naction — list invoices\naccept_1 — Keep `tax_code`"
+    text = story.lexical_text(task, answers)
+    assert text == title + "\n\nlist invoices\nKeep `tax_code`"
+    assert manifest.extract_terms(text)["identifiers"] == ["invoiceId", "tax_code"]
+    assert story.lexical_text(task, {}) == task
+    assert story.lexical_text(task + " and fees", answers) == task + " and fees"

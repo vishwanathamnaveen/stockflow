@@ -92,3 +92,15 @@ def shortlist(candidates):
         if len(rows)==3:
             break
     return rows
+
+
+def lexical_text(task, answers):
+    """Exclude generated decision keys from name matching, retaining every answer verbatim."""
+    rows = [(key[8:], item["answer"].strip()) for key, item in answers.items()
+            if key.startswith("product:") and confirmed(item)]
+    if not rows:
+        return task
+    suffix = "\n\nAccepted product decisions\n" + "\n".join(f"{k} — {v}" for k, v in rows)
+    if not task.endswith(suffix):
+        return task
+    return task[:-len(suffix)] + "\n\n" + "\n".join(v for _, v in rows)
