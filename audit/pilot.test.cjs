@@ -63,3 +63,41 @@ const incomplete = sample();
 incomplete.cases[1].newCriticalMiss = true;
 delete incomplete.cases[1].incorrectContinuation;
 assert.throws(() => score(incomplete));
+
+function metered() {
+  const data = sample();
+  data.providerCharges = data.cases.map(({meter}) => {
+    const s = meter.sessions[0];
+    s.hookEvent = 'SessionEnd';
+    s.payload = {incomplete:false, toolInputBytes:10, toolResultBytes:40, systemEvents:2,
+      systemBytes:100, repeatedSystemBytes:50};
+    const providerMicros = meter.providerMicros;
+    delete meter.providerMicros;
+    delete meter.toolBytes;
+    return {sessionId:s.sessionId, providerMicros};
+  });
+  return data;
+}
+const billed = score(metered());
+assert.equal(billed.cost.source, 'session ledger');
+assert.equal(billed.totals.C.providerMicros,180);
+assert.equal(billed.totals.C.estimatedMicros,150);
+assert.equal(billed.totals.C.toolBytes,150);
+assert.equal(billed.totals.A.repeatedSystemBytes,150);
+assert(!JSON.stringify(billed).includes('sensitive'));
+for (const mutate of [
+  data => data.providerCharges.pop(),
+  data => data.providerCharges.push(data.providerCharges[0]),
+  data => data.providerCharges.push({sessionId:'extra',providerMicros:0}),
+  data => data.providerCharges[0].providerMicros = -1,
+  (_,meter) => meter.providerMicros = 1,
+  (_,meter) => meter.toolBytes = 0,
+  (_,meter) => meter.sessions[0].hookEvent = 'Stop',
+  (_,meter) => meter.sessions[0].payload.incomplete = true,
+  (_,meter) => meter.sessions[0].payload.repeatedSystemBytes = 101,
+  (_,meter) => meter.sessions[0].totals.calls = 0,
+]) {
+  const data = metered();
+  mutate(data, data.cases[0].meter);
+  assert.throws(() => score(data));
+}

@@ -30,7 +30,7 @@ for the [pilot cost comparison](pilot.md). Keep historical runs separate.
 
 For the [exploratory pilot](pilot.md), run `node audit/pilot.cjs < private-cases.json` on the kit checkout. Run `node audit/pilot.test.cjs` for synthetic checks. The paired report reuses the lifecycle validation and replaces its supplied cost with a measured total. Keep inputs and the ID mapping outside Git.
 
-Use a dedicated session per attempt. For every final disposition, supply the last schema 2 JSON from `artifacts/metrics/token-usage/` for each distinct session, including retries. Do not include earlier snapshots or count subagents twice. Only the totals and session ID are needed. A session cannot be reused across either arm. Provider charges must include retries and cache usage. Compare the session estimates against provider records before interpreting differences. Never substitute a fallback price for measured spend. If a task made no model calls, provide an empty session array, `noModel: true` and zero provider spend.
+Use a dedicated session per attempt. For every final disposition, supply the last schema 2 JSON from `artifacts/metrics/token-usage/` for each distinct session, including retries. Do not include earlier snapshots or count subagents twice. Declared totals mode needs only the schema, totals and session ID. A session cannot be reused across either arm. Provider charges must include retries and cache usage. Compare the session estimates against provider records before interpreting differences. Never substitute a fallback price for measured spend. If a task made no model calls, provide an empty session array, `noModel: true` and zero provider spend.
 
 The input object has one `reviewerMicrosPerMinute` rate and a `cases` array. Each case extends the W06 row above. A and C must use the same case ID, group ID and required behaviors. Group related requests by change. Use these additional fields, illustrated with synthetic data.
 
@@ -53,3 +53,11 @@ Use an owner-scored `topThree` boolean or null for unanswerable tasks. A supplie
 Before collecting pilot outcomes, record the minimum number of independent groups justified by the study design.
 Supply it as `minimumIndependentGroups` in the input object. Without that predeclared minimum, or below it,
 the margin stays inconclusive even if a descriptive percentile can be computed. The fixture only tests arithmetic.
+
+### Reconcile final sessions with provider charges
+
+For measured runs, add a top-level `providerCharges` array alongside `cases`. Use one row per dedicated session, for example `{"sessionId":"local-only-1","providerMicros":50}`. First reconcile the export to the provider invoice outside the repository. Include cache charges and retries once. The report validates the join and arithmetic. It cannot authenticate a provider record or attribute shared sessions.
+
+Pass the final schema 2 record with `hookEvent`, `sessionId`, `totals` and `payload` for every session. Only `SessionEnd` with recorded calls and complete counters qualifies. Omit case-level `providerMicros` and `toolBytes` for these sessions or supply matching sums. Missing, extra or duplicate receipts and contradictory totals fail the report. Keep the explicit zero-spend and tool-byte fields for no-model attempts. Without the array the report labels costs as declared totals.
+
+The existing token hook counts UTF-8 bytes of JSON-encoded tool inputs and results, replacing earlier snapshots by tool ID and direction. It includes subagents. It aggregates system-role content recorded in the transcript and counts exact repetitions after the first. Hidden provider instructions, bytes on the wire and content absent from the transcript cannot be measured here. Zero visible system events leaves overhead unknown. The new counters store neither content nor hashes. Partial records, missing usage, unpaired tools or known unfinished agents flag incomplete evidence. The local records still contain session IDs. Keep them private. Run `node audit/immediate/meter.test.mjs` for the synthetic hook check.

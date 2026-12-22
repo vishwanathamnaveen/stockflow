@@ -13,6 +13,7 @@
 //   with a sibling agent-*.meta.json that names the parent's `toolUseId`.
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -85,20 +86,67 @@ function usageToTotals(usage, model, pricing) {
 
 // ---------- transcript reading ----------
 
-function readJsonl(file) {
+// Count payloads before redaction. No payload, path or system digest leaves this closure.
+function payloadMeter() {
+  const tools = new Map(), systems = new Set();
+  const counts = {toolInputBytes: 0, toolResultBytes: 0, systemEvents: 0,
+    systemBytes: 0, repeatedSystemBytes: 0, incomplete: false};
+  return {
+    counts,
+    finish() {
+      for (const key of tools.keys()) {
+        const [type, ...id] = key.split('/');
+        const other = type === 'tool_use' ? 'tool_result' : 'tool_use';
+        if (!tools.has(other + '/' + id.join('/'))) counts.incomplete = true;
+      }
+      return counts;
+    },
+    observe(entry) {
+      const message = entry?.message;
+      if (message?.role === 'system' && message.content != null) {
+        const text = JSON.stringify(message.content);
+        const key = createHash('sha256').update(text).digest('hex');
+        const bytes = Buffer.byteLength(text);
+        counts.systemEvents++;
+        counts.systemBytes += bytes;
+        if (systems.has(key)) counts.repeatedSystemBytes += bytes;
+        systems.add(key);
+      }
+      if (!Array.isArray(message?.content)) return;
+      for (const block of message.content) {
+        if (!['tool_use', 'tool_result'].includes(block?.type)) continue;
+        const input = block.type === 'tool_use';
+        const id = input ? block.id : block.tool_use_id;
+        const payload = input ? block.input : block.content;
+        if (!id || payload === undefined) { counts.incomplete = true; continue; }
+        const key = block.type + '/' + id;
+        const bytes = Buffer.byteLength(JSON.stringify(payload));
+        const field = input ? 'toolInputBytes' : 'toolResultBytes';
+        // Later transcript snapshots of the same tool replace the earlier version.
+        counts[field] += bytes - (tools.get(key) || 0);
+        tools.set(key, bytes);
+      }
+    },
+  };
+}
+
+function readJsonl(file, meter) {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch {
+    meter.counts.incomplete = true;
     return [];
   }
   const out = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
-      out.push(JSON.parse(line));
+      const entry = JSON.parse(line);
+      meter.observe(entry);
+      out.push(entry);
     } catch {
-      // a partially written last line while the session is live: skip it
+      meter.counts.incomplete = true; // a partial live record cannot substantiate a final bill
     }
   }
   return out;
@@ -169,7 +217,7 @@ function describeToolUse(b) {
 }
 
 // Collapse streamed assistant lines into one record per API call.
-function collectCalls(entries, pricing) {
+function collectCalls(entries, pricing, meter) {
   const byId = new Map();
   const order = [];
   for (const e of entries) {
@@ -196,18 +244,21 @@ function collectCalls(entries, pricing) {
     }
   }
   for (const c of order) {
+    if (!c.id || !c.usage || !Number.isSafeInteger(c.usage.input_tokens)
+        || !Number.isSafeInteger(c.usage.output_tokens)) meter.counts.incomplete = true;
     c.totals = usageToTotals(c.usage, c.model, pricing);
     c.label = c.tools.length ? c.tools.map((t) => t.label).join(', ') : c.hasText ? 'Reply' : 'Thinking';
   }
   return order.filter((c) => c.usage);
 }
 
-function loadSubagents(transcriptPath, pricing) {
+function loadSubagents(transcriptPath, pricing, meter) {
   const dir = path.join(transcriptPath.replace(/\.jsonl$/i, ''), 'subagents');
   let files;
   try {
     files = fs.readdirSync(dir).filter((f) => /^agent-.*\.jsonl$/.test(f));
-  } catch {
+  } catch (err) {
+    if (err.code !== 'ENOENT') meter.counts.incomplete = true;
     return [];
   }
   return files.map((f) => {
@@ -215,11 +266,12 @@ function loadSubagents(transcriptPath, pricing) {
     let meta = {};
     try {
       meta = JSON.parse(fs.readFileSync(path.join(dir, base + '.meta.json'), 'utf8'));
-    } catch {
-      /* no meta: older layout */
+    } catch (err) {
+      if (err.code !== 'ENOENT') meter.counts.incomplete = true;
     }
-    const entries = readJsonl(path.join(dir, f));
-    const calls = collectCalls(entries, pricing);
+    const entries = readJsonl(path.join(dir, f), meter);
+    if (meta.finished === false) meter.counts.incomplete = true;
+    const calls = collectCalls(entries, pricing, meter);
     const totals = calls.reduce((t, c) => addTotals(t, c.totals), emptyTotals());
     const first = entries.find((e) => e.promptId);
     return {
@@ -241,7 +293,9 @@ function loadSubagents(transcriptPath, pricing) {
  * @returns {{sessionId, project, prompts: Array, totals, models, startedAt, updatedAt}}
  */
 export function parseSession(transcriptPath, { pricing = loadPricing(), includeSubagents = true } = {}) {
-  const entries = readJsonl(transcriptPath);
+  const meter = payloadMeter();
+  if (!includeSubagents) meter.counts.incomplete = true;
+  const entries = readJsonl(transcriptPath, meter);
   const sessionId = entries.find((e) => e.sessionId)?.sessionId || path.basename(transcriptPath, '.jsonl');
   const project = entries.find((e) => e.cwd)?.cwd || null;
 
@@ -278,7 +332,7 @@ export function parseSession(transcriptPath, { pricing = loadPricing(), includeS
 
   // 2. API calls of the main conversation, attributed to their prompt.
   const mainEntries = entries.filter((e) => !e.isSidechain);
-  const calls = collectCalls(mainEntries, pricing);
+  const calls = collectCalls(mainEntries, pricing, meter);
   const entryPrompt = new Map(); // message id -> prompt (positional fallback)
   entries.forEach((e, idx) => {
     if (e.type === 'assistant' && e.message?.id && !entryPrompt.has(e.message.id)) entryPrompt.set(e.message.id, promptKeyOf.get(idx));
@@ -301,7 +355,7 @@ export function parseSession(transcriptPath, { pricing = loadPricing(), includeS
   }
 
   // 3. Older transcripts keep subagent turns inline as isSidechain lines.
-  const inlineSide = collectCalls(entries.filter((e) => e.isSidechain), pricing);
+  const inlineSide = collectCalls(entries.filter((e) => e.isSidechain), pricing, meter);
   if (inlineSide.length) {
     const t = inlineSide.reduce((acc, c) => addTotals(acc, c.totals), emptyTotals());
     const p = prompts[prompts.length - 1];
@@ -313,7 +367,7 @@ export function parseSession(transcriptPath, { pricing = loadPricing(), includeS
 
   // 4. Subagent transcripts, attributed to the prompt whose tool call launched them.
   if (includeSubagents) {
-    for (const s of loadSubagents(transcriptPath, pricing)) {
+    for (const s of loadSubagents(transcriptPath, pricing, meter)) {
       const p = (s.toolUseId && toolUseToPrompt.get(s.toolUseId)) || (s.promptId && byPromptId.get(s.promptId)) || prompts[prompts.length - 1];
       if (!p) continue;
       p.subagents.push({ agentId: s.agentId, description: s.description, agentType: s.agentType, models: s.models, finished: s.finished, ...s.totals });
@@ -334,6 +388,7 @@ export function parseSession(transcriptPath, { pricing = loadPricing(), includeS
     sessionId,
     project,
     transcriptPath,
+    payload: meter.finish(),
     startedAt: stamps[0] || null,
     updatedAt: stamps[stamps.length - 1] || null,
     models: [...models],
@@ -388,6 +443,7 @@ export function toRecord(session) {
     updatedAt: session.updatedAt,
     models: session.models,
     totals: session.totals,
+    payload: session.payload,
     prompts: session.prompts.map((p) => ({
       index: p.index,
       promptId: String(p.index),
