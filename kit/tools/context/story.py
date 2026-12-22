@@ -94,13 +94,13 @@ def shortlist(candidates):
     return rows
 
 
-def lexical_text(task, answers):
+def lexical_parts(task, answers):
     """Exclude generated decision keys from name matching, retaining every answer verbatim."""
     rows = [(key[8:], item["answer"].strip()) for key, item in answers.items()
             if key.startswith("product:") and confirmed(item)]
     if not rows:
-        return task
+        return [task]
     suffix = "\n\nAccepted product decisions\n" + "\n".join(f"{k} — {v}" for k, v in rows)
     if not task.endswith(suffix):
-        return task
-    return task[:-len(suffix)] + "\n\n" + "\n".join(v for _, v in rows)
+        return [task]
+    return [task[:-len(suffix)], *(v for _, v in rows)]

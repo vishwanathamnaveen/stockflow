@@ -191,6 +191,19 @@ def extract_terms(task: str) -> dict:
             "words": list(dict.fromkeys(words)), "bigrams": list(dict.fromkeys(bigrams))}
 
 
+def intake_terms(task, answers):
+    """A title ending in 'queue' and an answer starting with 'list' do not name QueueList."""
+    parts = story.lexical_parts(task, answers)
+    if len(parts) == 1:
+        return extract_terms(task)
+    terms = extract_terms("\n\n".join(parts))
+    segments = [extract_terms(part) for part in parts]
+    terms["bigrams"] = list(dict.fromkeys(b for segment in segments for b in segment["bigrams"]))
+    terms["phrases"] = {tuple(segment["words"][i:i+n]) for segment in segments
+                        for n in (2, 3) for i in range(len(segment["words"])-n+1)}
+    return terms
+
+
 def route_matches(routes, method, path):
     """Use exact routes first, then the most specific compatible templates. Do not break ties by order."""
     candidates = [(key, route) for key, route in routes if route and (not method or route[0] == method)]
@@ -603,6 +616,8 @@ def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = ""
             for n in (3, 2):
                 for i in range(len(loose) - n + 1):
                     phrase = loose[i:i + n]
+                    if "phrases" in terms and tuple(phrase) not in terms["phrases"]:
+                        continue
                     if set(phrase) <= consumed:
                         continue
                     compact, text = "".join(phrase), " ".join(phrase)
@@ -1535,7 +1550,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     cfg = brownfield_config()
     answers = answers or {}
     depth = int(cfg.get("transitive_depth", 3))
-    terms = extract_terms(story.lexical_text(task, answers))
+    terms = intake_terms(task, answers)
     primary, service_scores = resolve_service(terms, service)
     expansions = expansions or []
     candidates, semantic_note, semantic_trace = [], None, None

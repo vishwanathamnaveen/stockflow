@@ -117,8 +117,18 @@ def test_intake_labels_are_not_identifiers_or_seed_words():
     answers = {"product:action": {"answer": "list invoices", "answered_by": "owner"},
                "product:accept_1": {"answer": "Keep `tax_code`", "answered_by": "owner"}}
     task = title + "\n\nAccepted product decisions\naction — list invoices\naccept_1 — Keep `tax_code`"
-    text = story.lexical_text(task, answers)
-    assert text == title + "\n\nlist invoices\nKeep `tax_code`"
+    text = "\n\n".join(story.lexical_parts(task, answers))
+    assert text == title + "\n\nlist invoices\n\nKeep `tax_code`"
     assert manifest.extract_terms(text)["identifiers"] == ["invoiceId", "tax_code"]
-    assert story.lexical_text(task, {}) == task
-    assert story.lexical_text(task + " and fees", answers) == task + " and fees"
+    assert story.lexical_parts(task, {}) == [task]
+    assert story.lexical_parts(task + " and fees", answers) == [task + " and fees"]
+
+
+def test_phrases_cannot_bridge_separate_answers():
+    answers = {"product:action": {"answer": "list invoices", "answered_by": "owner"},
+               "product:accept_1": {"answer": "Sort invoices", "answered_by": "owner"}}
+    task = "Export queue\n\nAccepted product decisions\naction — list invoices\naccept_1 — Sort invoices"
+    terms = manifest.intake_terms(task, answers)
+    assert "queue_list" not in terms["bigrams"] and ("queue", "list") not in terms["phrases"]
+    assert ("invoices", "sort") not in terms["phrases"]
+    assert ("list", "invoices") in terms["phrases"] and "sort_invoices" in terms["bigrams"]
