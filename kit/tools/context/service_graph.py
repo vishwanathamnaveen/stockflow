@@ -236,6 +236,29 @@ def inputs_digest(mappers=None) -> str:
                         "inventory": 1, "clients": 2, "mybatis": 2})
 
 
+def registry_changes(graph=None):
+    """Compare only the registry fields already recorded in the previous service graph."""
+    if graph is None:
+        path = GRAPHS / "service-graph.json"
+        if not path.exists():
+            return {}
+        try:
+            graph = load_json(path)
+        except (ValueError, OSError):
+            return {"baseline": "unreadable"}
+    if not isinstance(graph, dict) or not isinstance(graph.get("services"), dict):
+        return {"baseline": "unavailable"}
+    before = graph["services"]
+    if any(not isinstance(row, dict) for row in before.values()):
+        return {"baseline": "unreadable"}
+    current = registry()
+    common = sorted(before.keys() & current.keys())
+    changes = {"added": sorted(current.keys() - before.keys()), "removed": sorted(before.keys() - current.keys())}
+    for key in ("owner", "description"):
+        changes[key] = [name for name in common if before[name].get(key) != current[name].get(key)]
+    return {key: names for key, names in changes.items() if names}
+
+
 def freshness() -> dict:
     path = GRAPHS / "service-graph.json"
     if not path.exists():
@@ -244,6 +267,8 @@ def freshness() -> dict:
     recorded = graph.get("inputs_digest")
     state = "fresh" if recorded == inputs_digest() else "stale"
     out = {"state": state, "built_at_commit": graph.get("built_at_commit")}
+    if state == "stale" and (changes := registry_changes(graph)):
+        out["registry_changes"] = changes
     if recorded is None:
         out["reason"] = "built before input digests were recorded; rebuild"
     return out

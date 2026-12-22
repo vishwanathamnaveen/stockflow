@@ -124,6 +124,13 @@ def refresh_once(explicit: list[str], stale: bool) -> tuple[bool, dict]:
     """One pass, in dependency order; stops at the first failed stage (later stages read earlier outputs)."""
     symbol_index.cache_clear()   # a retry must see the code as it is now, not as the previous attempt parsed it
     done = {"graphify": [], "enrich": [], "causes": {s:"explicit" for s in explicit}}
+    # Capture field names before the service graph is replaced, without another source scan.
+    changes = service_graph.registry_changes()
+    if changes:
+        done["registry_changes"] = changes
+        print("Registry changes", changes)
+        if changes.get("owner"):
+            print("Renew owner authorization before execution for " + ", ".join(changes["owner"]))
     # first: enrichment reads its publish edges, and its freshness compares against them
     if not _run([sys.executable, "tools/context/service_graph.py"]):
         return False, done

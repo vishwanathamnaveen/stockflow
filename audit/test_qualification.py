@@ -54,3 +54,13 @@ def test_marker_scan_finds_staged_and_exported_markers_without_echo(tmp_path):
     (tmp_path/"exports/report.html").write_text("redacted")
     result=scan(tmp_path,marker,True)
     assert result["matches"]==5 and result["staged_matches"]==1 and marker not in json.dumps(result)
+
+
+def test_owner_change_requires_updated_record_and_new_signoff():
+    changed = {**reviewed, "owners": {"orders": "next-owner"}}
+    assert evaluate(changed, approval)["decision"] == "STOP"
+    renewed = {**approval, "reviewed": changed, "owners": changed["owners"]}
+    assert evaluate(changed, renewed)["decision"] == "STOP"
+    renewed["signoffs"] = changed["owners"]
+    assert evaluate(changed, renewed)["decision"] == "BUILD_ONLY"
+    assert evaluate(changed, renewed, results)["decision"] == "STOP"
