@@ -1,0 +1,20 @@
+........................................................................ [ 24%]
+........................................................................ [ 49%]
+........................................................................ [ 73%]
+........................................................................ [ 98%]
+....                                                                     [100%]
+292 passed in 3.17s
+........................................................................ [ 24%]
+........................................................................ [ 49%]
+........................................................................ [ 73%]
+........................................................................ [ 98%]
+....                                                                     [100%]
+292 passed in 3.02s
+...                                                                      [100%]
+3 passed in 0.09s
+Dry run unchanged. Upgrade preserved client inputs. Conflicting restore refused. All original file hashes restored.
+Success
+before action {'handler': 14, 'controller': 15, 'files': 178, 'paths': 77, 'calls': 16, 'bytes': 47065, 'elapsed_ms': 27891} proposals 9 paused 12 missed ['04', '15']
+after action {'handler': 16, 'controller': 16, 'files': 153, 'paths': 78, 'calls': 16, 'bytes': 46239, 'elapsed_ms': 29574} proposals 11 paused 16 missed []
+after compact {'handler': 14, 'controller': 14, 'files': 357, 'paths': 77, 'calls': 16, 'bytes': 45429, 'elapsed_ms': 21380} proposals 11 paused 16 missed ['06', '08']
+Action reports growing in bytes 8
