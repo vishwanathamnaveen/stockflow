@@ -151,6 +151,7 @@ brownfield:
     lexical_admit_rank: 3              # a BM25 top-N hit is admitted when its dense score is within
     lexical_dense_margin: 0.05         # this margin below min_dense_score; dropped hits are backfilled from lower ranks
     review_strategy: ranked           # experimental restores call, filename and service preferences
+    story_entry: false                # pilot only, propose one verified HTTP binding for review on --story-query
     weak_seed_guard: shadow           # shadow warns only, block pauses, disabled skips the check
     guard_hits: 3
     guard_files: 2

@@ -1439,6 +1439,92 @@ def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str 
     return other
 
 
+# Retrieval stop words include domain nouns (e.g. "user") and operations ("update").
+# Keep both for disambiguation. A generic verb alone cannot establish the subject.
+_ENTRY_VERBS = set("get list read show search find query view create add edit put post patch update remove delete".split())
+_ENTRY_SKIP = set("the and for from with this that then into when which where can should would has are was".split())
+
+
+def story_entry(candidates, graph, action, floor):
+    """Find a single code-backed HTTP entry in the admitted pool. No additional search."""
+    words = set(re.findall(r"[a-z][a-z0-9]{2,}", change_text(action).lower())) - _ENTRY_SKIP
+    if len(words) < 2:
+        return None
+    routes = defaultdict(list)
+    for api in graph["apis"]:
+        if api.get("source") == "code":
+            routes[(api["service"], api["method"], api["path"])].append(api)
+    best = {}
+    for rank, hit in enumerate(candidates[:10], 1):
+        service = hit["service"]
+        if (service not in registry() or not hit.get("file") or not hit.get("line")
+                or hit["score"] < floor or not hit["via"].startswith(("code ", "api "))):
+            continue
+        matches = candidate_symbols(symbol_index(service), hit)
+        if not matches:
+            continue
+        sym = matches[0]
+        route = route_of(sym)
+        if not route or route[0] == "ANY" or sym.label() != hit["symbol"]:
+            continue
+        bindings = routes.get((service, *route), [])
+        if len(bindings) != 1:
+            continue
+        api = bindings[0]
+        if (api.get("operation_id") != sym.qualname
+                or api.get("location") != f"{sym.file}:{sym.start}"):
+            continue
+        # A class name alone cannot distinguish actions on the same resource.
+        method = set(split_words(sym.name))
+        tokens = set(split_words(sym.qualname))
+        matched = {w for w in words if any(stems(w) & stems(t) for t in tokens)}
+        subjects = matched - _ENTRY_VERBS
+        if len(matched) < 2 or not subjects or not any(stems(w) & stems(t) for w in matched for t in method):
+            continue
+        # Preserve scope qualifiers ahead of generic verbs. Never break equal evidence by rank.
+        strength = (len(subjects), len(matched))
+        info = dict(operation=sym.label(), service=service, file=sym.file, line=sym.start,
+                    route=api["id"], rank=rank, score=hit["score"], matched=sorted(matched))
+        best.setdefault(sym.key, (strength, sym, info))
+    if not best:
+        return None
+    high = max(score for score, _, _ in best.values())
+    winners = [(sym, info) for score, sym, info in best.values() if score == high]
+    if len(winners) != 1:
+        return None
+    sym, info = winners[0]
+    # The service graph collapses duplicate route IDs. Check the source index as well.
+    index = symbol_index(sym.service)
+    if (sum(route_of(s) == route_of(sym) for s in index.product_symbols()) != 1
+            or len([s for s in index.find(sym.label()) if not s.is_test]) != 1):
+        return None
+    return sym, info
+
+
+def propose_story_entry(candidates, graph, action, config, terms, seeds, primary):
+    """Return a separate analysis hypothesis, never a confirmed edit or a broader service allowlist."""
+    if (not action or config.get("story_entry") is not True
+            or terms["identifiers"] or terms["apis"] or terms["business_rules"] or terms["query_params"]
+            or seeds["unresolved"] or seeds["config_keys"] or seeds["topic_consumers"]):
+        return None
+    result = story_entry(candidates, graph, action, float(config.get("min_dense_score", 0.55)))
+    if not result:
+        return None
+    sym, info = result
+    # Preserve a selection that already includes this entry.
+    if any(s.key == sym.key for s in seeds["symbols"]):
+        return None
+    info.update(previous_service=primary, previous_seeds=seeds["evidence"],
+                previous_identifiers=seeds["identifiers"], previous_local_identifiers=seeds["local_identifiers"])
+    focused = resolve_seeds(sym.service, terms, [sym.label()])
+    if [s.key for s in focused["symbols"]] != [sym.key] or focused["unresolved"]:
+        return None
+    focused["evidence"][0]["matched"] = (f"proposed story entry {info['route']} at rank {info['rank']} "
+                                         f"matching {', '.join(info['matched'])}. Confirm in source.")
+    focused.update(source="story", name_matches=0, unconfirmed=[], story_entry=info)
+    return focused
+
+
 def analyse(task: str, task_id: str, service: str | None, explicit: list[str], kind: str | None, mode: str,
             expansions: list[str] | None = None, semantic: str = "auto",
             revision: int = 0, scope_changes: list | None = None, answers: dict | None = None,
@@ -1547,6 +1633,13 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                 seeds["evidence"].append({"symbol": f"{sym.service}:{sym.label()}", "file": sym.file,
                                           "matched": f"{why}, ranked by the semantic search {score:.2f}"})
     graph = service_graph()
+    if story_query and candidates and not (explicit or service or disputed or competing or expansions):
+        action = story.fields(answers).get("action")
+        proposed = propose_story_entry(candidates, graph, action, cfg.get("semantic") or {}, terms, seeds, primary)
+        if proposed:
+            seeds = proposed
+            primary = seeds["story_entry"]["service"]
+            index = symbol_index(primary)
     if semantic_trace is not None and not explicit:
         strong = [sym for sym, ev in zip(seeds["symbols"], seeds["evidence"])
                   if ev["matched"].startswith(("task identifier ", "task API "))]
@@ -1928,6 +2021,12 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
 
     # ---- unknowns and conflicts
     unknowns = []
+    if seeds.get("story_entry"):
+        proposal = seeds["story_entry"]
+        unknowns.append({"id": "U-1", "severity": "blocking", "key": "confirm_story_entry",
+                         "text": f"Check proposed {proposal['route']} against the original matches in "
+                                 f"{proposal['previous_service']}. Confirm the intended operation and all "
+                                 "required services with --service and --seed before editing."})
     if competing:
         unknowns.append({"id": "U-1", "severity": "blocking", "key": "seed_service_conflict",
                          "text": f"Weak name matches in {primary} disagree with the top three code hits in {competing}. "
@@ -2099,6 +2198,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         intent = 1.0 - 0.1 * len(new_concepts) - 0.5 * (len(open_concepts) > len(new_concepts))
     elif not seeds["symbols"]:
         intent = 0.0
+    elif seeds.get("story_entry"):
+        intent = min(0.7, seeds["story_entry"]["score"])
     elif seeds["source"] == "semantic":
         intent = min(0.7, max(float(e["matched"].split()[1]) for e in seeds["evidence"]))
     else:
@@ -2237,6 +2338,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                      "impacted": [c for c in consumers if c not in must_change], "execution_enabled": execution,
                      "coverage": coverage},
         "seeds": {"source": seeds["source"], "explicit_seeds": explicit, "expansions": expansions,
+                  **({"story_entry": seeds["story_entry"]} if seeds.get("story_entry") else {}),
                   "semantic_search": {"ran": bool(ran_semantic), "required": required,
                                       "candidates": len(candidates), "note": semantic_note},
                   "semantic_candidates": [{k: c[k] for k in ("service", "symbol", "score", "via", "line", "file")
@@ -2460,6 +2562,10 @@ def seed_lines(m: dict, files: bool = False) -> list[str]:
     out = []
     out += [f"- `{s['symbol']}`" + (f" ({s['file']})" if files and s.get("file") else "") + f" — {s['matched']}"
             for s in m["seeds"]["symbols"]] or ["- none resolved"]
+    if info := m["seeds"].get("story_entry"):
+        prior = [e["symbol"] for e in info["previous_seeds"]] + info["previous_identifiers"] + info["previous_local_identifiers"]
+        out.append(f"- Review before editing. Previous matches in `{info['previous_service']}` — "
+                   + (", ".join(prior[:5]) or "none") + (" (more in manifest)" if len(prior) > 5 else ""))
     if m["seeds"]["identifiers"]:
         out.append(f"- identifiers: {', '.join(f'`{i}`' for i in m['seeds']['identifiers'])}")
     if m["seeds"].get("semantic_candidates"):
