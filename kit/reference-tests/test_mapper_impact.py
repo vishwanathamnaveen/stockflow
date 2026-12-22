@@ -81,3 +81,34 @@ def test_implicit_joins_match_table_lists_without_select_or_order_columns():
     reads, writes = mybatis.tables("SELECT u.id,t.name FROM app.users u, tenants AS t, queues q "
                                   "WHERE t.id=u.id ORDER BY u.id, t.name")
     assert reads == ["app.users", "queues", "tenants"] and writes == []
+
+
+def test_branch_tables_survive_includes_without_making_always_read_tables_conditional():
+    xml = """<mapper namespace="app.Orders">
+        <sql id="filter">FROM orders o <if test="limited">JOIN grants g ON g.id=o.id</if>
+        WHERE o.id IN (SELECT id FROM stores)</sql>
+        <select id="query">SELECT * <include refid="filter"/></select>
+        </mapper>"""
+    row, = mybatis.mapper_rows(xml, "OrdersMapper.xml", {"app.Orders.query": ["Orders.java"]})
+    assert row["reads"] == ["grants", "orders", "stores"]
+    assert row["conditional_tables"] == ["grants"] and row["issues"]
+    graph = {"mapper_statements": [dict(row, service="orders")]}
+    assert mybatis.impact(graph, "orders", [], [{"table": "grants"}], {})[0]["issues"]
+
+
+def test_missing_namespace_and_mismatched_method_are_distinct():
+    xml = '<mapper namespace="app.Cart"><delete id="remove">DELETE FROM cart</delete></mapper>'
+    for names, expected in [(set(), "namespace not indexed"), ({"app.Cart"}, "method not indexed")]:
+        row, = mybatis.mapper_rows(xml, "Cart.xml", {"app.Cart.removeAll": ["A.java"]}, names)
+        assert row["issues"] == [expected] and row["method_file"] is None
+
+
+def test_duplicate_statement_across_files_cannot_bind(tmp_path):
+    files = [tmp_path / "A.xml", tmp_path / "B.xml"]
+    for path in files:
+        path.write_text('<mapper namespace="app.Cart"><select id="get">SELECT * FROM cart</select></mapper>')
+    method = SimpleNamespace(file="Cart.java", language="java", kind="method", qualname="Cart.get")
+    index = SimpleNamespace(product_symbols=lambda: [method], texts={"Cart.java": "package app;"})
+    rows, checks = mybatis.collect("shop", files, index, str)
+    assert len(checks) == 2 and all(r["method_file"] is None for r in rows)
+    assert all(r["issues"] == ["multiple XML definitions"] for r in rows)

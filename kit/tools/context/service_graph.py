@@ -233,7 +233,7 @@ def input_files(mappers=None) -> list[Path]:
 
 def inputs_digest(mappers=None) -> str:
     return data_digest({"files": files_digest(input_files(mappers)), "engine": CONTEXT_ENGINE_VERSION,
-                        "inventory": 1, "clients": 2, "mybatis": 1})
+                        "inventory": 1, "clients": 2, "mybatis": 2})
 
 
 def freshness() -> dict:

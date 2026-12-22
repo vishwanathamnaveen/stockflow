@@ -1,7 +1,7 @@
 """Static MyBatis evidence for the service graph. No database or DTD lookups."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
 import xml.etree.ElementTree as ET
 
@@ -14,19 +14,21 @@ PACKAGE = re.compile(r"(?m)^\s*package\s+([\w.]+)")
 STATEMENTS = {"select", "update", "delete", "insert"}
 
 
-def sql_text(node, fragments, active=(), budget=None):
+def sql_text(node, fragments, active=(), budget=None, *, omit_branches=False):
     """Expand local includes. Unresolved, cyclic or dynamic expressions remain visible."""
     if budget is None:
         budget = [64]  # bound repeated include expansion as well as recursion depth
     pieces = [node.text or ""]
     for child in node:
-        if child.tag != "include":
-            pieces.append(sql_text(child, fragments, active, budget))
+        if omit_branches and child.tag in {"if", "choose", "foreach"}:
+            pieces.append(" ")
+        elif child.tag != "include":
+            pieces.append(sql_text(child, fragments, active, budget, omit_branches=omit_branches))
         else:
             ref = child.get("refid")
             if ref in fragments and ref not in active and len(active) < 8 and budget[0] > 0:
                 budget[0] -= 1
-                part = sql_text(fragments[ref], fragments, active + (ref,), budget)
+                part = sql_text(fragments[ref], fragments, active + (ref,), budget, omit_branches=omit_branches)
                 for prop in child.findall("property"):
                     value = prop.get("value", "")
                     if re.fullmatch(r"\w+", value):
@@ -61,7 +63,7 @@ def tables(sql):
     return sorted(reads), sorted(writes)
 
 
-def mapper_rows(text: str, path: str, methods: dict) -> list[dict]:
+def mapper_rows(text: str, path: str, methods: dict, namespaces=None) -> list[dict]:
     """Map XML statements by namespace and id. Keep missing methods and nonliteral SQL as review gaps."""
     if re.search(r"<!ENTITY\b", text, re.I):
         raise ValueError("unsupported XML entity declaration")
@@ -80,30 +82,45 @@ def mapper_rows(text: str, path: str, methods: dict) -> list[dict]:
         sql = sql_text(node, fragments)
         reads, writes = tables(sql)
         issues = []
-        if len(files) != 1:
-            issues.append("no unique interface method")
+        if not files:
+            issues.append("namespace not indexed" if namespaces is not None and namespace not in namespaces
+                          else "method not indexed")
+        elif len(files) > 1:
+            issues.append("ambiguous interface method")
+        # Never drop possible tables from the impact set. Compare the union with the
+        # unconditional SQL skeleton to identify dependencies requiring runtime checks.
+        base_reads, base_writes = tables(sql_text(node, fragments, omit_branches=True))
+        conditional = sorted((set(reads) - set(base_reads)) | (set(writes) - set(base_writes)))
+        if conditional:
+            issues.append("conditional table access: " + ", ".join(conditional))
         if "${" in sql or not (reads or writes):
             issues.append("dynamic or unresolved SQL")
         rows.append({"statement": statement, "location": f"{path}#{name}", "reads": reads, "writes": writes,
-                     "method_file": files[0] if len(files) == 1 else None, "issues": issues})
+                     "conditional_tables": conditional, "method_file": files[0] if len(files) == 1 else None, "issues": issues})
     return rows
 
 
 def collect(service, paths, index, relative):
     methods = defaultdict(list)
     packages = {}
+    namespaces = set()
     for symbol in index.product_symbols():
-        if symbol.language not in ("java", "kotlin") or symbol.kind != "method":
+        if symbol.language not in ("java", "kotlin") or symbol.kind not in {"method", "class"}:
             continue
         if symbol.file not in packages:
             package = PACKAGE.search(index.texts[symbol.file])
             packages[symbol.file] = package[1] + "." if package else ""
-        methods[packages[symbol.file] + symbol.qualname].append(symbol.file)
+        qualified = packages[symbol.file] + symbol.qualname
+        if symbol.kind == "class":
+            namespaces.add(qualified)
+        else:
+            namespaces.add(qualified.rpartition(".")[0])
+            methods[qualified].append(symbol.file)
     rows, checks = [], []
     for path in paths:
         file = relative(path)
         try:
-            records = mapper_rows(path.read_text(encoding="utf-8-sig"), file, methods)
+            records = mapper_rows(path.read_text(encoding="utf-8-sig"), file, methods, namespaces)
         except (ValueError, ET.ParseError, OSError, RecursionError):
             records = []
         if not records:
@@ -111,10 +128,15 @@ def collect(service, paths, index, relative):
                            "message": "Cannot resolve mapper statements in " + file, "evidence": file})
         for row in records:
             rows.append({"service": service, **row})
-            if row["issues"]:
-                checks.append({"kind": "mapper_review", "severity": "info", "services": [service],
-                               "message": row["statement"] + " — " + ", ".join(row["issues"]),
-                               "evidence": row["location"]})
+    counts = Counter(row["statement"] for row in rows)
+    for row in rows:
+        if counts[row["statement"]] > 1:
+            row["issues"].append("multiple XML definitions")
+            row["method_file"] = None
+        if row["issues"]:
+            checks.append({"kind": "mapper_review", "severity": "info", "services": [service],
+                           "message": row["statement"] + " — " + ", ".join(row["issues"]),
+                           "evidence": row["location"]})
     return rows, checks
 
 
