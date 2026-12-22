@@ -229,12 +229,16 @@ def freshness() -> dict:
     meta_path, chunks_path, _, _ = _paths()
     if not meta_path.exists() or not chunks_path.exists():
         return {"state": "absent"} if not files else {"state": "missing", "sources": len(files)}
-    meta = load_json(meta_path)
+    import semantic_index
+    meta = semantic_index.cache_meta(meta_path)
+    if not meta:
+        return {"state": "stale", "damaged": "meta.json"}
+    if damage := semantic_index.cache_damage(meta, KB_DIR, "chunks.jsonl", "chunks_sha"):
+        return {"state": "stale", "damaged": damage}
     built = meta.get("sources", {})
     diff = {"new": sorted(set(files) - set(built)), "removed": sorted(set(built) - set(files)),
             "changed": sorted(f for f in set(files) & set(built) if files[f] != built[f])}
     cfg = settings()
-    import semantic_index
     reasons = []
     if meta.get("settings_digest") != settings_digest(cfg):
         reasons.append("chunking settings, safety screen or knowledge-base version changed")
@@ -259,12 +263,13 @@ def build(full: bool = False) -> dict:
     meta_path, chunks_path, vec_path, index_path = _paths()
     old_meta, old_chunks, cached = {}, [], {}
     if meta_path.exists() and chunks_path.exists():
-        old_meta = load_json(meta_path)
+        old_meta = semantic_index.cache_meta(meta_path)
         chunk_bytes = chunks_path.read_bytes()
         vec_bytes = vec_path.read_bytes() if vec_path.exists() else b""
-        old_chunks = [json.loads(line) for line in chunk_bytes.decode("utf-8").splitlines()]
         trusted = old_meta.get("chunks_sha") == semantic_index._sha(chunk_bytes) and \
             old_meta.get("vectors_sha") == semantic_index._sha(vec_bytes)
+        if trusted:
+            old_chunks = [json.loads(line) for line in chunk_bytes.decode("utf-8").splitlines()]
         if not trusted:
             print("warning: knowledge-base files are from different builds; re-extracting and re-embedding everything")
             old_meta, old_chunks = {}, []
@@ -357,9 +362,11 @@ def _read_consistent():
     for attempt in range(4):
         meta_text = meta_path.read_text(encoding="utf-8")
         chunk_bytes, index_bytes = chunks_path.read_bytes(), index_path.read_bytes()
-        meta = json.loads(meta_text)
-        chunks = [json.loads(line) for line in chunk_bytes.decode("utf-8").splitlines()]
-        ok = (meta_path.read_text(encoding="utf-8") == meta_text and meta.get("documents") == len(chunks)
+        try:
+            meta = json.loads(meta_text)
+        except ValueError as exc:
+            raise IndexInconsistent("unreadable knowledge-base metadata, run refresh.py --stale") from exc
+        ok = (isinstance(meta, dict) and meta_path.read_text(encoding="utf-8") == meta_text
               and meta.get("chunks_sha") == semantic_index._sha(chunk_bytes)
               and meta.get("index_sha") == semantic_index._sha(index_bytes))
         if ok:
@@ -367,7 +374,8 @@ def _read_consistent():
             if meta.get("model") != name or meta.get("encoder") != semantic_index.encoder_profile(name):
                 raise IndexInconsistent("knowledge-base encoder changed or unknown, run refresh.py --stale")
             index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype="uint8"))
-            if index.ntotal == len(chunks):
+            chunks = [json.loads(line) for line in chunk_bytes.decode("utf-8").splitlines()]
+            if index.ntotal == len(chunks) == meta.get("documents"):
                 return index, chunks, meta
         time.sleep(0.5 * (attempt + 1))
     raise IndexInconsistent(f"knowledge-base files in {rel(KB_DIR)}/ do not match each other (a refresh is running "

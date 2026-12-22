@@ -367,6 +367,28 @@ class IndexInconsistent(RuntimeError):
     """index.faiss / docs.jsonl / meta.json do not belong to the same build (mid-refresh, or a crashed build)."""
 
 
+def cache_meta(path):
+    """Unreadable build metadata must never authorize vector reuse."""
+    try:
+        meta = load_json(path)
+    except (ValueError, FileNotFoundError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def cache_damage(meta, directory, records, fingerprint):
+    """Verify the three local artifacts in bounded memory without loading the encoder."""
+    import hashlib
+    for name, field in [(records, fingerprint), ("index.faiss", "index_sha"), ("vectors.npy", "vectors_sha")]:
+        try:
+            with (directory / name).open("rb") as stream:
+                if hashlib.file_digest(stream, "sha1").hexdigest() != meta.get(field):
+                    return name
+        except FileNotFoundError:
+            return name
+    return None
+
+
 def _cache_trusted(meta: dict, docs_bytes: bytes, vec_bytes: bytes) -> bool:
     """Reusing vectors by position is only safe when docs.jsonl and vectors.npy come from the same build; a torn
     write would otherwise attach one document's vector to another's hash and poison every later build."""
@@ -379,7 +401,11 @@ def freshness() -> dict:
     meta_path, docs_path = INDEX_DIR / "meta.json", INDEX_DIR / "docs.jsonl"
     if not (meta_path.exists() and docs_path.exists() and (INDEX_DIR / "index.faiss").exists()):
         return {"state": "missing"}
-    meta = load_json(meta_path)
+    meta = cache_meta(meta_path)
+    if not meta:
+        return {"state": "stale", "damaged": "meta.json"}
+    if damage := cache_damage(meta, INDEX_DIR, "docs.jsonl", "docs_sha"):
+        return {"state": "stale", "damaged": damage}
     indexed = {d["id"]: (d.get("hash"), d.get("meta_hash"))
                for d in map(json.loads, docs_path.read_text(encoding="utf-8").splitlines())}
     now = {d["id"]: (_text_hash(d["text"]), _meta_hash(d)) for d in corpus()}
@@ -420,11 +446,12 @@ def build(full: bool = False) -> dict:
     old_ids: set[str] = set()
     meta_path, vec_path, docs_path = INDEX_DIR / "meta.json", INDEX_DIR / "vectors.npy", INDEX_DIR / "docs.jsonl"
     if vec_path.exists() and docs_path.exists() and meta_path.exists():
-        old_meta = load_json(meta_path)
+        old_meta = cache_meta(meta_path)
         docs_bytes, vec_bytes = docs_path.read_bytes(), vec_path.read_bytes()
-        old_docs = [json.loads(line) for line in docs_bytes.decode("utf-8").splitlines()]
-        old_ids = {d["id"] for d in old_docs}
         trusted = _cache_trusted(old_meta, docs_bytes, vec_bytes)
+        if trusted:
+            old_docs = [json.loads(line) for line in docs_bytes.decode("utf-8").splitlines()]
+            old_ids = {d["id"] for d in old_docs}
         if not trusted:
             print("warning: vectors.npy and docs.jsonl are from different builds; re-embedding everything")
         if (not full and trusted and old_meta.get("model") == cfg["model"]
@@ -476,19 +503,23 @@ def _read_consistent():
         meta_text = meta_path.read_text(encoding="utf-8")
         docs_bytes = (INDEX_DIR / "docs.jsonl").read_bytes()
         index_bytes = (INDEX_DIR / "index.faiss").read_bytes()
-        meta = json.loads(meta_text)
-        docs = [json.loads(line) for line in docs_bytes.decode("utf-8").splitlines()]
+        try:
+            meta = json.loads(meta_text)
+        except ValueError as exc:
+            raise IndexInconsistent("unreadable semantic metadata, run refresh.py --stale") from exc
+        if not isinstance(meta, dict):
+            raise IndexInconsistent("invalid semantic metadata, run refresh.py --stale")
         if meta.get("encoder") != encoder_profile(settings()["model"]):
             raise IndexInconsistent("semantic encoder changed or unknown, run refresh.py --stale")
         if meta.get("embed_version") != EMBED_VERSION or meta.get("model") != settings()["model"]:
             raise IndexInconsistent("semantic model or document format changed, run refresh.py --stale")
         consistent = (meta_path.read_text(encoding="utf-8") == meta_text          # no rebuild landed mid-read
-                      and meta.get("documents") == len(docs)
                       and meta.get("docs_sha") == _sha(docs_bytes)
                       and meta.get("index_sha") == _sha(index_bytes))
         if consistent:
+            docs = [json.loads(line) for line in docs_bytes.decode("utf-8").splitlines()]
             index = faiss.deserialize_index(np.frombuffer(index_bytes, dtype="uint8"))
-            if index.ntotal == len(docs) and index.d == meta.get("dim"):
+            if index.ntotal == len(docs) == meta.get("documents") and index.d == meta.get("dim"):
                 return index, docs, meta
         time.sleep(0.5 * (attempt + 1))
     raise IndexInconsistent(f"semantic index files in {rel(INDEX_DIR)}/ do not match each other (a refresh is "

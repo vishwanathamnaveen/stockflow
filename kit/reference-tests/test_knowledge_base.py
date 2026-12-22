@@ -332,3 +332,16 @@ def test_kb_encoder_change_reuses_extraction_only(env, monkeypatch):
     fresh = kb.build()
     assert fresh["embedded_now"] == first["documents"] and fresh["extracted_now"] == []
     assert kb.build()["embedded_now"] == 0
+
+
+@pytest.mark.parametrize("filename", ["meta.json", "chunks.jsonl", "vectors.npy", "index.faiss"])
+def test_damaged_kb_artifact_is_repairable(env, filename):
+    root, _ = env
+    (root / "policy.csv").write_text("item,policy\ncard,exchange")
+    kb.build()
+    (kb.KB_DIR / filename).write_bytes(b"{")
+    assert kb.freshness() == {"state": "stale", "damaged": filename}
+    repaired = kb.build()
+    assert repaired["reused"] == int(filename == "index.faiss")
+    assert kb.freshness()["state"] == "fresh"
+    assert kb._read_consistent()[0].ntotal == 1

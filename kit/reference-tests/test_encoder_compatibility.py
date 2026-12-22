@@ -53,3 +53,14 @@ def test_damaged_index_rejected_before_faiss_read(index, monkeypatch):
     monkeypatch.setattr(si.load_faiss(), "deserialize_index", lambda _: pytest.fail("loaded damaged bytes"))
     with pytest.raises(si.IndexInconsistent):
         si._read_consistent()
+
+
+@pytest.mark.parametrize("filename", ["meta.json", "docs.jsonl", "vectors.npy", "index.faiss"])
+def test_interrupted_build_recovers_when_only_one_artifact_is_damaged(index, filename):
+    si.build()
+    (index / filename).write_bytes(b"{")
+    assert si.freshness() == {"state": "stale", "damaged": filename}
+    repaired = si.build()
+    assert repaired["reused"] == int(filename == "index.faiss")
+    assert si.freshness()["state"] == "fresh"
+    assert si._read_consistent()[0].ntotal == 1
