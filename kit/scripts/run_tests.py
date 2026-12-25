@@ -125,14 +125,15 @@ def junit_result(paths: list[Path], destination: Path | None = None) -> bool:
 def shell_command(command: str, windows: bool | None = None) -> str:
     """config/services.yaml holds one portable command (`./gradlew test`, `vendor/bin/phpunit ...`). cmd.exe does
     not run a program written as `./name` or `dir/name`: on Windows the leading program path is rewritten
-    (`./gradlew` -> `gradlew`, which finds gradlew.bat in the working folder; `vendor/bin/phpunit` ->
+    (`./gradlew` -> `.\\gradlew`, which finds gradlew.bat in the working folder even when
+    NoDefaultCurrentDirectoryInExePath stops cmd.exe searching it for a bare name; `vendor/bin/phpunit` ->
     `vendor\\bin\\phpunit`). The arguments are left alone."""
     windows = os.name == "nt" if windows is None else windows
     if not windows:
         return command
     program, sep, rest = command.strip().partition(" ")
     if program.startswith("./"):
-        program = program[2:]
+        return ".\\" + program[2:].replace("/", "\\") + sep + rest
     if "/" in program and not program.startswith(("/", '"')) and "://" not in program:
         program = program.replace("/", "\\")
     return program + sep + rest
