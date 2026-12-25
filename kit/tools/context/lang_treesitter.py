@@ -440,9 +440,16 @@ def _axios_objects(root, src: bytes) -> list[dict]:
             continue
         fn = node.child_by_field_name("function")
         args = node.child_by_field_name("arguments")
-        if not fn or not args or _text(fn, src) not in ("axios", "axios.request"):
+        if not fn or not args:
             continue
+        callee = _text(fn, src)
         obj = next((n for n in args.named_children if n.type != "comment"), None)
+        if callee not in ("axios", "axios.request"):
+            if (re.fullmatch(r"axios\.(get|post|put|patch|delete)", callee) and obj
+                    and obj.type not in ("string", "template_string")):
+                calls.append({"url": None, "method": callee.split(".")[1].upper(),
+                              "line": node.start_point[0] + 1})
+            continue
         if not obj or obj.type != "object":
             continue
         options = {"method": "GET"}

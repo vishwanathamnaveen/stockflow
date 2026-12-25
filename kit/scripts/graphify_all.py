@@ -100,7 +100,7 @@ def sql_files_without_grammar(directory: Path) -> int:
 #   and still can through graphify's hooks; documents belong to the knowledge base.
 # - YAML: graphify 0.9.95+ graphs it as code, so every CI-workflow and config key becomes a node. The kit reads
 #   configuration through its own config reader (configuration keys in the manifest and wiki).
-DOC_EXCLUDES = ("*.md", "*.mdx", "*.qmd", "*.skill", "*.yml", "*.yaml")
+DOC_EXCLUDES = ("*.md", "*.mdx", "*.qmd", "*.skill", "*.yml", "*.yaml", ".venv-context/**", "**/.venv-context/**")
 
 
 def steps_for(graphify: str, name: str, *, update: bool, label: bool, backend: str) -> tuple[list[list[str]], set[int]]:

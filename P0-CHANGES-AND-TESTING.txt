@@ -1,0 +1,189 @@
+Brownfield Starter Kit | P0 changes and test guide
+Branch: codex/clean-retrieval
+Base: codex/seed-accuracy-cost at 1c99feae3a2482e3a8154598bde7740fdf611d0f
+
+1. Get the tested code
+
+  git clone --branch codex/clean-retrieval --single-branch https://github.com/vishwanathamnaveen/stockflow.git
+  cd stockflow
+  git status --short --branch
+  git diff --stat 1c99feae3a2482e3a8154598bde7740fdf611d0f HEAD
+
+The branch includes the earlier source-evidence and story work plus the P0
+changes below. It contains no new target-repository worktrees, story edits,
+models, generated indexes, logs or benchmark reports. This is a code review
+and testing branch. No change to the default branch is required.
+
+2. What changed
+
+P0.1 Compact delivery. The level-2 advisory search returns one JSON object.
+Each review row contains the shortest unique path suffix within the indexed
+corpus, inclusive first/last source lines, and sometimes a symbol. Resolve
+paths against the repository before reading. Use --focus-details for full
+paths, ranked evidence, product facts and prior evidence. Do not infer a
+full path when several files match. A shortlist never authorizes an edit.
+
+P0.2 Instruction reuse. A live agent can explicitly acknowledge a reviewed
+instruction file by SHA-256. The same context may then reuse the unchanged
+file, including across tasks. A different session, file edit, compaction,
+missing content or mandatory reread requires a fresh read. This cannot
+remove prompts injected by an agent host. No instruction text is stored
+in the receipt database.
+
+P0.3 Adaptive ranking. Intent and acceptance terms are scored separately.
+Source proximity, corroborated calls, shared contracts and graph evidence
+influence ranking. Incidental constraint-only matches are filtered when
+there is strong intent evidence. Relative confidence and a cap of eight
+bound the default selection. The cap is not a completeness guarantee.
+
+P0.4 Cross-service evidence. The engine follows located calls, dispatch,
+implementation, inheritance and consumer links in both directions for up
+to two graph steps, with bounded expansion. It also looks for matching
+declarations and shared identifiers across modules. Reference fanout is
+limited to 16 files. Shared names can be ambiguous. Verify source and
+check contracts, permissions, tests and runtime behavior independently.
+
+P0.5 Verified reads. Source receipts include task, live session, path,
+inclusive range and whole-file hash. Only explicitly confirmed matching
+ranges are suppressed. A suggested file is never treated as read. The
+ledger is advisory and does not replace approvals, tests or the change log.
+
+P0.6 Reusable retrieval. A versioned SQLite index under var/context/retrieval
+stores postings, bounded references and graph relationships. Source and
+graph content determine reuse, including uncommitted source modifications.
+Changed snapshots rebuild the index. Files are still enumerated and hashed.
+In-process callers can reuse a snapshot across queries on one revision and
+the existing model loader reuses its encoder in one process. Separate CLI
+processes do not retain a live model. Keep this cache local. To reset it,
+stop active retrieval and remove only var/context/retrieval in the target
+checkout. This also clears receipts. The next request rebuilds the index.
+
+P0.7 Conditional advisory semantics. With --semantic auto, corroborated
+source links can avoid loading the encoder. Weak links trigger semantic
+reranking. With no lexical anchors, search uses the existing semantic seed
+index if available. An unavailable optional backend is reported. Use on
+to require semantic search and off for lexical/graph diagnosis. These
+settings on --focus do not bypass the final manifest's semantic policy.
+
+Story refinement has two layers. First collect attributed product action,
+surface, acceptance examples and preserved behavior. Then use repository
+evidence to locate boundaries and unresolved dependencies. Missing facts
+return questions instead of invented answers. The normal /build-context
+agent instructions cover when to use the advisory review. The change agent
+has instructions for reusing confirmed reads within the same live context.
+
+Other included changes from the base:
+- Context engine v8 prunes toolchain directories and separates test paths.
+- Relative client calls require supporting base-path evidence. Registration
+  and route links, imported model references and candidate edit ranking use
+  corroborating evidence, ambiguity checks and explicit seed preservation.
+- Existing language adapters handle syntax. The new retrieval engine does
+  not route by benchmark repository, application stack or service names.
+- Earlier adapter and scope checks are in test_scope_evidence.py. Offline
+  search and receipt coverage is in test_focus.py and test_retrieval.py.
+
+3. Install and test
+
+Use a clean disposable checkout of the application. From the kit root,
+set APP to its absolute path. Review the dry run before applying.
+
+  APP=/absolute/path/to/application
+  python install.py "$APP"
+  python install.py "$APP" --apply
+
+For an existing installation use this instead of a fresh apply, with a
+new private backup directory outside the target checkout:
+
+  python install.py "$APP" --apply --upgrade --backup "$HOME/brownfield-pre-p0"
+
+Review reported configuration merges and detected services. In the target
+checkout run these commands, activating the environment printed by setup
+before continuing. Initial setup needs model and dependency access.
+
+  cd "$APP"
+  python scripts/setup_toolchain.py
+  python tools/context/refresh.py --stale --tests
+
+Back in the stockflow checkout with the same environment active:
+
+  python -m pytest -q kit/reference-tests
+  python -m pytest -q kit/reference-tests/test_focus.py kit/reference-tests/test_retrieval.py kit/reference-tests/test_scope_evidence.py
+
+4. Exercise both refinement layers
+
+In the application checkout use /prepare-story with a task and stable ID.
+For a reproducible CLI smoke test use this synthetic example in a scratch
+checkout. Substitute a real task in production. Create an unused folder
+artifacts/changes/P0-DEMO. First run this with no answers:
+
+  python tools/context/manifest.py --id P0-DEMO --task "Calculate invoice totals" --focus 2 --semantic auto
+
+Expect questions and exit code 3. For this example only, put the following
+YAML in artifacts/changes/P0-DEMO/clarifications.yaml:
+
+answers:
+  - {key: 'product:action', question: 'What changes?', answer: 'Calculate invoice totals', answered_by: 'demo ticket'}
+  - {key: 'product:surface', question: 'Where?', answer: 'Billing', answered_by: 'demo ticket'}
+  - {key: 'product:accept_1', question: 'Expected result?', answer: 'Return totals', answered_by: 'demo ticket'}
+  - {key: 'product:preserve', question: 'Preserve what?', answer: 'Currency', answered_by: 'demo ticket'}
+
+  python tools/context/manifest.py --id P0-DEMO --task "Calculate invoice totals" --focus 2 --semantic auto
+  python tools/context/manifest.py --id P0-DEMO --task "Calculate invoice totals" --focus 2 --semantic auto --focus-details
+
+Check source evidence rather than assuming an invoice feature exists.
+Repeat the first command to measure warm latency. Compare --semantic on
+and --semantic off at the same revision. Change a source file in the
+disposable checkout and verify the next query observes it. Restore the edit.
+For real work, continue with /build-context, honor the selected approval
+gate, then /implement-change and /evaluate-change as applicable.
+
+5. Test read reuse
+
+Use a fresh opaque SESSION value for each agent context. Replace FILE, FIRST
+and LAST with the actual repository-relative path and inclusive lines.
+
+  python tools/context/retrieval.py --session SESSION --task P0-DEMO --source FILE FIRST LAST
+
+After reviewing the full returned text, repeat with --confirm HASH using
+the returned digest. Repeat the original read and expect unchanged=true.
+Use --focus-session SESSION on the compact query to omit the verified
+range. Repeat with a different session, or change the file, and expect
+the text again. Use --instruction FILE instead of --source FILE FIRST LAST
+to test a full instruction document. Use --force for a required reread.
+Do not share session identifiers between agents or reuse after reset.
+
+6. Validation and limits
+
+337 reference tests passed in the development environment, with one
+dependency deprecation warning. A fresh fixture install and upgrade
+exercised missing-product questions, compact output and confirmed range
+suppression. This does not certify every host, build or dependency version.
+
+DolphinScheduler retrospective retrieval replay, 2,673 source documents
+in the benchmark scope. Reference paths came from separate control edits.
+These six stories were known during tuning. Counts are matched/expected
+files and compact JSON tokens measured using o200k_base.
+
+  Project filter             5/6    141
+  Log pagination             2/3    131
+  Alert validation           2/2    130
+  Oldest workflow limit      5/5    139
+  Busy slot heartbeat        5/5    131
+  Remote task stop           3/3    144
+
+Overall 22/24 reference paths, 22/48 suggested paths. The misses were
+the task query request and the log paging request. The last three compact
+packets totaled 414 tokens. Auto search used lexical and link evidence
+for all six. Two warm-index measurements of the last three queries totaled
+0.97 and 2.38 seconds respectively, excluding source preparation. Preparing
+the shared corpus and checking the cache took 5.81 and 13.56 seconds in
+those runs. Separate CLI calls pay preparation again. No claim of lower
+total agent cost follows from smaller packets.
+
+For an independent evaluation freeze new stories before tuning. Use the
+same revision, model, permissions and acceptance tests in isolated paired
+runs. Measure cold setup, warm search, all source reads, retries, time to
+first edit, implementation and validation separately. Record provider
+input, cached input, output and reasoning tokens where exposed. Report
+embedding usage separately. This replay did not meter provider token usage,
+rerun coding agents or execute a full DolphinScheduler integration build.

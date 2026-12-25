@@ -72,3 +72,31 @@ def extract(text: str, language: str = "python") -> dict:
             visit_class(node, node.name)
     return {"symbols": symbols, "module_doc": ast.get_docstring(tree) or "", "class_fields": class_fields,
             "tables": tables}
+
+
+def imported_models(text, ranges):
+    """Yield statically imported class references within the requested source lines."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    bindings = {}
+    for item in tree.body:
+        if isinstance(item, ast.ImportFrom) and item.module and not item.level:
+            for part in item.names:
+                bindings[part.asname or part.name] = item.module + "." + part.name
+        elif isinstance(item, ast.Import):
+            for part in item.names:
+                bindings[part.asname or part.name.split(".")[0]] = part.name if part.asname else part.name.split(".")[0]
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Attribute, ast.Name)) or not isinstance(node.ctx, ast.Load):
+            continue
+        if not any(start <= node.lineno <= end for start, end in ranges):
+            continue
+        names = []
+        expr = node
+        while isinstance(expr, ast.Attribute):
+            names.append(expr.attr)
+            expr = expr.value
+        if isinstance(expr, ast.Name) and expr.id in bindings:
+            yield ".".join([bindings[expr.id], *reversed(names)]), node.lineno

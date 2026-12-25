@@ -104,7 +104,8 @@ def brownfield_config() -> dict:
 #     hold heading nodes an incremental update added, so it is rebuilt in full once.
 # v7: graphify 0.9.130 (procedure writes_to and trigger edges, overloads as separate nodes); YAML excluded from the
 #     code graph; data tables joined to their SQL definitions.
-CONTEXT_ENGINE_VERSION = 7
+# v8: relative client calls, resource registrations and separate test/tooling paths.
+CONTEXT_ENGINE_VERSION = 8
 
 
 def build_config() -> dict:
@@ -250,7 +251,7 @@ def head_commit() -> str:
 
 
 # build output, dependencies and tool state in any ecosystem: never source
-SKIP_PARTS = {"graphify-out", "__pycache__", ".venv", "venv", ".pytest_cache", "node_modules", "target", "build",
+SKIP_PARTS = {"graphify-out", "__pycache__", ".venv", ".venv-context", "venv", ".pytest_cache", "node_modules", "target", "build",
               "dist", "out", "bin", "obj", ".gradle", ".mvn", ".idea", ".vs", ".vscode", "vendor", ".git", ".tox",
               "coverage", ".next", ".nuxt", ".terraform", ".dart_tool", "Pods", ".angular", ".svelte-kit"}
 # the kit's own files and the artifacts it writes: never part of a service, even a service at the repo root
@@ -299,11 +300,14 @@ def source_files(base: Path, *, exclude: list[str] | None = None, extra_suffixes
     nested = [service_dir(o) for o in code_targets() if service_dir(o) is not None]
     nested = [n for n in nested if n != base and base in n.parents]   # services inside a root-level service
     out = []
-    for p in sorted(base.rglob("*")):
-        if p.suffix.lower() in exts and p.is_file() and not _excluded(p, base, exclude or []) \
-                and not any(n in p.parents for n in nested):
-            out.append(p)
-    return out
+    for directory, dirs, files in os.walk(base):
+        folder = Path(directory)
+        dirs[:] = [d for d in dirs if d not in SKIP_PARTS and folder / d not in nested]
+        for name in files:
+            path = folder / name
+            if path.suffix.lower() in exts and path.is_file() and not _excluded(path, base, exclude or []):
+                out.append(path)
+    return sorted(out)
 
 
 def service_excludes(name: str) -> list[str]:
@@ -315,6 +319,7 @@ def service_excludes(name: str) -> list[str]:
 
 
 DEFAULT_TEST_PATTERNS = [
+    "*/e2e/*", "*/visual-tests/*", "*/__fixtures__/*", "*/integration-tests/*",
     "*/tests/*", "*/test/*", "*/__tests__/*", "*/spec/*", "*/testing/*", "*/src/test/*", "*/src/androidTest/*",
     "*/test_*.py", "*_test.py", "*Test.java", "*Tests.java", "*IT.java", "*Test.kt", "*Tests.kt", "*Spec.groovy",
     "*Test.groovy", "*Tests.cs", "*Test.cs", "*.Tests/*", "*.Test/*", "*_test.go", "*.test.ts", "*.test.tsx",
@@ -440,12 +445,19 @@ def _state_excluded(p: Path) -> bool:
     return any(r == k or r.startswith(k + "/") for k in KIT_PARTS)
 
 
+def scanned_paths(root: Path):
+    """Prune non-source directories before walking, including toolchain environments."""
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_PARTS]
+        yield from (Path(directory) / name for name in files)
+
+
 def source_state_files() -> dict[str, str]:
     files = {}
     suffixes = SOURCE_STATE_SUFFIXES | source_extensions()
     for entry in source_state_paths():
         path = (ROOT / entry).resolve()
-        candidates = [path] if path.is_file() else sorted(path.rglob("*")) if path.is_dir() else []
+        candidates = [path] if path.is_file() else sorted(scanned_paths(path)) if path.is_dir() else []
         for p in candidates:
             if p.is_file() and p.suffix.lower() in suffixes and not _state_excluded(p):
                 files[rel(p)] = normalized_md5(p)
@@ -873,7 +885,48 @@ class SymbolIndex:
                 self._by_name.setdefault(symbol.qualname, []).append(symbol)
             self._by_file_name.setdefault((symbol.file, symbol.name), []).append(symbol)
 
+        self.registration_checks = []
+        self.registered_routes = {}
         self._apply_conventions(conventions)
+        if "python" in self.languages:
+            self._resource_routes(conventions)
+
+    def _resource_routes(self, conventions):
+        """Bind literal resource registrations only to unambiguous local definitions."""
+        for file, text in self.texts.items():
+            if not file.endswith(".py") or is_test_path(file):
+                continue
+            for name, module, urls, line, wrapped in conventions.resource_calls(text):
+                site = f"{file}:{line}"
+                candidates = [s for s in self._by_name.get(name, ()) if s.kind == "class"
+                              and not s.is_test and s.language == "python" and
+                              (s.file == file if not module else
+                               ("/" + s.file).endswith("/" + module.replace(".", "/") + ".py"))]
+                methods = [] if len(candidates) != 1 else [
+                    s for s in self._by_file[candidates[0].file]
+                    if s.qualname == name + "." + s.name and
+                    s.name in {"get", "post", "put", "patch", "delete", "head", "options"}]
+                inherited = set()
+                if len(candidates) == 1 and len(candidates[0].bases) == 1:
+                    parent = candidates[0].bases[0]
+                    same_module = self._by_file[candidates[0].file]
+                    if sum(s.kind == "class" and s.qualname == parent for s in same_module) == 1:
+                        for s in same_module:
+                            if (s.qualname == parent + "." + s.name
+                                    and s.name in {"get", "post", "put", "patch", "delete", "head", "options"}
+                                    and not any(m.name == s.name for m in methods)):
+                                methods.append(s)
+                                inherited.add(s.key)
+                if not methods or not urls or None in urls:
+                    self.registration_checks.append(dict(kind="route_registration_unresolved",
+                        severity="info", services=[self.service], evidence=site,
+                        message=f"Verify resource binding or dynamic path for {name} at {site}"))
+                for sym in methods:
+                    for url in filter(None, urls):
+                        route = (sym.name.upper(), conventions.join_path("", url))
+                        if sym.route is None and sym.key not in inherited:
+                            sym.route = route
+                        self.registered_routes.setdefault(sym.key, []).append((route, site, wrapped))
 
     def _index_file(self, path: Path) -> None:
         language = language_of(path)
@@ -1039,8 +1092,8 @@ def publishers(service: str) -> list[dict]:
     index = symbol_index(service)
     found = []
     if "publish_event" in conventions.natives(index.conventions, ROOT):
-        for path in sorted(package_dir(service).rglob("*.py")):
-            if SKIP_PARTS & set(path.parts):
+        for path in sorted(p for p in scanned_paths(package_dir(service)) if p.suffix == ".py"):
+            if is_test_path(rel(path)) or SKIP_PARTS & set(path.parts):
                 continue
             for topic, line in conventions.native_publish_event(path):
                 sym = index.enclosing(rel(path), line)
@@ -1069,6 +1122,22 @@ def _resolve_target(host: str | None) -> str | None:
     return None
 
 
+def browser_base(root: Path):
+    """Only accept a unique root-relative base with static evidence. Config overrides take precedence."""
+    configured = (brownfield_config().get("service_graph") or {}).get("browser_base")
+    if configured is not None:
+        return (configured, ".claude/config.yaml") if isinstance(configured, str) and re.fullmatch(
+            r"/(?:[\w.-]+/)*", configured) else (None, None)
+    values = {}
+    for p in sorted(root.glob("*.config.*")):
+        if p.is_file() and p.suffix in {".js", ".ts", ".mjs", ".cjs"}:
+            for i, text in enumerate(p.read_text(errors="replace").splitlines(), 1):
+                m = re.match(r"""^\s*(?:const|let|var)\s+baseHref\s*=\s*(?:[\w.]+\s*\|\|\s*)?['"](/(?:[\w.-]+/)*)['"]\s*;?\s*$""", text)
+                if m:
+                    values[m[1]] = f"{rel(p)}:{i}"
+    return next(iter(values.items())) if len(values) == 1 else (None, None)
+
+
 def rest_calls(service: str) -> list[dict]:
     """Outbound HTTP calls -> [{client, target, method, path, file, line}]. target is None for a relative URL or a
     base-URL variable (a browser or frontend calling an API): service_graph.py matches it to a route by path."""
@@ -1092,17 +1161,28 @@ def rest_calls(service: str) -> list[dict]:
             if method.route:
                 calls.append({"client": method.qualname, "target": target, "method": method.route[0],
                               "path": method.route[1], "file": method.file, "line": method.start, "declarative": True})
+    browser = None
     for file, text in sorted(index.texts.items()):             # imperative calls with the target in the URL
         if is_test_path(file):
             continue
         rules = conventions.for_language(client_rules, language_of(file))
         for found in conventions.source_calls(text, rules, index.axios_objects.get(file, ())):
+            origin_note = {}
+            if found.get("relative") and not found.get("unresolved") and not found["path"].startswith("/"):
+                if browser is None:
+                    browser = browser_base(service_dir(service))
+                base, origin = browser
+                if not base or ".." in found["path"].split("/"):
+                    found["unresolved"] = "relative URL without verified browser base"
+                else:
+                    found["path"] = base + found["path"]
+                    origin_note["base_source"] = origin
             target = _resolve_target(found["host"])
             if target == service or not (target or found.get("relative")):
                 continue   # target None: a relative URL (UI -> API), matched to a route by path in service_graph.py
             sym = index.enclosing(file, found["line"])
             calls.append({"client": sym.qualname if sym else Path(file).stem, "target": target,
-                          "method": found["method"], "path": found["path"], "file": file, "line": found["line"],
+                          "method": found["method"], "path": found["path"], "file": file, "line": found["line"], **origin_note,
                           **({"unresolved": found["unresolved"]} if found.get("unresolved") else {})})
     return calls
 

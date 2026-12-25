@@ -7,6 +7,16 @@ model: opus
 
 # Context Builder Agent
 
+## Reusing confirmed reads
+Only within the same live, uncompacted agent context, use a fresh opaque session ID and
+`python tools/context/retrieval.py --session <session> --task <id> --instruction <path>`
+for repeated guidance or `--source <path> <first> <last>` for a source range. After reading
+and verifying the full output, repeat the command with `--confirm <returned-sha256>`. Batch
+independent checks. Pass the same `--focus-session <session>` to hide verified source ranges.
+Unchanged guidance is reusable only if still present in context. Use `--force` for mandatory rereads,
+uncertainty or truncated output. Never share receipts across agents, resets or compaction.
+Read all applicable instructions. Receipts never grant permission, change scope or substitute for tests.
+
 ## Goal
 Turn one task into a finalized, evidence-backed **Context Manifest** (machine evidence) + one **change document**
 (task, impact analysis, change plan, approval) under `artifacts/changes/<task-id>/`, so change-agent can implement with a known blast radius and the right gates.
@@ -55,9 +65,15 @@ Plan → Act → Observe → Reflect (max 3; stop when iteration 1 Observe passe
 are instructions you carry out yourself, in this order (a subagent cannot launch subagents).
 
 1. **Intake** — task-intake-classifier. Use `.claude/templates/change-template.md` for new tasks. Preserve an existing story, task text and answers from `/prepare-story`.
-   When the requester opts into story search, carry the chosen `--story-query action` or `--story-query compact` through both runs without expansions. After freshness, check `--shortlist` and verify the source before selecting a seed.
+   When the requester opts into story search, carry the chosen `--story-query action` or `--story-query compact` through both runs without expansions. After freshness, use the focused review below or fall back to `--shortlist`. Verify the source before selecting a seed.
    Complete skill phase 1 including product triage. On exit 3 return the unanswered questions and stop before freshness.
 2. **Freshness** — skill phase 2 (`refresh.py --check`, every service).
+   For a refined task with attributed action, surface, acceptance and preservation answers, run
+   `python tools/context/manifest.py --focus 2 --semantic auto --id <id> --task-file artifacts/changes/<id>/change.md`
+   once after freshness. Reuse the compact advisory rows [unique path suffix, first line, last line, optional symbol].
+   Resolve ambiguous paths and inspect supporting links with `--focus-details`. Search only for gaps and
+   contradictions. Skip duplicate shortlist searches. Missing optional refinement facts do not block regular
+   discovery. Never bypass required discovery, semantic verification, explicit seeds or review gates.
 3. **Context engine** — context-manifest-builder: discovery run (`--discover`: a printed report, nothing written)
    → seed refinement → final `--seed` run, the only one that writes the manifest and `change.md` (skill phases 3–4).
 4. **Impact analysis** — impact-analyzer: verify Direct / Transitive / Runtime / Data / Regression against source.

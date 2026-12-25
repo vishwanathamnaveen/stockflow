@@ -135,11 +135,11 @@ PRESETS: dict[str, dict] = {
         "detect": r"\bfetch\(|\baxios\b|\bHttpClient\b|\$\.(?:get|post|ajax)\(",
         "languages": ["typescript", "tsx", "javascript"],
         "clients": [{"on": "axios_object"},
-                    {"on": "source", "match": r"\bfetch\(\s*['\"`](?P<url>(?:/|\$\{|https?:)[^'\"`]*)['\"`]\s*"
+                    {"on": "source", "match": r"\bfetch\(\s*['\"`](?P<url>(?:/|\$\{|https?:|[A-Za-z0-9_-][\w.-]*/)[^'\"`]*)['\"`]\s*"
                                               r"(?:,\s*\{(?:[^{}]|\{[^{}]*\})*?\bmethod\s*:\s*['\"`](?P<method>\w+))?"},
                     {"on": "source", "match": r"(?:\b(?:axios|http|httpClient|api|apiClient|client|request)|\bthis\.http"
                                               r"|(?<![\w$])\$)\." + HTTP + r"(?:<[^>()]*>)?\(\s*['\"`]"
-                                              r"(?P<url>(?:/|\$\{|https?:)[^'\"`]*)['\"`]"}],
+                                              r"(?P<url>(?:/|\$\{|https?:|[A-Za-z0-9_-][\w.-]*/)[^'\"`]*)['\"`]"}],
     },
     "node-messaging": {
         "detect": r"""from\s+['"](?:kafkajs|amqplib|@aws-sdk/client-sns|@aws-sdk/client-sqs|@google-cloud/pubsub)['"]|"""
@@ -653,3 +653,35 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+
+
+def resource_calls(text):
+    """Literal Python resource registrations. Recognize a local wrapper by its forwarding call.
+    Routes are declared paths. Deployment prefixes can still vary at runtime.
+    """
+    if "add_resource" not in text:
+        return
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    imports = {alias.asname or alias.name: (node.module, alias.name)
+               for node in tree.body if isinstance(node, ast.ImportFrom) and node.module
+               for alias in node.names}
+    wrappers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+                and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "add_resource" for call in ast.walk(fn))}
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+            continue
+        call = stmt.value
+        if not isinstance(call.func, ast.Attribute) or call.func.attr not in wrappers | {"add_resource"}:
+            continue
+        if not call.args:
+            continue
+        first = call.args[0]
+        key = first.id if isinstance(first, ast.Name) else "?"
+        module, name = imports.get(key, (None, key))
+        urls = [a.value if isinstance(a, ast.Constant) and isinstance(a.value, str)
+                and a.value.startswith("/") else None for a in call.args[1:]]
+        yield name, module, urls, call.lineno, call.func.attr != "add_resource"

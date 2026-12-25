@@ -104,3 +104,27 @@ def lexical_parts(task, answers):
     if not task.endswith(suffix):
         return [task]
     return [task[:-len(suffix)], *(v for _, v in rows)]
+
+
+def refine(title, answers, level):
+    """Return a cumulative retrieval query and unanswered questions, never defaults."""
+    required = {0: (), 1: ("action", "surface"), 2: ("action", "surface", "accept_1", "preserve")}[level]
+    facts = fields(answers)
+    missing = [key for key in required if not facts.get(key)]
+    parts = [title.strip()]
+    if not missing and level:
+        parts.extend([facts["action"], facts["surface"]])
+        if level == 2:
+            parts.extend(criteria(facts))
+            parts.append(facts["preserve"])
+    return "\n".join(dict.fromkeys(parts)), {key: QUESTIONS[key] for key in missing}
+
+
+def functional_scope(title, answers):
+    """Keep functional intent separate from constraints for source discovery."""
+    query, missing = refine(title, answers, 2)
+    if missing:
+        return {}, missing
+    facts = fields(answers)
+    return dict(intent=facts["action"], surface=facts["surface"],
+                acceptance=criteria(facts), preserve=facts["preserve"], query=query), {}

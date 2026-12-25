@@ -1664,6 +1664,209 @@ def propose_story_entry(candidates, graph, action, config, terms, seeds, primary
     return focused
 
 
+def ranked_preview(task, seeds, candidates, primary, floor):
+    """Replace broad single-word fanout with source-resolved review proposals.
+    No API, identifier, strong match, explicit seed or user-selected service can be displaced.
+    """
+    if (not seeds["evidence"] or not all(weak_evidence(e) for e in seeds["evidence"])
+            or seeds["identifiers"] or seeds["local_identifiers"] or seeds["topic_consumers"]):
+        return []
+    presentation = (re.search(r"\b(copy|wording|label|message|text|confirmation|caption|tooltip)\b", task, re.I)
+                    and re.search(r"\b(behaviou?r|logic|functionality)\s+unchanged\b", task, re.I))
+    proposals = []
+    for hit in candidates[:8]:
+        if (hit["score"] < floor or hit["service"] not in registry()
+                or not hit.get("file") or not hit.get("line")):
+            continue
+        for sym in candidate_symbols(symbol_index(hit["service"]), hit):
+            if presentation and (sym.service != primary or sym.route or
+                                 Path(sym.file).suffix not in {".jsx", ".tsx", ".vue", ".svelte", ".html"}):
+                continue
+            if all(sym.key != s.key for s, _ in proposals):
+                proposals.append((sym, hit))
+                if presentation:
+                    return proposals
+    return proposals if any(s.service == primary for s, _ in proposals) else []
+
+
+def model_references(symbols):
+    """Require a source binding to an unambiguous declaration. A file match is insufficient."""
+    import lang_python
+    ranges = defaultdict(list)
+    for s in symbols:
+        if not s.is_test and s.language == "python" and s.kind != "class":
+            ranges[(s.service, s.file)].append((s.start, s.end))
+    if not ranges:
+        return []
+    classes = defaultdict(list)
+    for svc in registry():
+        idx = symbol_index(svc)
+        for s in idx.product_symbols():
+            if s.language == "python" and s.kind == "class" and s.name in idx.tables:
+                module = s.file.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+                classes[s.name].append((module, s, idx.tables[s.name]))
+    found = {}
+    for (svc, path), spans in sorted(ranges.items()):
+        for ref, line in lang_python.imported_models(symbol_index(svc).texts[path], spans):
+            module, _, name = ref.rpartition(".")
+            matches = [(s, table) for mod, s, table in classes.get(name, ())
+                       if module and (mod == module or mod.endswith("." + module))]
+            if len(matches) == 1 and len(classes[name]) == 1:
+                s, table = matches[0]
+                found.setdefault(s.key, (s, table, f"{path}:{line}"))
+    return list(found.values())
+
+
+def client_importers(index, file, line):
+    """Review hints only. Require a unique module suffix, a bound import and a used member."""
+    if Path(file).suffix not in {".js", ".jsx", ".ts", ".tsx"}:
+        return
+    lines = index.texts.get(file, "").splitlines()
+    if not 0 < line <= len(lines):
+        return
+    prop = re.match(r"\s*(\w+)\s*:", lines[line - 1])
+    if not prop:
+        return
+    for path, text in index.texts.items():
+        if (path == file or is_test_path(path) or Path(path).suffix not in {".js", ".jsx", ".ts", ".tsx"}
+                or Path(file).stem not in text):
+            continue
+        for match in re.finditer(r"""(?m)^\s*import\s+([^\n;]+?)\s+from\s+['"]([^'"]+)['"]""", text):
+            module = match[2]
+            suffix = re.sub(r"^(?:@/|(?:\.\.?/)+)", "", module)
+            suffix = re.sub(r"\.[jt]sx?$", "", suffix)
+            if not ("/" + str(Path(file).with_suffix(""))).endswith("/" + suffix):
+                continue
+            if sum(("/" + str(Path(f).with_suffix(""))).endswith("/" + suffix) for f in index.texts) != 1:
+                continue
+            names = [binding.strip().split()[-1] for binding in match[1].strip("{} ").split(",") if binding.strip()]
+            if any(re.search(r"\b" + re.escape(name) + r"\s*\.\s*" + re.escape(prop[1]) + r"\s*\(", text)
+                   for name in names):
+                yield path
+                break
+
+
+def constant_edit_target(name, task):
+    """Keep incidental enum reads in review while retaining named constants and policy settings."""
+    parts = set(name.upper().split("_"))
+    tuning = {"MIN", "MAX", "MINIMUM", "MAXIMUM", "LIMIT", "THRESHOLD", "DEFAULT", "TIMEOUT", "INTERVAL"}
+    return bool(parts & tuning or re.search(r"\b" + re.escape(name) + r"\b", task, re.I))
+
+
+def ranked_edits(task, files, related, apis, seeds, texts):
+    """Prioritize corroborated locations inside an already provisional review scope.
+
+    Never extend the scope, resolve dynamic URLs or infer permission to edit.
+    Return an empty mapping when evidence is incomplete or ambiguous.
+    """
+    def words(text):
+        return {w for term in re.findall(r"[a-z]+", text.lower()) for w in stems(term)}
+
+    terms = words(task)
+    handlers = {api for _, api, role in related if role == "handler"}
+    importers = {p for p, _, role in related if role == "importer for review"}
+    routes = []
+    for api in apis:
+        if api.get("ambiguous_registration") or api["id"] not in handlers:
+            continue
+        path, _, line = api.get("location", "").rpartition(":")
+        if path not in files or not line.isdigit():
+            continue
+        parts = [s for s in api["path"].split("/") if s.isalpha() and s.lower() not in {"api", "rest"}]
+        matched = {s.lower() for s in parts if words(s) & terms}
+        if matched:
+            routes.append((api["method"], path, int(line), matched, api["service"]))
+
+    # A state change affecting continued access needs both the mutation and read boundaries.
+    if terms & {"revoke", "disable", "invalidate", "expire", "block", "deny", "stop", "restrict"}:
+        writes = [r for r in routes if r[0] in {"DELETE", "PATCH", "PUT", "POST"}]
+        reads = [r for r in routes if r[0] == "GET" and len(r[3]) >= 2]
+        pairs = [(w, r) for w in writes for r in reads if w[4] == r[4] and w[3] & r[3]]
+        if pairs and len({w[4] for w, _ in pairs}) == 1 and len({w[1] for w, _ in pairs}) == 1:
+            result = {}
+            for w, r in pairs:
+                for method, path, line, _, _ in (w, r):
+                    result.setdefault(path, (line, "resource write" if method != "GET" else "access check"))
+            return result
+
+    if not (terms & {"validate", "reject", "enforce", "minimum", "maximum", "limit"}):
+        return {}
+    # Follow a payload assignment into a save call on the same object. Require the
+    # same field in a linked write handler, a proposed control and a separate reader.
+    found = []
+    for page in sorted(importers & set(files)):
+        lines = texts.get(page, "").splitlines()
+        for i, line in enumerate(lines):
+            assignment = re.match(r"\s*(\w+)\.(\w+)\s*=(?!=)", line)
+            if not assignment:
+                continue
+            obj, field = assignment.groups()
+            if field.lower() in {"id", "name", "type", "data", "value"}:
+                continue
+            if not re.search(r"\.(?:save|create|update|submit|put|post|patch)\s*\(\s*" +
+                             re.escape(obj) + r"\s*[,)]", "\n".join(lines[i+1:i+9]), re.I):
+                continue
+            controls = {p for p, _, _ in seeds if Path(p).stem.lower() == field.lower()}
+            if len(controls) != 1:
+                continue
+            evidence = {page: (i + 1, "payload assignment")}
+            for p, start, end in seeds:
+                if p in controls:
+                    evidence[p] = (start, "field control")
+                    continue
+                if p == page:
+                    continue
+                for n, row in enumerate(texts.get(p, "").splitlines()[start-1:end], start):
+                    if re.search(r"\." + re.escape(field) + r"\b", row):
+                        evidence[p] = (n, "field reader")
+                        break
+            if len(evidence) < 3:
+                continue
+            writers = {}
+            for api in apis:
+                if api.get("ambiguous_registration") or api["method"] not in {"POST", "PUT", "PATCH"}:
+                    continue
+                p, _, start = api.get("location", "").rpartition(":")
+                if not start.isdigit() or not any(
+                        p == loc and service == api["service"] and matches & set(api["path"].lower().split("/"))
+                        for _, loc, _, matches, service in routes):
+                    continue
+                rows = texts.get(p, "").splitlines()
+                for n, row in enumerate(rows[int(start)-1:int(start)+30], int(start)):
+                    if n > int(start) and re.match(r"\s*(?:async +)?(?:def|class|function) ", row):
+                        break
+                    if re.search(r"""['"]""" + re.escape(field) + r"""['"]""", row):
+                        writers.setdefault(p, (n, "request field"))
+                        break
+            if len(writers) == 1:
+                found.append({**evidence, **writers})
+    return found[0] if len(found) == 1 else {}
+
+
+def review_links(graph, symbols):
+    """Return review-only evidence for registered routes, clients and their direct importers."""
+    links = []
+    for s in symbols:
+        for api in graph["apis"]:
+            if (api.get("ambiguous_registration") or api["service"] != s.service
+                    or api.get("location") != f"{s.file}:{s.start}"
+                    or api["operation_id"] != s.qualname):
+                continue
+            links.append((s.file, api["id"], "handler"))
+            if api.get("registration"):
+                links.append((api["registration"].rsplit(":", 1)[0], api["id"], "registration"))
+            for edge in graph["edges"]:
+                if edge.get("api") != api["id"] or not edge.get("location"):
+                    continue
+                file = edge["location"].rsplit(":", 1)[0]
+                links.append((file, api["id"], "caller"))
+                line = edge["location"].rsplit(":", 1)[1]
+                if line.isdigit() and edge["source"] in registry():
+                    for importer in client_importers(symbol_index(edge["source"]), file, int(line)):
+                        links.append((importer, api["id"], "importer for review"))
+    return links
+
+
 def analyse(task: str, task_id: str, service: str | None, explicit: list[str], kind: str | None, mode: str,
             expansions: list[str] | None = None, semantic: str = "auto",
             revision: int = 0, scope_changes: list | None = None, answers: dict | None = None,
@@ -1808,6 +2011,20 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         else:
             semantic_trace.pop("review_only", None)
 
+    proposals = []
+    if not (explicit or service or disputed or story_query or terms["apis"] or terms["identifiers"]):
+        proposals = ranked_preview(task, seeds, candidates, primary,
+                                   float((cfg.get("semantic") or {}).get("min_dense_score", 0.55)))
+    if proposals:
+        retained = {s.key for s, _ in proposals}
+        seeds["unconfirmed"].extend(ev for s, ev in zip(seeds["symbols"], seeds["evidence"])
+                                    if s.key not in retained)
+        seeds.update(symbols=[], evidence=[], source="semantic", name_matches=0)
+        for sym, hit in proposals:
+            if sym.service == primary:
+                seeds["symbols"].append(sym)
+                seeds["evidence"].append(dict(symbol=sym.label(), file=sym.file,
+                                             matched=f"semantic {hit['score']:.2f} via {hit['via']}"))
     # ---- direct: seeds + symbols reading seed identifiers + graphify 1-hop neighbours
     direct: dict[str, dict] = {}
     for sym in seeds["symbols"]:
@@ -1818,6 +2035,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             direct.setdefault(sym.key, {"symbol": sym, "why": f"references {', '.join(sorted((sym.refs | sym.strings) & local))}"})
     neighbour_seeds: dict[str, list[Symbol]] = defaultdict(list)     # dependent -> the seeds it has a graph edge into
     for sym, relation, text, seed in graphify_neighbors(primary, seeds["symbols"]):
+        if proposals:
+            continue  # examine typed dependents below, without turning them into new expansion roots
         if not sym.is_test:
             direct.setdefault(sym.key, {"symbol": sym, "why": f"code graph: {text}"})
             neighbour_seeds[sym.key].append(seed)
@@ -1830,8 +2049,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     # name references (a type in a signature, which graphify does not record) united with graphify's dependency
     # edges (callers it resolves that share no name with the change); each entry says which one found it
     transitive = {k: (sym, lvl, f"references {via}")
-                  for k, (sym, lvl, via) in index.dependents(direct_syms, depth).items() if k not in direct}
-    for k, entry in graph_dependents(primary, direct_syms, depth).items():
+                  for k, (sym, lvl, via) in index.dependents(direct_syms, min(depth, 1) if proposals else depth).items() if k not in direct}
+    if proposals:
+        transitive = {k: v for k, v in transitive.items() if v[0].is_test and v[1] == 1}
+    for k, entry in graph_dependents(primary, direct_syms, min(depth, 1) if proposals else depth).items():
         if k not in direct and k not in transitive:
             transitive[k] = entry
     affected = direct_syms + [t[0] for t in transitive.values() if not t[0].is_test]
@@ -1952,6 +2173,16 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                 data["stored_values"].append({**entry, "enum": ", ".join(enums)})
             else:
                 data["tables"].append(entry)
+    review_symbols = direct_syms + [s for s, _ in proposals if s.service != primary]
+    review_symbols += [s for rows in secondary_seeds.values() for s in rows]
+    model_paths = set()
+    for model, table, site in model_references(review_symbols):
+        model_paths.add(model.file)
+        if not any(row["table"] == table for row in data["tables"] + data["stored_values"]):
+            data["tables"].append({"table": table, "model": model.label(), "reference": site,
+                                   "declaration": f"{model.file}:{model.start}",
+                                   "database": graph["services"].get(model.service, {}).get("database"),
+                                   **sql_table(table)})
     if data["stored_values"]:
         data["notes"].append("a table that stores values of a changed enum keeps its columns: adding a value needs no "
                              "schema migration; renaming or removing a value that existing rows hold does. The plan "
@@ -2098,6 +2329,15 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
 
     # ---- git history
     files = sorted({s.file for s in affected} | {d["file"] for sec in secondary for d in sec["direct"]})
+    related = review_links(graph, review_symbols)
+    # Mirrored test module names are leads only, never proof of coverage or authorization.
+    modules = {(Path(s.file).parent.name, Path(s.file).stem)
+               for s in review_symbols if s.language == "python"}
+    test_leads = sorted({f for svc in registry() for f in symbol_index(svc).texts
+                         if f.endswith(".py") and is_test_path(f)
+                         and Path(f).stem.startswith("test_")
+                         and (Path(f).parent.name, Path(f).stem[5:]) in modules}) if modules else []
+    files = sorted(set(files) | model_paths | {s.file for s, _ in proposals} | {p for p, _, _ in related})
     supporting = set()
     for svc in {primary} | {sec["service"] for sec in secondary}:
         if any(a["id"].startswith(f"{svc}:") for a in apis) or any(sec["apis"] for sec in secondary if sec["service"] == svc):
@@ -2136,8 +2376,21 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     # on the edit candidates.
     seed_labels = {s.label() for s in seeds["symbols"]}
     edit = {s.file for s in seeds["symbols"]} | {s.file for syms in secondary_seeds.values() for s in syms}
+    evidence = {}
+    if proposals and related:
+        needed = {p for p, _, role in related if role in {"handler", "importer for review"}}
+        needed.update(s.file for s, _ in proposals)
+        texts = {p: (ROOT / p).read_text(encoding="utf-8", errors="replace")
+                 for p in sorted(needed.intersection(files)) if (ROOT / p).is_file()}
+        evidence = ranked_edits(task, files, related, graph["apis"],
+                                [(s.file, s.start, s.end) for s, _ in proposals], texts)
+        if evidence:
+            # Only re-rank the weak proposals. Preserve independent contract/config obligations.
+            edit -= {s.file for s, _ in proposals}
+            edit.update(evidence)
     edit |= {s.file for s in index.referencing(set(seeds["identifiers"]), include_tests=False)}
-    edit |= {f for c in constants if set(c["read_by"]) & seed_labels for f in c["defined_in"]}
+    edit |= {f for c in constants if set(c["read_by"]) & seed_labels
+             and (not evidence or constant_edit_target(c["constant"], task)) for f in c["defined_in"]}
     edit |= {d.rsplit(":", 1)[0] for c in seeds["config_keys"] for d in c["defined_in"]}
     reshaped = bool(entity_shape_change(task) or terms["query_params"]
                     or any(not new_topic_name(u) for u in seeds["unresolved"]))
@@ -2190,6 +2443,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         unknowns.append({"id": "U-1", "severity": "blocking", "key": "seed_service_conflict",
                          "text": f"Weak name matches in {primary} disagree with the top three code hits in {competing}. "
                                  "Check both services and confirm with `--service` and `--seed`."})
+    if proposals:
+        unknowns.append({"id": f"U-{len(unknowns)+1}", "severity": "blocking", "key": "review_ranked_scope",
+                         "text": "Weak lexical matches. Review the ranked files and their first-hop dependencies. "
+                                 "Confirm with explicit seeds for full traversal before editing."})
     if boundary:
         warnings = []
         if boundary["route_mismatches"]:
@@ -2335,6 +2592,9 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     touched_services = {primary} | {c["service"] for c in cross}
     affected_apis = {a["id"] for a in apis}
     for check in graph["checks"]:
+        if check["kind"] == "route_registration_unresolved" and check["evidence"].rsplit(":", 1)[0] in files:
+            unknowns.append({"id": f"U-{len(unknowns)+1}", "severity": "major",
+                             "key": "route_gap:" + check["evidence"], "text": check["message"]})
         if check["kind"] == "ui_call_unresolved":
             site = check["evidence"]
             if affected_apis.intersection(check.get("candidates", [])) or site.rsplit(":", 1)[0] in files:
@@ -2515,6 +2775,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                      "impacted": [c for c in consumers if c not in must_change], "execution_enabled": execution,
                      "coverage": coverage},
         "seeds": {"source": seeds["source"], "explicit_seeds": explicit, "expansions": expansions,
+                  **({"provisional": True, "review_depth": min(depth, 1)} if proposals else {}),
                   **({"story_entry": seeds["story_entry"]} if seeds.get("story_entry") else {}),
                   "semantic_search": {"ran": bool(ran_semantic), "required": required,
                                       "candidates": len(candidates), "note": semantic_note},
@@ -2526,10 +2787,14 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         "files": files,
         "supporting_files": supporting_files,
         "edit_candidates": edit_candidates,
+        **({"edit_evidence": [{"file": p, "line": line, "reason": reason}
+                             for p, (line, reason) in sorted(evidence.items())]} if evidence else {}),
         # no top-level `symbols` list (kit 2.11.0): it was exactly the symbols of dependencies.direct, .transitive and
         # must_change_services[].direct
         "apis": apis,
         "dependencies": {
+            **({"review_links": [{"file": p, "api": api, "role": role}
+                                  for p, api, role in sorted(set(related))]} if related else {}),
             **({"entry_check": boundary} if boundary else {}),
             "direct": [sym_entry(d["symbol"], d["why"]) for d in direct.values()],
             "transitive": [sym_entry(s, why, lvl) for s, lvl, why in transitive.values() if not s.is_test],
@@ -2541,7 +2806,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         "data": data,
         # one must-change service: its only rollout step is that service with `files`, `apis` and `events.publishes`
         **({"rollout": rollout} if len(must_change) > 1 else {}),
-        "tests": {"by_symbol": tests_by_symbol_output(tests_by_symbol), "regression_suites": regression,
+        "tests": {**({"review_candidates": test_leads} if test_leads else {}),
+                  "by_symbol": tests_by_symbol_output(tests_by_symbol), "regression_suites": regression,
                   "static_test_refs": grouped_labels(affected_tests_static),
                   "e2e": e2e, "uncovered_symbols": uncovered, "coverage_source": f"var/quality/{primary}-coverage.json" if has_cov else None,
                   "selection_basis": "line coverage selects tests that executed the changed lines; it does not prove they assert the new behaviour",
@@ -2827,7 +3093,7 @@ def discovery_report(m: dict) -> str:
     if serious:
         out += ["", "Unknowns (blocking / major):"] + [f"- {u['id']} {u['severity']}: {u['text']}" for u in serious]
     minor = len(m["unknowns"]) - len(serious)
-    if m["seeds"].get("story_entry") or any(u.get("key") == "verify_story_scope" for u in serious):
+    if m["seeds"].get("story_entry") or any(u.get("key") in {"verify_story_scope", "review_ranked_scope"} for u in serious):
         guidance = ("Check the proposed handler, previous matches and affected consumers in source. "
                     "Resolve any disagreement, then rerun with --service and the verified --seed values. "
                     "Repeating this proposal cannot authorize edits.")
@@ -2860,6 +3126,14 @@ def render_impact(m: dict) -> str:
     out += [f"- `{a['id']}` via `{a['via']}` (response `{a['response_schema']}`)"
             + (f"; called from UI code {', '.join(f'`{c}`' for c in a['ui_callers'])}" if a.get("ui_callers") else "")
             for a in m["apis"]] or ["- none"]
+    if m.get("edit_evidence"):
+        out += ["", "**Proposed edits to verify**", ""]
+        for row in m["edit_evidence"]:
+            out.append(f"- `{row['file']}:{row['line']}` · {row['reason']}")
+    if d.get("review_links"):
+        out += ["", "**Route evidence to verify before editing**", ""]
+        for row in d["review_links"]:
+            out.append(f"- `{row['api']}` · {row['role']} · `{row['file']}`")
     out += ["", "**Cross-service (service graph):**", ""]
     for c in d["cross_service"]:
         if c["channel"] == "rest":
@@ -2885,6 +3159,8 @@ def render_impact(m: dict) -> str:
     for t_ in m["data"]["tables"]:
         out.append(f"- table `{t_['table']}` ({t_['model']}) in {t_['database']}"
                    + (f", defined in `{'`, `'.join(t_['defined_in'])}`" if t_.get("defined_in") else ""))
+        if t_.get("reference"):
+            out.append(f"  - Model reference `{t_['reference']}` → `{t_['declaration']}`. Verify read/write behavior.")
         if t_.get("sql_used_by"):
             out.append(f"  - used by SQL: {', '.join(f'`{u}`' for u in t_['sql_used_by'])}")
         if t_.get("code_uses"):
@@ -2918,6 +3194,9 @@ def render_impact(m: dict) -> str:
         out.append(f"- e2e: {', '.join(m['tests']['e2e'])}")
     if m["tests"]["uncovered_symbols"]:
         out.append(f"- **not covered by any test:** {', '.join(f'`{s}`' for s in m['tests']['uncovered_symbols'])}")
+    if m["tests"].get("review_candidates"):
+        out.append("- Check these test modules by naming convention. Coverage is unverified. "
+                   + ", ".join(f"`{p}`" for p in m["tests"]["review_candidates"]))
     static_refs = m["tests"].get("static_test_refs")
     if not any(m["tests"]["regression_suites"].values()) and static_refs:
         labels = expand_labels(static_refs)
@@ -3421,6 +3700,8 @@ def main() -> int:
     parser.add_argument("--file", action="append", default=[], help="with --reserve-files, repeat for each path")
     parser.add_argument("--shortlist", action="store_true",
                         help="inspect up to three semantic candidates only, before graph traversal")
+    parser.add_argument("--focus", type=int, choices=(0, 1, 2),
+                        help="read-only source shortlist: raw, intent, or acceptance criteria")
     parser.add_argument("--story", action="store_true", help="preview a story and targeted questions without indexing")
     parser.add_argument("--story-query", choices=["action","compact"],
                         help="opt in to a single query derived from attributed product answers")
@@ -3458,10 +3739,17 @@ def main() -> int:
                              "serious unknowns) and write nothing; the next run, without it, writes the manifest "
                              "and change.md")
     parser.add_argument("--out", type=Path, help="output dir (default artifacts/changes/<id>)")
+    parser.add_argument("--focus-details", action="store_true", help="include full paths, functional facts and supporting links")
+    parser.add_argument("--focus-session", help="live context identifier for verified range reuse")
     args = parser.parse_args()
+    if (args.focus_details or args.focus_session) and args.focus != 2:
+        parser.error("focus details and session require --focus 2")
+    if args.focus is not None and (args.story or args.story_query or args.discover or args.shortlist
+                                   or args.seed or args.service):
+        parser.error("--focus is a separate read-only search")
     if args.shortlist and (args.discover or args.story or args.seed or args.service or args.semantic=="off"):
         parser.error("--shortlist runs before service selection, seed confirmation or discovery")
-    if (args.story or args.story_query or args.shortlist) and (args.amend or args.verify_scope or args.check_plan or args.reserve_files
+    if (args.focus is not None or args.story or args.story_query or args.shortlist) and (args.amend or args.verify_scope or args.check_plan or args.reserve_files
                                            or args.release_files or args.expand or args.triage):
         parser.error("story options are for initial intake or discovery only, without expansions")
     if args.story and (args.story_query or args.discover):
@@ -3540,6 +3828,43 @@ def main() -> int:
         if pending:
             print("Clarify before refresh: " + ", ".join(pending))
             return 3
+        if args.focus is not None:
+            import focus
+            answers = load_answers(args.out or CHANGES / args.id)
+            functional = None
+            if args.focus == 2:
+                functional, missing = story.functional_scope(task, answers)
+            else:
+                query, missing = story.refine(task, answers, args.focus)
+            if missing:
+                print(json.dumps({"questions": missing}))
+                return 3
+            tracked = set(git("ls-files", "-z").split("\0")) - {""} if has_git() else set()
+            paths = (p for p in product_files() if not is_test_path(p) and (not tracked or p in tracked))
+            saved = (args.out or CHANGES / args.id) / "context-manifest.yaml"
+            prior = load_yaml(saved) if saved.is_file() else {}
+            if prior and (prior.get("task", {}).get("id") != args.id or
+                          prior["task"].get("objective", "").split("\n\nAccepted product decisions")[0] != task.strip()):
+                parser.error("saved manifest belongs to a different story")
+            if functional:
+                import retrieval
+                from common import code_targets
+                graphs = [(rel(service_dir(k)), service_dir(k) / "graphify-out/graph.json")
+                          for k in code_targets()]
+                graphs.append((None, GRAPHS / "service-graph.json"))
+                ledger = retrieval.Ledger(ROOT, args.focus_session, args.id) if args.focus_session else None
+                with retrieval.snapshot(ROOT, focus.corpus(ROOT, paths), graphs) as snap:
+                    ranked, reason = focus.shortlist(snap, functional, args.semantic)
+                    if args.focus_details:
+                        result = dict(advisory=True, functional=functional, search=reason,
+                                      review=ranked, prior=focus.packet(prior, [], 8))
+                    else:
+                        result = focus.compact(focus.packet(prior, ranked, 8)["review"], snap.docs, reason, ledger)
+            else:
+                ranked = focus.Focus(focus.corpus(ROOT, paths)).rank(query)
+                result = focus.packet(prior, ranked)
+            print(json.dumps(result, separators=(",", ":")))
+            return 0
         if args.triage:
             print(f"{args.id}: no open product questions recorded ({len(decisions)} answered)")
             return 0

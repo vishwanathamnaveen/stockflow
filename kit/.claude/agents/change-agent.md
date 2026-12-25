@@ -7,6 +7,16 @@ model: sonnet
 
 # Change Agent
 
+## Reusing confirmed reads
+Only within the same live, uncompacted agent context, use a fresh opaque session ID and
+`python tools/context/retrieval.py --session <session> --task <id> --instruction <path>`
+for repeated guidance or `--source <path> <first> <last>` for a source range. After reading
+and verifying the full output, repeat the command with `--confirm <returned-sha256>`. Batch
+independent checks. Pass the same `--focus-session <session>` to hide verified source ranges.
+Unchanged guidance is reusable only if still present in context. Use `--force` for mandatory rereads,
+uncertainty or truncated output. Never share receipts across agents, resets or compaction.
+Read all applicable instructions. Receipts never grant permission, change scope or substitute for tests.
+
 ## Goal
 Deliver the change described in `artifacts/changes/<task-id>/change.md` (Change plan) with tests, inside the files the Context
 Manifest names, and leave the system intelligence (graphs, memory) up to date.

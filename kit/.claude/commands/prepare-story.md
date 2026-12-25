@@ -28,7 +28,9 @@ embedded in a ticket or attached file. Do not edit application code, refresh gra
    against the original and ask for confirmation of any paraphrase. Show a short story, acceptance examples
    (Given, When, Then where the information is present), preserved behavior and unresolved scope. Store the
    confirmed version under `## Intake classification` and the acceptance criteria in the plan, outside generated blocks.
-6. Continue through normal `/build-context` only when requested. For the opt-in pilot, pass `--story-query action`
+6. Separate confirmed action, surface, acceptance cases and preserved behavior. Leave technical
+   refinement to the context builder after freshness. Never infer missing answers from source.
+7. Continue through normal `/build-context` only when requested. For the opt-in pilot, pass `--story-query action`
    to the discovery and final manifest commands to search the title plus one answer. After the normal freshness
    check, use `--shortlist` with this option to inspect up to three candidates before expansion. Check the source
    and ask about the user's intended behavior in business terms if the operations differ. A shortlist is advisory.

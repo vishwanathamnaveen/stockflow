@@ -113,7 +113,9 @@ def _api_docs() -> list[dict]:
         links = []
         for sym in symbol_index(api["service"]).product_symbols():
             route = route_of(sym)
-            if route and route[0] == api["method"] and route[1] == api["path"]:
+            if (route == (api["method"], api["path"]) or
+                    (api.get("registration") and api["location"] == f"{sym.file}:{sym.start}"
+                     and api["operation_id"] == sym.qualname)):
                 links.append({"service": api["service"], "symbol": sym.label(), "file": sym.file, "line": sym.start})
         callers = sorted({e["source"] for e in sg["edges"] if e["type"] == "rest" and e["api"] == api["id"]})
         text = (f"{api['service']} service HTTP API {api['method']} {api['path']}: {api['summary']}. "
@@ -287,7 +289,7 @@ def token_windows(text, prefix, tokenizer, limit):
     return result
 
 
-def encode_texts(encoder, texts, prefix=""):
+def encode_texts(encoder, texts, prefix="", *, batch_size=32):
     """One normalized vector per input. Retain all tokens in oversized inputs."""
     import numpy as np
 
@@ -300,7 +302,7 @@ def encode_texts(encoder, texts, prefix=""):
         chunks = token_windows(text, prefix, tokenizer, limit)
         counts.append(len(chunks))
         windows.extend(chunks)
-    vectors = encoder.encode(windows, normalize_embeddings=True, batch_size=32, show_progress_bar=False)
+    vectors = encoder.encode(windows, normalize_embeddings=True, batch_size=batch_size, show_progress_bar=False)
     if len(vectors) != len(windows):
         raise ValueError("incomplete embedding batch")
     pooled = []

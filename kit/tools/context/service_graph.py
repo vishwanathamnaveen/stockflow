@@ -54,21 +54,37 @@ def code_apis(service: str) -> list[dict]:
     them (contract-shape checks are weaker than with a real OpenAPI file)."""
     import conventions
     index = symbol_index(service)
-    apis, seen = [], set()
-    for sym in index.product_symbols():
-        if not sym.route:
+    apis, seen = [], {}
+    registrations = getattr(index, "registered_routes", {})
+
+    def declared():
+        for sym in index.product_symbols():
+            rows = registrations.get(sym.key, [])
+            if sym.route and not any(row[0] == sym.route for row in rows):
+                yield sym, sym.route, {}
+            for route, site, wrapped in rows:
+                yield sym, route, {"registration": site, "wrapped": wrapped}
+
+    for sym, route, extra in declared():
+        if not route:
             continue
-        method, path = sym.route
+        method, path = route
         api_id = f"{service}:{method} {path}"
-        if api_id in seen or path in ops_paths():
+        if path in ops_paths():
             continue
-        seen.add(api_id)
+        if api_id in seen:
+            existing = seen[api_id]
+            if (existing["location"] != f"{sym.file}:{sym.start}" and
+                    (extra or existing.get("registration"))):
+                existing["ambiguous_registration"] = True
+            continue
         header = "\n".join(index.texts.get(sym.file, "").splitlines()[sym.start - 1:sym.end])
         apis.append({"id": api_id, "service": service, "method": method, "path": path, "operation_id": sym.qualname,
                      "summary": (sym.docstring.strip().splitlines() or [""])[0][:120],
                      "request_schema": conventions.request_type(header, index.conventions, ROOT),
                      "response_schema": conventions.response_type(sym.signature, sym.name),
-                     "source": "code", "location": f"{sym.file}:{sym.start}"})
+                     **extra, "source": "code", "location": f"{sym.file}:{sym.start}"})
+        seen[api_id] = apis[-1]
     return apis
 
 
@@ -216,11 +232,12 @@ def _runtime(apis: list[dict]) -> tuple[Counter, dict, Counter, list[dict]]:
 
 
 def input_files(mappers=None) -> list[Path]:
-    files = [ROOT / "config" / "services.yaml", ROOT / "config" / "subscriptions.yaml", ROOT / "contracts" / "events.yaml",
+    files = [ROOT / ".claude" / "config.yaml", ROOT / "config" / "services.yaml", ROOT / "config" / "subscriptions.yaml", ROOT / "contracts" / "events.yaml",
              ROOT / "config" / "conventions.yaml"]
     files += sorted(p for suffix in ("json", "yaml", "yml") for p in (ROOT / "contracts" / "openapi").glob(f"*.{suffix}"))
     files += [ROOT / (registry()[s].get("openapi")) for s in registry() if registry()[s].get("openapi")]
     for service in registry():
+        files.extend(sorted(p for p in service_dir(service).glob("*.config.*") if p.is_file()))
         for path in source_files(service_dir(service), exclude=service_excludes(service), extra_suffixes=(".xml",)):
             if path.suffix.lower() == ".xml":
                 if is_test_path(rel(path)) or not path.name.lower().endswith("mapper.xml"):
@@ -287,6 +304,13 @@ def build() -> dict:
     routing_declared = bool(subscriptions)
     runtime_rest, samples, runtime_consumed, runtime_unmatched = _runtime(apis)
     edges, checks = [], list(catalogue_checks)
+    for api in apis:
+        if api.get("ambiguous_registration"):
+            checks.append(dict(kind="route_registration_unresolved", severity="info", services=[api["service"]],
+                               message=f"Multiple handlers declare {api['id']}",
+                               evidence=api.get("registration") or api["location"]))
+    for svc in services:
+        checks.extend(getattr(symbol_index(svc), "registration_checks", ()))
     statements = []
     for service, paths in mappers.items():
         rows, issues = mybatis.collect(service, paths, symbol_index(service), rel)
@@ -302,7 +326,9 @@ def build() -> dict:
         for call in _rest_calls(service):
             if call["target"] is None:                   # relative URL: UI -> API by path
                 hits = [] if call.get("unresolved") else match_relative(apis, call["method"], call["path"])
-                if len(hits) != 1:
+                if len(hits) == 1 and hits[0].get("ambiguous_registration"):
+                    call = {**call, "unresolved": "multiple handlers declare this route"}
+                if len(hits) != 1 or call.get("unresolved"):
                     checks.append({"severity": "info", "kind": "ui_call_unresolved", "services": [service],
                                    "client": call["client"], "candidates": [a["id"] for a in hits],
                                    "message": f"{service} {call['client']} calls {call['method']} {call['path']}: "
@@ -314,6 +340,8 @@ def build() -> dict:
                 edge = {"type": "rest" if api["service"] != service else "calls_api", "source": service,
                         "target": api["service"], "api": api["id"], "client": call["client"],
                         "evidence": ["static", "path"], "location": f"{call['file']}:{call['line']}"}
+                if call.get("base_source"):
+                    edge["base_source"] = call["base_source"]
                 if edge["type"] == "rest":
                     static_rest.add((service, api["id"]))
                 edges.append(edge)
