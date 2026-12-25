@@ -308,3 +308,74 @@ It is validated **only on demo fixtures**, never on a repo that genuinely has SQ
 I notice `c:\src\dolphinscheduler` is now a working directory — if that is the enterprise repo, it is exactly the real-world case the fix has not yet been run against (it has a UI, a database schema and procedures). That run is the outstanding validation step, and it is the one that would either confirm the fix or surface what the fixtures couldn't.
 
 Do you want me to run the traceability check against dolphinscheduler as that missing validation?
+
+
+
+---------------------------------------------------------------------------------------------------------------------------------------
+## Verification of previous story — US-007
+
+I checked the actual DolphinScheduler source code at commit `69bf921`.
+
+| Functionality | Existing status |
+|---|---|
+| Worker heartbeat monitoring | Exists |
+| Configurable heartbeat intervals | Exists |
+| Worker health-based scheduling | Exists |
+| Last heartbeat visibility | Exists |
+| Heartbeat failure logging | Exists |
+| Explicit stale-worker exclusion based on age | Not found |
+
+**Verdict:** The previous story partially overlaps with existing functionality. I recommend the following new story instead.
+
+---
+
+# US-008 — Scheduled Worker Maintenance Mode
+
+**Priority:** High  
+**Complexity:** High  
+**Type:** Enterprise operational feature
+
+### User story
+
+As a platform administrator, I want to schedule maintenance windows for individual workers so that infrastructure upgrades and maintenance activities can be performed without interrupting running business workflows.
+
+### Business requirements
+
+- Administrators can schedule maintenance for a specific worker.
+- Maintenance requires a start time, end time and reason.
+- Administrators can schedule immediate or future maintenance.
+- Running tasks must continue without interruption.
+- Workers under maintenance must not receive new tasks.
+- Administrators must be able to cancel maintenance early.
+- Workers must automatically become eligible for new tasks after maintenance, subject to existing health conditions.
+- Maintenance history must be available for auditing.
+
+### Acceptance criteria
+
+| ID | Scenario | Expected behaviour |
+|---|---|---|
+| AC01 | Administrator schedules future maintenance | Worker remains operational until the scheduled time |
+| AC02 | Maintenance begins | Worker stops accepting new tasks |
+| AC03 | Tasks are already running | Existing tasks continue normally |
+| AC04 | Maintenance ends | Healthy worker automatically resumes accepting tasks |
+| AC05 | Administrator cancels maintenance | Maintenance restrictions are removed |
+| AC06 | Overlapping maintenance is requested | Request is rejected with a meaningful message |
+| AC07 | End time precedes start time | Request is rejected |
+| AC08 | Unauthorized user requests maintenance | Access is denied |
+| AC09 | All eligible workers are under maintenance | Pending tasks remain safe without being lost |
+| AC10 | Worker restarts during maintenance | Maintenance remains effective |
+| AC11 | Platform restarts during maintenance | Scheduled maintenance remains effective |
+| AC12 | Worker is unhealthy when maintenance ends | Worker remains ineligible |
+| AC13 | Administrator reviews maintenance history | Actor, reason, timestamps and outcome are visible |
+| AC14 | User views worker availability | Current maintenance status and expected availability are visible |
+
+### Business constraints
+
+- Existing workflows must remain backward compatible.
+- Maintenance must not cause duplicate task execution.
+- Maintenance must not require platform downtime.
+- Existing authorization policies must be respected.
+
+**Novelty verification:** I found no existing scheduled worker maintenance capability in the inspected DolphinScheduler revision.
+
+You can use this story directly as a blind benchmark. I have deliberately excluded technical hints, implementation approaches, affected components and file locations.
