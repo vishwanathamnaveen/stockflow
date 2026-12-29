@@ -494,8 +494,24 @@ def checkout(root, *, strict=False):
 
 
 def evidence(snap, task_id, functional, mode, config, *, lookup=False):
-    """Only deterministic evidence is reusable. Semantic checks run independently."""
-    key = _key([snap.epoch, task_id, functional, mode, config])
+    """Advisory results only. Mandatory semantic checks always run independently."""
+    import focus_runtime as runtime
+
+    snap.encoder_key = runtime.identity() if mode != "off" else None
+    index = runtime.index_id() if mode != "off" else None
+    runtime.refresh(snap.encoder_key, index)
+    key = _key(
+        [
+            "focus-v3",
+            snap.epoch,
+            task_id,
+            functional,
+            mode,
+            config,
+            snap.encoder_key,
+            index,
+        ]
+    )
     hit = snap.db.execute("SELECT data FROM packets WHERE id=?", (key,)).fetchone()
     if hit:
         try:
@@ -513,7 +529,11 @@ def evidence(snap, task_id, functional, mode, config, *, lookup=False):
     data = dict(
         epoch=snap.epoch, rows=rows, search=reason, digest=_key([key, rows, reason])
     )
-    if reason in ("lexical+links", "semantic off"):
+    if reason in ("lexical+links", "semantic off") or (
+        snap.encoder_key
+        and reason in ("semantic", "semantic index", "semantic rerank")
+        and index == runtime.index_id()
+    ):
         snap.db.execute(
             "INSERT OR REPLACE INTO packets VALUES(?,?)", (key, json.dumps(data))
         )

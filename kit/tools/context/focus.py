@@ -253,8 +253,17 @@ def shortlist(snapshot, functional, semantic="auto", encoder_factory=None, limit
         if semantic == "off":
             return [], "no lexical anchors"
         import semantic_index as si
+
         try:
-            hits, _ = si.seed_search(query, k=limit)
+            if hasattr(snapshot, "encoder_key") and si.available():
+                import focus_runtime
+
+                q = focus_runtime.vectors(
+                    snapshot, [(si.settings()["query_prefix"], query, "query")], encoder_factory
+                )
+                hits, _ = si.seed_search(query, k=limit, query_vector=q[0])
+            else:
+                hits, _ = si.seed_search(query, k=limit)
         except (ImportError, OSError, RuntimeError, ValueError):
             if semantic == "on":
                 raise
@@ -352,24 +361,161 @@ def shortlist(snapshot, functional, semantic="auto", encoder_factory=None, limit
     for path,n,symbol,value,kind in trace(snapshot, seeds, terms):
         prefix = "reference:" if kind.endswith("_reference") else "graph:"
         vote(path,n,symbol,.5*value,prefix+symbol+":"+kind)
+    # Discover shared operation and contract references away from the winning line.
+    # Keep references separate from calls. Bound both symbol and file fanout.
+    from common import is_test_path
+
     def order():
-        return sorted(scores, key=lambda p:(-scores[p],p))
-    strong = [p for p in order() if len(support[p]) >= 2 and
-              any(k.startswith(("call:", "graph:", "contract:")) for k in support[p])]
+        return sorted(scores, key=lambda p: (-scores[p], p))
+
+    intent_words = set(words(functional["intent"] + " " + functional["surface"]))
+    awarded = set()
+
+    def bridge(paths):
+        # An operation mentioned in a story may have multiple sibling entry points.
+        # Include strong compound names before following type and operation links.
+        @lru_cache(maxsize=128)
+        def specificity(parts):
+            return sum(
+                math.log1p(len(snapshot.docs) / (1 + snapshot.index.df[w]))
+                for w in sorted(parts & intent_words)
+            )
+
+        ranked = []
+        for p, (parts, _) in snapshot.index.docs.items():
+            if len(parts & intent_words) >= 2 and not is_test_path(p):
+                ranked.append((-specificity(frozenset(parts)), p))
+        owners = {}
+        for p in snapshot.docs:
+            name = Path(p).stem
+            owners[name] = None if name in owners else p
+        sources = list(dict.fromkeys(paths + [p for _, p in sorted(ranked)[:8]]))
+        # Give each path at most one bonus of each kind. Common identifiers
+        # must not overpower rarer evidence by accumulating many votes.
+        best = {}
+
+        def propose(path, n, name, weight, kind):
+            k = (path, kind)
+            if k not in best or weight > best[k][0]:
+                best[k] = (weight, n, name)
+
+        for path in sources:
+            if is_test_path(path):
+                continue
+            stem = Path(path).stem
+            parts = set(words(stem))
+            if len(parts & intent_words) >= 3 and stem in snapshot.references:
+                loc = snapshot.references[stem].get(path)
+                if loc:
+                    propose(path, loc[-1], stem, specificity(frozenset(parts)) * 0.55, "compound")
+            text = snapshot.docs[path][:64000]
+            names = set(_IDENTIFIER.findall(text))
+            lines = text.splitlines()
+            contracts = []
+            for name in names & owners.keys():
+                concepts = set(words(name))
+                matches = concepts & intent_words
+                if (
+                    name == stem
+                    or not matches
+                    or (len(matches) < 2 and not matches.intersection(words(functional["intent"])))
+                ):
+                    continue
+                contracts.append((-specificity(frozenset(concepts)), name))
+            for neg, name in sorted(contracts)[:6]:
+                if not owners[name] or name not in snapshot.references:
+                    continue
+                peers = snapshot.references[name]
+                owner = owners[name]
+                if not 2 <= len(peers) <= 16 or owner not in peers or path not in peers:
+                    continue
+                loc = peers[path][-1]
+                owner_lines = snapshot.docs[owner].splitlines()
+                owner_n = peers[owner][-1]
+                if not 1 <= owner_n <= len(owner_lines) or name not in owner_lines[owner_n - 1]:
+                    continue
+                if not 1 <= loc <= len(lines) or name not in lines[loc - 1]:
+                    continue
+                nearby = set(_IDENTIFIER.findall("\n".join(lines[max(0, loc - 12) : loc + 11])))
+                for peer, ns in peers.items():
+                    if peer in (path, owner) or is_test_path(peer):
+                        continue
+                    n = ns[-1]
+                    target = snapshot.docs[peer].splitlines()
+                    block = "\n".join(target[max(0, n - 5) : n + 4])
+                    if not 1 <= n <= len(target) or name not in target[n - 1]:
+                        continue
+                    shared = nearby.intersection(_IDENTIFIER.findall(block)) - {name}
+                    # Confirm a distinct operation at a declared endpoint before
+                    # recommending both sides and the exchanged type.
+                    for symbol in sorted(shared):
+                        if not intent_words.intersection(words(symbol)) or symbol not in definitions:
+                            continue
+                        decl = definitions[symbol]
+                        if (
+                            peer not in decl
+                            or not 1 <= decl[peer] <= len(target)
+                            or abs(decl[peer] - n) > 6
+                        ):
+                            continue
+                        # A shared operation at a located definition is stronger
+                        # evidence than naming similarity alone.
+                        weight = min(10, -neg * 0.7)
+                        propose(owner, peers[owner][-1], name, weight, "shared")
+                        propose(peer, n, symbol, weight + 5, "endpoint")
+                        propose(
+                            path,
+                            loc,
+                            symbol,
+                            weight if len(parts & intent_words) >= 3 else weight * 0.45,
+                            "origin",
+                        )
+                        break
+        for (p, kind), (weight, n, name) in best.items():
+            if (p, kind) not in awarded:
+                vote(p, n, name, weight, kind + ":" + name)
+                awarded.add((p, kind))
+
+    bridge(order()[:6])
+    strong = [
+        p
+        for p in order()
+        if len(support[p]) >= 2 and any(k.startswith(("call:", "graph:", "contract:")) for k in support[p])
+    ]
     reason = "lexical+links" if len(strong) >= 2 else "weak links"
-    pool = order()[:2*limit]
-    if semantic == "on" or (semantic == "auto" and len(strong) < 2):
-        import semantic_index as si
+    pool = order()[: 2 * limit]
+    covered = set()
+    for path in strong[:limit]:
+        covered.update(words(Path(path).stem))
+        for evidence in support[path]:
+            covered.update(words(evidence.partition(":")[2]))
+    intent_terms = set(words(functional["intent"]))
+    weak = len(strong) < 2 or (
+        len(intent_terms) >= 3 and len(covered & intent_terms) * 2 < len(intent_terms)
+    )
+    if semantic == "on" or (semantic == "auto" and weak):
+        import focus_runtime
+
         try:
-            encoder = encoder_factory() if encoder_factory else si.model(si.settings()["model"])
-            def excerpt(path):
-                n = proof[path][1]
-                return Path(path).stem+"\n"+"\n".join(snapshot.docs[path].splitlines()[max(0,n-3):n+4])[:500]
-            q,_ = si.encode_texts(encoder, [query], si.settings()["query_prefix"])
-            v,_ = si.encode_texts(encoder, [excerpt(p) for p in pool], batch_size=4)
-            for path, sim in zip(pool, v @ q[0]):
+            similarities, hits = focus_runtime.rerank(snapshot, query, pool, proof, encoder_factory, limit)
+            for path, sim in zip(pool, similarities):
                 scores[path] += float(sim)
-            reason = "semantic"
+            added = []
+            for i, hit in enumerate(hits):
+                path, n = hit.get("file"), hit.get("line")
+                if (
+                    path not in snapshot.docs
+                    or not isinstance(n, int)
+                    or not 1 <= n <= len(snapshot.docs[path].splitlines())
+                ):
+                    continue
+                vote(path, n, hit.get("symbol", ""), 3 / (1 + i * 0.25), "semantic")
+                added.append(dict(file=path, line=n))
+            if added:
+                bridge([r["file"] for r in added[:4]])
+                for path, n, symbol, value, kind in trace(snapshot, added[:4], terms):
+                    vote(path, n, symbol, 0.5 * value, "linked:" + symbol + ":" + kind)
+            reason = "semantic" if focus_runtime.si.available() else "semantic rerank"
         except (ImportError, OSError, RuntimeError, ValueError):
             if semantic == "on":
                 raise

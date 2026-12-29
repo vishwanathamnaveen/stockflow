@@ -31,6 +31,7 @@ the threshold. Hits that fail are logged and the next ranks backfill, so k admit
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -240,10 +241,35 @@ def encoder_runtime():
     return runtime
 
 
+def stamp(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=256)
+def file_hash(path, identity):
+    with path.open("rb") as stream:
+        h = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    if identity != stamp(path):
+        raise RuntimeError("model changed during retrieval")
+    return h.hexdigest()
+
+
 def encoder_profile(name):
     """Track the cached Hub revision when present. No network or model load on a warm build."""
     profile = dict(encoder_runtime())
-    if re.fullmatch(r"[\w.-]+/[\w.-]+", name) and not Path(name).is_dir():
+    directory = Path(name)
+    if directory.is_dir():
+        files = [
+            (str(p.relative_to(directory)), file_hash(p, stamp(p)))
+            for p in sorted(directory.rglob("*"))
+            if p.is_file()
+        ]
+        if files:
+            profile["local"] = hashlib.sha256(json.dumps(files).encode()).hexdigest()
+    elif re.fullmatch(r"[\w.-]+/[\w.-]+", name):
         try:
             from huggingface_hub.constants import HF_HUB_CACHE
             ref = Path(HF_HUB_CACHE) / ("models--" + name.replace("/", "--")) / "refs/main"
@@ -547,7 +573,7 @@ def available() -> bool:
 
 
 def search(query: str, k: int | None = None, service: str | None = None, types: set[str] | None = None,
-           expansions: list[str] | None = None) -> list[dict]:
+           expansions: list[str] | None = None, *, query_vector=None) -> list[dict]:
     """Hybrid search. `expansions` are extra phrasings of the task in code/domain terms (from the builder agent);
     each query is scored dense + BM25 and every ranking is fused with reciprocal rank (k=60)."""
     import numpy as np
@@ -555,7 +581,12 @@ def search(query: str, k: int | None = None, service: str | None = None, types: 
     k = k or cfg["top_k"]
     index, docs, meta, bm25 = _loaded()
     queries = [query] + [e for e in (expansions or []) if e.strip()]
-    vectors, _ = encode_texts(model(meta["model"]), queries, cfg["query_prefix"])
+    if query_vector is None:
+        vectors, _ = encode_texts(model(meta["model"]), queries, cfg["query_prefix"])
+    else:
+        if len(queries) != 1 or np.shape(query_vector) != (index.d,):
+            raise ValueError("incompatible query embedding")
+        vectors = [query_vector]
     fused: dict[int, float] = {i: 0.0 for i in range(len(docs))}
     dense: dict[int, float] = {i: 0.0 for i in range(len(docs))}
     lexical = [0.0] * len(docs)
@@ -728,7 +759,7 @@ def exact_query_hit(hit, query):
             and any(link.get("symbol") == name for link in hit["links"]))
 
 
-def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) -> tuple[list[dict], dict]:
+def seed_search(query: str, k: int = 10, expansions: list[str] | None = None, *, query_vector=None) -> tuple[list[dict], dict]:
     """Code symbols reached by the top hits: direct code hits, or symbols linked from rules/APIs/topics/config.
     Config hits also yield their file/key (trace `config_candidates`): inspection scope until a human or the
     builder agent approves the key with --seed. Hits are drawn from a pool larger than k and admitted one by one
@@ -742,7 +773,8 @@ def seed_search(query: str, k: int = 10, expansions: list[str] | None = None) ->
     config_out: dict[str, dict] = {}
     log = []
     admitted = 0
-    hits = search(query, k=pool, expansions=expansions, types=SEED_TYPES)
+    hits = search(query, k=pool, expansions=expansions, types=SEED_TYPES,
+                  **({"query_vector":query_vector} if query_vector is not None else {}))
     # Stable partition. Never promote a fuzzy match or a query expansion over a named target.
     hits = sorted(hits, key=lambda h: not exact_query_hit(h, query))
     for rank, hit in enumerate(hits):

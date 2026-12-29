@@ -3866,7 +3866,7 @@ def main() -> int:
                                                        functional["query"], args.source_budget, ledger, args.source_offset)
                     elif args.focus_details:
                         result = dict(advisory=True, functional=functional, search=reason, reused=reused,
-                                      providers=snap.provider.coverage, epoch=snap.epoch, reindexed=len(snap.changed), review=ranked,
+                                      vectors=getattr(snap,"vector_stats",{}), providers=snap.provider.coverage, epoch=snap.epoch, reindexed=len(snap.changed), review=ranked,
                                       prior=focus.packet(prior, [], 8))
                     else:
                         result = focus.compact(focus.packet(prior, ranked, 8)["review"], snap.docs, reason, ledger)

@@ -316,3 +316,93 @@ and rerun. Expect affected occurrences to be skipped. Corrupt a disposable
 index copy and expect unavailable with local search still working. Remove
 providers to restore local-only search. Imported reference edges supplement
 located evidence. They cannot establish calls or independently authorize edits.
+
+10. Follow-up P0 fixes after the three-story investigation
+
+Use section 3 to upgrade the entire installation, including hooks and agent
+instructions. Run refresh.py --stale after upgrading. The new fingerprint
+for a local model may require rebuilding an older semantic index once.
+Run the reference tests from section 9. This revision passed 362 tests with
+the optional descriptor and Node available.
+
+P0-1. Reuse the model for multiple tasks in one checkout. Start this process
+from the installed application root. Send a JSON object per line on stdin.
+Close stdin to stop. Each request reads its own section 4 clarifications.
+The following example requires the section 4 demo inputs and a local model.
+
+  python tools/context/focus_runtime.py
+  {"id":"P0-DEMO","task":"Calculate invoice totals","semantic":"on","details":true}
+  {"id":"P0-DEMO","task":"Calculate invoice totals","semantic":"on","details":true}
+
+Each stdout line contains status, result and request time in seconds on
+success. Optional request fields include strict, budget and session.
+The wrapper and timings are outside the result byte budget. One process per
+checkout and trust boundary. Restart on code or environment upgrades.
+Separate manifest CLI invocations still load the encoder on a vector miss.
+
+P0-2 and P0-6. Expect reused=true on the second matching advisory query for
+a fingerprinted model. Change the task ID and copy the same answers to that
+ID. Expect packet reuse to stop and vector hits to remain possible. Check
+result.vectors.hits and encoded on a packet miss. Change one source and
+repeat. Matching source, span, text, preprocessing and model are required
+for reuse. Unversioned remote models cannot reuse disk vectors or semantic
+packets. Keep the SQLite cache private. Source-derived vectors can contain
+sensitive information. At most 8,192 vector rows are retained. Receipts and
+current source checks still apply. Mandatory discovery and final semantic
+checks do not accept cached advisory evidence as proof of verification.
+
+P0-3 through P0-5. With a current full semantic index, the focus path adds
+independent dense and lexical index hits to source and graph candidates.
+Without that index, "semantic rerank" means only the local pool was scored.
+Use --semantic on to force semantic scoring. Auto considers link strength
+and intent coverage. The engine also checks sibling symbols, located
+declarations and references to shared types across files. These are leads
+for review. Missing graph evidence or ambiguous names can leave gaps.
+Confirm relevant consumers, permissions, contracts and tests independently.
+
+P0-7. From the trusted kit repository, summarize ONE provider event stream
+per invocation. Use a file path or "-" for stdin. Keep raw events private.
+
+  python kit/tools/context/benchmark.py usage "$EVENTS"
+
+Supported JSONL inputs are assistant transcript messages, completed turns,
+completed Responses events, Chat Completions objects and normalized usage.
+A custom host can emit a line like the following using actual provider fields:
+  {"type":"usage","id":"call-1","model":"example","usage":{"input_tokens":7,"cache_read_input_tokens":3,"cache_creation_input_tokens":0,"output_tokens":2}}
+
+In that custom schema input_tokens excludes separately reported cache reads
+and writes. Omit cache fields only when the input figure is already inclusive.
+Reported input includes cache. Total is inclusive input plus output, 12 in
+the example. Never add cache or reasoning subsets a second time. Unknown
+subsets remain null. Preserve unique call IDs. For turn streams without IDs,
+each completed turn is counted once in file order. Do not concatenate
+overlapping exports. Use one accounting level, with complete agent coverage.
+The utility cannot recover hidden usage or prove that a host exported every
+call. Error, empty or unsupported streams cannot substantiate token savings.
+
+P0-8. Before spending time on paired agent runs, prepare separate clean
+checkouts at the same application commit. Install and configure the kit in
+one checkout only. Supply separate short provider probes from the actual
+runners with model identifiers. From the trusted kit repository run:
+
+  python kit/tools/context/benchmark.py preflight --baseline "$BASE" --kit "$APP" --revision "$APP_COMMIT" --model "$AGENT_MODEL" --encoder "$EMBED_MODEL" --probes "$BASE_PROBE" "$KIT_PROBE" --index
+
+Use the full application commit SHA. --index requires matching index
+metadata, model profile, document and FAISS checksums. Omit it only for an
+explicitly labeled rerank-only benchmark. Run the normal freshness gate too.
+Preflight checks installation hashes, revision, checkout separation, tracked
+edits outside setup files, unexpected untracked paths, model and probe usage.
+The assistant adapter also checks hook registration. Missing model evidence
+or mismatched installations fail with status 2. Fix the runner or installation
+before claiming actual token results. Measure elapsed time to first edit
+externally and record cold setup separately. No synthetic counts in results.
+
+Replay on the three previously seen DolphinScheduler stories used a warm
+source index, a single local CPU process and forced semantic reranking. The
+existing application fixture had no full semantic index. The first three
+requests took 15.76 s total from empty vector and packet caches. Repetition
+took 1.87 s total with three packet hits. Against the 11 previous kit edit
+paths, the shortlists contained 10, compared with 5 in the earlier replay.
+These are known-story retrieval measurements. They do not measure agent
+time, implementation accuracy or LLM savings. Independent semantic discovery
+was separately exercised on a two-document FAISS fixture with the local model.
