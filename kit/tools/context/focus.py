@@ -350,7 +350,8 @@ def shortlist(snapshot, functional, semantic="auto", encoder_factory=None, limit
                     for peer in used:
                         vote(peer,peers[peer][-1],symbol,1.5 if len(concepts & terms)>1 else 4,"uses:"+token)
     for path,n,symbol,value,kind in trace(snapshot, seeds, terms):
-        vote(path,n,symbol,.5*value,"graph:"+symbol+":"+kind)
+        prefix = "reference:" if kind.endswith("_reference") else "graph:"
+        vote(path,n,symbol,.5*value,prefix+symbol+":"+kind)
     def order():
         return sorted(scores, key=lambda p:(-scores[p],p))
     strong = [p for p in order() if len(support[p]) >= 2 and

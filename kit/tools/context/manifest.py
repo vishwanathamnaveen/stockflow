@@ -3126,6 +3126,10 @@ def render_impact(m: dict) -> str:
     out += [f"- `{a['id']}` via `{a['via']}` (response `{a['response_schema']}`)"
             + (f"; called from UI code {', '.join(f'`{c}`' for c in a['ui_callers'])}" if a.get("ui_callers") else "")
             for a in m["apis"]] or ["- none"]
+    if m.get("focus_review"):
+        out += ["", "Previously located source within scope (advisory):"]
+        for row in m["focus_review"]["locations"]:
+            out.append(f"- `{row['file']}:{row['line']}`")
     if m.get("edit_evidence"):
         out += ["", "**Proposed edits to verify**", ""]
         for row in m["edit_evidence"]:
@@ -3741,7 +3745,14 @@ def main() -> int:
     parser.add_argument("--out", type=Path, help="output dir (default artifacts/changes/<id>)")
     parser.add_argument("--focus-details", action="store_true", help="include full paths, functional facts and supporting links")
     parser.add_argument("--focus-session", help="live context identifier for verified range reuse")
+    parser.add_argument("--source-budget", type=int, help="deliver code with --focus 2, UTF-8 byte ceiling including JSON")
+    parser.add_argument("--source-offset", type=int, default=0, help="resume source delivery at this candidate")
+    parser.add_argument("--strict-index", action="store_true", help="rehash even on unchanged file metadata")
     args = parser.parse_args()
+    if args.source_budget is not None and (args.source_budget < 256 or args.focus != 2 or args.focus_details):
+        parser.error("--source-budget requires --focus 2, at least 256 bytes and no --focus-details")
+    if args.source_offset < 0 or (args.source_offset and not args.source_budget):
+        parser.error("--source-offset requires --source-budget and a nonnegative offset")
     if (args.focus_details or args.focus_session) and args.focus != 2:
         parser.error("focus details and session require --focus 2")
     if args.focus is not None and (args.story or args.story_query or args.discover or args.shortlist
@@ -3839,8 +3850,6 @@ def main() -> int:
             if missing:
                 print(json.dumps({"questions": missing}))
                 return 3
-            tracked = set(git("ls-files", "-z").split("\0")) - {""} if has_git() else set()
-            paths = (p for p in product_files() if not is_test_path(p) and (not tracked or p in tracked))
             saved = (args.out or CHANGES / args.id) / "context-manifest.yaml"
             prior = load_yaml(saved) if saved.is_file() else {}
             if prior and (prior.get("task", {}).get("id") != args.id or
@@ -3848,19 +3857,24 @@ def main() -> int:
                 parser.error("saved manifest belongs to a different story")
             if functional:
                 import retrieval
-                from common import code_targets
-                graphs = [(rel(service_dir(k)), service_dir(k) / "graphify-out/graph.json")
-                          for k in code_targets()]
-                graphs.append((None, GRAPHS / "service-graph.json"))
                 ledger = retrieval.Ledger(ROOT, args.focus_session, args.id) if args.focus_session else None
-                with retrieval.snapshot(ROOT, focus.corpus(ROOT, paths), graphs) as snap:
-                    ranked, reason = focus.shortlist(snap, functional, args.semantic)
-                    if args.focus_details:
-                        result = dict(advisory=True, functional=functional, search=reason,
-                                      review=ranked, prior=focus.packet(prior, [], 8))
+                with retrieval.checkout(ROOT, strict=args.strict_index) as snap:
+                    packet, reused = retrieval.evidence(snap, args.id, functional, args.semantic, brownfield_config())
+                    ranked, reason = packet["rows"], packet["search"]
+                    if args.source_budget:
+                        result = retrieval.source_view(snap, [*prior.get("edit_evidence", []), *ranked],
+                                                       functional["query"], args.source_budget, ledger, args.source_offset)
+                    elif args.focus_details:
+                        result = dict(advisory=True, functional=functional, search=reason, reused=reused,
+                                      providers=snap.provider.coverage, epoch=snap.epoch, reindexed=len(snap.changed), review=ranked,
+                                      prior=focus.packet(prior, [], 8))
                     else:
                         result = focus.compact(focus.packet(prior, ranked, 8)["review"], snap.docs, reason, ledger)
+                print(retrieval.render(result))
+                return 0
             else:
+                tracked = set(git("ls-files", "-z").split("\0")) - {""} if has_git() else set()
+                paths = (p for p in product_files() if not is_test_path(p) and (not tracked or p in tracked))
                 ranked = focus.Focus(focus.corpus(ROOT, paths)).rank(query)
                 result = focus.packet(prior, ranked)
             print(json.dumps(result, separators=(",", ":")))
@@ -3964,6 +3978,17 @@ def _build(args, parser) -> int:
                            answers=load_answers(out), input_hashes=hashes, story_query=args.query_text)
         if args.story_query:
             manifest["intake"]["story_query_mode"] = args.story_query
+        # Reuse verified pointers only after independent analysis. They cannot
+        # select seeds, enlarge the blast radius, or affect policy decisions.
+        if (LOCAL_STATE / "retrieval/index.sqlite").is_file():
+            functional, missing = story.functional_scope(args.original_task, load_answers(out))
+            if not missing:
+                import retrieval
+                with retrieval.checkout(ROOT, strict=args.strict_index) as snap:
+                    packet, _ = retrieval.evidence(snap, task_id, functional, args.semantic,
+                                                   brownfield_config(), lookup=True)
+                    if packet:
+                        manifest["focus_review"] = retrieval.review(packet, manifest["files"])
     if args.discover:      # the analysis of a full run, reported instead of written: no folder, baseline or documents
         print(discovery_report(manifest))
         return 0
@@ -3997,4 +4022,9 @@ def _build(args, parser) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    import retrieval_metrics
+    phase = "retrieval" if any(arg.split("=")[0] == "--focus" for arg in sys.argv[1:]) else "manifest"
+    with retrieval_metrics.measure(phase):
+        status = main()
+        if status:
+            sys.exit(status)

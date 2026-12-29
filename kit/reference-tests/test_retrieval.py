@@ -95,3 +95,88 @@ def test_incidental_constraint_word_cannot_displace_intent():
     rows, _ = focus.shortlist(snap, dict(intent="calculate invoice",surface="billing",
                                        query="calculate invoice billing return totals"), "off")
     assert [r["file"] for r in rows] == ["billing"]
+
+
+def test_incremental_rename_delete_and_same_mtime(tmp_path,monkeypatch):
+    import os
+    first = tmp_path/"first"
+    second = tmp_path/"second"
+    first.write_text("oldValue")
+    second.write_text("secondValue")
+    paths = ["first","second"]
+    with retrieval.snapshot(tmp_path,(),paths=paths) as snap:
+        original = snap.epoch
+    with retrieval.snapshot(tmp_path,(),paths=paths) as snap:
+        assert snap.reused and snap.index.rank("old")[0]["file"]=="first"
+    stamp=first.stat()
+    first.write_text("newValue")
+    os.utime(first, ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
+    with retrieval.snapshot(tmp_path,(),paths=paths) as snap:
+        assert snap.changed==["first"] and snap.epoch!=original
+        assert not snap.index.rank("old")
+        assert snap.index.rank("new")[0]["file"]=="first"
+    first.rename(tmp_path/"moved")
+    second.unlink()
+    with retrieval.snapshot(tmp_path,(),paths=["moved"]) as snap:
+        assert set(snap.docs)=={"moved"}
+        assert snap.index.rank("new")[0]["file"]=="moved"
+        assert not snap.index.rank("second")
+
+
+def test_rollback_and_packet_isolation(tmp_path):
+    task=dict(intent="billing",surface="invoice",query="billing invoice")
+    docs={"receipt":"billing invoice"}
+    with retrieval.snapshot(tmp_path,docs.items()) as snap:
+        packet,hit=retrieval.evidence(snap,"a",task,"off",{})
+        assert not hit
+        assert not retrieval.review(packet,[])["locations"]
+        assert retrieval.review(packet,["receipt"])["locations"]
+    with pytest.raises(RuntimeError):
+        with retrieval.snapshot(tmp_path,{"other":"wrong"}.items()) as snap:
+            raise RuntimeError("simulated interruption")
+    with retrieval.snapshot(tmp_path,docs.items()) as snap:
+        assert snap.reused
+        assert retrieval.evidence(snap,"a",task,"off",{},lookup=True)==(packet,True)
+        for ident,config in [("b",{}),("a",{"version":2})]:
+            assert retrieval.evidence(snap,ident,task,"off",config,lookup=True)==(None,False)
+    with retrieval.snapshot(tmp_path,docs.items(),revision="next") as snap:
+        assert retrieval.evidence(snap,"a",task,"off",{},lookup=True)==(None,False)
+
+
+def test_budget_and_overlapping_receipts(tmp_path):
+    code="def total():\n    cost = 1\n    tax = 2\n    return cost + tax\n"
+    (tmp_path/"bill.py").write_text(code)
+    rows=[dict(file="bill.py",line=2,via="total")]
+    ledger=retrieval.Ledger(tmp_path,"x","y")
+    with retrieval.snapshot(tmp_path,(),paths=["bill.py"]) as snap:
+        small=retrieval.source_view(snap,rows,"total",256)
+        assert len(retrieval.render(small).encode())+1<=256 and small["omitted"]
+        result=retrieval.source_view(snap,rows,"total",2048)
+        assert result["source"][0]["text"]==code.rstrip()
+        for start,end in [(1,2),(2,3)]:
+            ledger.read("bill.py",start,end,confirm=snap.hashes["bill.py"])
+        remainder=retrieval.source_view(snap,rows,"total",2048,ledger)
+        assert [r["lines"] for r in remainder["source"]]==[[4,4]]
+
+
+def test_mid_query_edit_rejected(tmp_path):
+    file = tmp_path/"code"
+    file.write_text("before")
+    with pytest.raises(RuntimeError,match="source changed"):
+        with retrieval.snapshot(tmp_path, (), paths=["code"]):
+            file.write_text("after")
+    with retrieval.snapshot(tmp_path, (), paths=["code"]) as snap:
+        assert snap.docs["code"] == "after"
+
+
+def test_graph_direction_and_removal(tmp_path):
+    graph = tmp_path/"edges.json"
+    graph.write_text(json.dumps({"nodes":[dict(id=p,source_file=p,qualname="buildCart",source_location="L1")
+                                          for p in ("a","b")],
+                                  "links":[dict(source="a",target="b",relation="calls")]}))
+    docs = {"a":"buildCart()", "b":"buildCart()"}
+    with retrieval.snapshot(tmp_path,docs.items(),[("",graph)]) as snap:
+        assert snap.edges["a"][0][-1] == "out:calls"
+        assert snap.edges["b"][0][-1] == "in:calls"
+    with retrieval.snapshot(tmp_path,docs.items()) as snap:
+        assert not snap.edges["a"] and not snap.definitions["buildCart"]

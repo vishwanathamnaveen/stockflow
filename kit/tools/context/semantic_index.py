@@ -270,13 +270,16 @@ def model(name: str):
         return SentenceTransformer(name, device="cpu")
 
 
-def token_windows(text, prefix, tokenizer, limit):
+def token_windows(text, prefix, tokenizer, limit, *, lengths=None):
     """Split on text boundaries without decoding or dropping source characters."""
     pending = [text]
     result = []
     while pending:
         part = pending.pop()
-        if len(tokenizer.encode(prefix + part, add_special_tokens=True, truncation=False)) <= limit:
+        size = len(tokenizer.encode(prefix + part, add_special_tokens=True, truncation=False))
+        if size <= limit:
+            if lengths is not None:
+                lengths.append(size)
             result.append(prefix + part)
             continue
         if len(part) <= 1:
@@ -297,12 +300,16 @@ def encode_texts(encoder, texts, prefix="", *, batch_size=32):
     limit = getattr(encoder, "max_seq_length", None)
     if not tokenizer or not isinstance(limit, int) or limit <= 0:
         raise ValueError("semantic encoder must expose its tokenizer and positive max_seq_length")
-    windows, counts = [], []
+    windows, counts, lengths = [], [], []
     for text in texts:
-        chunks = token_windows(text, prefix, tokenizer, limit)
+        chunks = token_windows(text, prefix, tokenizer, limit, lengths=lengths)
         counts.append(len(chunks))
         windows.extend(chunks)
-    vectors = encoder.encode(windows, normalize_embeddings=True, batch_size=batch_size, show_progress_bar=False)
+    import retrieval_metrics
+    with retrieval_metrics.measure("embedding") as stats:
+        stats["windows"] = len(windows)
+        vectors = encoder.encode(windows, normalize_embeddings=True, batch_size=batch_size, show_progress_bar=False)
+        stats["embedding_tokens"] = sum(lengths)
     if len(vectors) != len(windows):
         raise ValueError("incomplete embedding batch")
     pooled = []

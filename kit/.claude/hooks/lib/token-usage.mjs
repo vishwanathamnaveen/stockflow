@@ -87,13 +87,39 @@ function usageToTotals(usage, model, pricing) {
 // ---------- transcript reading ----------
 
 // Count payloads before redaction. No payload, path or system digest leaves this closure.
+function fingerprint(value) {
+  return value ? createHash('sha256').update(value).digest('hex') : null;
+}
+
+function phaseOf(block) {
+  if (['Read', 'Glob', 'Grep'].includes(block.name)) return 'investigation';
+  if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(block.name)) return 'edit';
+  const command = String(block.input?.command || '');
+  if (/\bmanifest\.py\b/.test(command)) return command.includes('--focus') ? 'retrieval' : 'manifest';
+  if (/\bevaluate\.py\b/.test(command)) return 'validation';
+  return 'other';
+}
+
 function payloadMeter() {
+  const requests = new Map(), calls = [];
+  const task = fingerprint(process.env.BROWNFIELD_TASK_ID);
+  const run = fingerprint(process.env.BROWNFIELD_SESSION_ID);
   const tools = new Map(), systems = new Set();
   const counts = {toolInputBytes: 0, toolResultBytes: 0, systemEvents: 0,
     systemBytes: 0, repeatedSystemBytes: 0, incomplete: false};
   return {
     counts,
+    calls,
     finish() {
+      const seen = new Set();
+      let repeatedReadRequests = 0;
+      const resultBytesByPhase = {};
+      for (const [id, {phase, range}] of requests) {
+        if (range && seen.has(range)) repeatedReadRequests++;
+        if (range) seen.add(range);
+        resultBytesByPhase[phase] = (resultBytesByPhase[phase] || 0) + (tools.get('tool_result/' + id) || 0);
+      }
+      Object.assign(counts, {task, run, repeatedReadRequests, resultBytesByPhase, calls});
       for (const key of tools.keys()) {
         const [type, ...id] = key.split('/');
         const other = type === 'tool_use' ? 'tool_result' : 'tool_use';
@@ -119,6 +145,11 @@ function payloadMeter() {
         const id = input ? block.id : block.tool_use_id;
         const payload = input ? block.input : block.content;
         if (!id || payload === undefined) { counts.incomplete = true; continue; }
+        if (input) {
+          const range = block.name === 'Read' && payload?.file_path ?
+            fingerprint(JSON.stringify([payload.file_path, payload.offset, payload.limit, payload.pages])) : null;
+          requests.set(id, {phase: phaseOf(block), range});
+        }
         const key = block.type + '/' + id;
         const bytes = Buffer.byteLength(JSON.stringify(payload));
         const field = input ? 'toolInputBytes' : 'toolResultBytes';
@@ -217,7 +248,7 @@ function describeToolUse(b) {
 }
 
 // Collapse streamed assistant lines into one record per API call.
-function collectCalls(entries, pricing, meter) {
+function collectCalls(entries, pricing, meter, agent = 'main') {
   const byId = new Map();
   const order = [];
   for (const e of entries) {
@@ -227,7 +258,7 @@ function collectCalls(entries, pricing, meter) {
     const id = m.id || e.requestId || e.uuid;
     let call = byId.get(id);
     if (!call) {
-      call = { id, model: m.model, promptId: e.promptId, timestamp: e.timestamp, sidechain: !!e.isSidechain, tools: [], toolUseIds: [], hasText: false, usage: null };
+      call = { id, model: m.model, promptId: e.promptId, timestamp: e.timestamp, sidechain: !!e.isSidechain, phases: new Set(), tools: [], toolUseIds: [], hasText: false, usage: null };
       byId.set(id, call);
       order.push(call);
     }
@@ -236,6 +267,7 @@ function collectCalls(entries, pricing, meter) {
     for (const b of m.content || []) {
       if (!b) continue;
       if (b.type === 'tool_use') {
+        call.phases.add(phaseOf(b));
         call.tools.push({ name: toolDisplayName(b.name), label: describeToolUse(b) });
         call.toolUseIds.push(b.id);
       } else if (b.type === 'text' && b.text && b.text.trim()) {
@@ -246,6 +278,15 @@ function collectCalls(entries, pricing, meter) {
   for (const c of order) {
     if (!c.id || !c.usage || !Number.isSafeInteger(c.usage.input_tokens)
         || !Number.isSafeInteger(c.usage.output_tokens)) meter.counts.incomplete = true;
+    const u = c.usage;
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    meter.calls.push({
+      agent, timestamp: c.timestamp,
+      phase: c.phases.size > 1 ? 'mixed' : [...c.phases][0] || 'model',
+      input: count(u?.input_tokens), output: count(u?.output_tokens),
+      cacheRead: count(u?.cache_read_input_tokens), cacheWrite: count(u?.cache_creation_input_tokens),
+      reasoning: count(u?.output_tokens_details?.reasoning_tokens ?? u?.output_tokens_details?.thinking_tokens),
+    });
     c.totals = usageToTotals(c.usage, c.model, pricing);
     c.label = c.tools.length ? c.tools.map((t) => t.label).join(', ') : c.hasText ? 'Reply' : 'Thinking';
   }
@@ -271,7 +312,7 @@ function loadSubagents(transcriptPath, pricing, meter) {
     }
     const entries = readJsonl(path.join(dir, f), meter);
     if (meta.finished === false) meter.counts.incomplete = true;
-    const calls = collectCalls(entries, pricing, meter);
+    const calls = collectCalls(entries, pricing, meter, fingerprint(base));
     const totals = calls.reduce((t, c) => addTotals(t, c.totals), emptyTotals());
     const first = entries.find((e) => e.promptId);
     return {
@@ -355,7 +396,7 @@ export function parseSession(transcriptPath, { pricing = loadPricing(), includeS
   }
 
   // 3. Older transcripts keep subagent turns inline as isSidechain lines.
-  const inlineSide = collectCalls(entries.filter((e) => e.isSidechain), pricing, meter);
+  const inlineSide = collectCalls(entries.filter((e) => e.isSidechain), pricing, meter, 'inline');
   if (inlineSide.length) {
     const t = inlineSide.reduce((acc, c) => addTotals(acc, c.totals), emptyTotals());
     const p = prompts[prompts.length - 1];

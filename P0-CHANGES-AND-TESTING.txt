@@ -1,10 +1,10 @@
 Brownfield Starter Kit | P0 changes and test guide
-Branch: codex/clean-retrieval
+Branch: codex/incremental-retrieval (based on codex/clean-retrieval at 854a7d7)
 Base: codex/seed-accuracy-cost at 1c99feae3a2482e3a8154598bde7740fdf611d0f
 
 1. Get the tested code
 
-  git clone --branch codex/clean-retrieval --single-branch https://github.com/vishwanathamnaveen/stockflow.git
+  git clone --branch codex/incremental-retrieval --single-branch https://github.com/vishwanathamnaveen/stockflow.git
   cd stockflow
   git status --short --branch
   git diff --stat 1c99feae3a2482e3a8154598bde7740fdf611d0f HEAD
@@ -51,7 +51,7 @@ ledger is advisory and does not replace approvals, tests or the change log.
 P0.6 Reusable retrieval. A versioned SQLite index under var/context/retrieval
 stores postings, bounded references and graph relationships. Source and
 graph content determine reuse, including uncommitted source modifications.
-Changed snapshots rebuild the index. Files are still enumerated and hashed.
+Changed files update their own postings. See section 7 for freshness rules.
 In-process callers can reuse a snapshot across queries on one revision and
 the existing model loader reuses its encoder in one process. Separate CLI
 processes do not retain a live model. Keep this cache local. To reset it,
@@ -152,7 +152,7 @@ the text again. Use --instruction FILE instead of --source FILE FIRST LAST
 to test a full instruction document. Use --force for a required reread.
 Do not share session identifiers between agents or reuse after reset.
 
-6. Validation and limits
+6. Earlier clean-retrieval baseline validation and limits
 
 337 reference tests passed in the development environment, with one
 dependency deprecation warning. A fresh fixture install and upgrade
@@ -187,3 +187,132 @@ first edit, implementation and validation separately. Record provider
 input, cached input, output and reasoning tokens where exposed. Report
 embedding usage separately. This replay did not meter provider token usage,
 rerun coding agents or execute a full DolphinScheduler integration build.
+
+7. Incremental retrieval update (P0-2 through P0-4)
+
+From a checkout of this branch, follow section 3. Existing installations
+need --upgrade. Run the section 4 commands, keeping the same task ID and
+answers. Add --focus-details to see epoch, reindexed and reused. A new
+index format causes a cold rebuild. Existing read receipts are separate.
+
+P0-2. The local SQLite cache updates lexical postings and reference lists
+by file. Graph changes rebuild affected shards and cross-service links.
+Git inventory is cached by revision, paths and configuration. Git targets
+default to tracked files. Set brownfield.retrieval.include_untracked to
+true in the target configuration to include eligible nonignored untracked
+files. Unchanged files are checked by filesystem identity, size, mtime and
+ctime. Use --strict-index for full content checks on unreliable filesystems.
+Windows automatically rehashes sources. Do not use this advisory cache as a
+substitute for the mandatory refresh and freshness checks. Concurrent updates
+serialize via SQLite. A detected mid-query change requires a retry.
+
+P0-3. In the target checkout, with the section 4 answers in place:
+  python tools/context/manifest.py --id P0-DEMO --task "Calculate invoice totals" --focus 2 --semantic auto --source-budget 4096
+
+The budget is a conservative UTF-8 byte limit for serialized JSON including
+a newline, not a provider token counter. Named graph symbols come first.
+The tool tries complete enclosing symbols using installed language adapters,
+then labeled excerpts where no symbol resolves. Confirmed source intervals
+are subtracted when --focus-session is used. Review omitted items and
+increase the budget for oversized symbols. Resume with --source-offset N
+using next only while the query, snapshot and receipts are unchanged.
+A reference is not proof of a runtime call. Results are advisory.
+
+P0-4. Deterministic focus evidence is keyed by task, refined request,
+source/graph epoch, mode and configuration. The discovery and final
+manifest can attach matching locations under focus_review after independent
+analysis, restricted to files already in scope. Semantic verification,
+impact analysis, approval and independent review remain mandatory. This
+does not cache a completed manifest or bypass graph and policy checks.
+
+Validation: 342 reference tests passed. DolphinScheduler timing used one
+known running-workflows monitor query, --semantic off --focus-details,
+including CLI startup. Same disposable checkout before/after upgrade.
+Previous cold 7.16 s, warm 2.90/3.53 s. Updated cold 16.25 s (3,269 files),
+warm 0.895/0.900/0.748 s with zero reindexed. A 4,096-byte source request
+returned four spans in 4,040 bytes in 0.85 s. Small sample. This is a
+retrieval microbenchmark, not a coding-agent, full integration, or token
+savings measurement. These timings predate the optional imports and metering.
+
+8. Usage and investigation measurements (P0-1)
+
+Before launching the agent and CLI in the same environment, set both IDs.
+Use a fresh agent session per task and condition. Change the run ID each time.
+
+  export BROWNFIELD_TASK_ID=P0-DEMO
+  export BROWNFIELD_SESSION_ID=paired-kit-01
+  export TOKEN_METRICS_HTML=0
+
+Run section 7. Inspect var/context/retrieval/metrics.jsonl in the application.
+Expect a retrieval event with elapsed_ns, success and hashed task/run IDs.
+A semantic query that executes the encoder also records embedding windows
+and tokenizer counts including prefixes and special tokens, excluding
+padding. Embedding durations overlap retrieval. Do not add them to wall time.
+Unset either ID to disable CLI metrics. Keep local measurements out of Git.
+
+With the Claude Stop hook enabled, inspect artifacts/metrics/token-usage/
+after the agent responds. payload.calls has one row per deduplicated call
+in each transcript, including available subagent transcripts. Match task/run
+hashes. Input, cacheRead, cacheWrite and output are separate. Reasoning is
+part of output when reported. Null means unavailable. Check payload.incomplete.
+Phase describes tools requested in that response, not exact attribution of
+the next prompt's cost. Mixed and unclassified calls stay separate.
+repeatedReadRequests counts identical requested paths/ranges, including
+retries. It cannot prove unchanged content. resultBytesByPhase is JSON bytes.
+For other hosts use their own usage records. No transcript means no measured
+model total. Compare investigation wall time from task start to first edit
+using host timestamps. Include parallel work only once. The CLI timer alone
+cannot measure agent investigation. No new paired benchmark was run here.
+
+9. Optional graph providers (P0-5 and P0-6)
+
+The local graph works without new dependencies. For optional offline
+binary SCIP imports install protobuf in the kit environment. To reproduce
+the descriptor test, use a disposable environment from the kit root:
+
+  python -m pip install grpcio-tools
+  TMP=$(mktemp -d)
+  git clone https://github.com/sourcegraph/scip.git "$TMP/scip"
+  git -C "$TMP/scip" checkout d92b944f412fa49ffcd2bd246ed3be5b34d2da2f
+  export SCIP_DESCRIPTOR="$TMP/official.desc"
+  python -m grpc_tools.protoc -I"$TMP/scip" --descriptor_set_out="$SCIP_DESCRIPTOR" "$TMP/scip/scip.proto"
+  python -m pytest -q kit/reference-tests
+
+Tested with Node available and the descriptor above. 347 tests passed.
+The binary fixture test skips without SCIP_DESCRIPTOR. The transcript
+test skips without Node. Tests use synthetic inputs, not a live indexer.
+
+For application use, supply a trusted, compatible index and descriptor
+inside the application. Merge into the existing .claude/config.yaml:
+
+  brownfield:
+    retrieval:
+      providers:
+        - kind: scip
+          path: var/context/index.scip
+          descriptor: var/context/official.desc
+          metadata: var/context/index.meta.json
+          toolchain: example-indexer-version-and-options
+
+At indexing time supply matching metadata. Replace all placeholders:
+  {"version":1,"toolchain":"example-indexer-version-and-options",
+   "sha256":"INDEX_SHA256","descriptor_sha256":"DESCRIPTOR_SHA256",
+   "files":{"relative/source":"SOURCE_SHA256"}}
+
+Index and descriptor digests cover raw bytes. Source hashes cover UTF-8
+text with LF newlines. Use repository-relative paths. Capture the source
+hashes with the index, never regenerate them to bless an old index.
+For kind codegraph or spannercg, omit descriptor and descriptor_sha256.
+These are offline JSON interchange adapters only. Export this shape:
+  {"occurrences":[["relative/source",1,"full symbol identity",true],
+                  ["relative/consumer",2,"full symbol identity",false]]}
+Lines are one-based. True means definition. Use one index per kind.
+The kit does not run indexers or connect to live graph servers. Imports
+are parsed on each checkout, so measure their overhead separately.
+
+Run section 4 with --focus-details. Inspect providers for skipped stale
+occurrences, unresolved references and unavailable imports. Modify a source
+and rerun. Expect affected occurrences to be skipped. Corrupt a disposable
+index copy and expect unavailable with local search still working. Remove
+providers to restore local-only search. Imported reference edges supplement
+located evidence. They cannot establish calls or independently authorize edits.

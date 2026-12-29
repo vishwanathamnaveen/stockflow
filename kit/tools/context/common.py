@@ -495,11 +495,16 @@ def test_revision() -> dict:
 def product_files(hashes: dict | None = None) -> dict[str, str]:
     """Normalised hash of every product file a change can touch: each code target's source and tests, contracts,
     config and business-rule files. Written as a change's baseline; diffed to find what the change touched across revisions."""
-    def remember(path):
-        key = rel(path)
-        out[key] = hashes[key] if hashes is not None and key in hashes else normalized_md5(path)
+    return {name: hashes[name] if hashes is not None and name in hashes else normalized_md5(ROOT/name)
+            for name in product_paths()}
 
-    out = {}
+
+def product_paths() -> set[str]:
+    """Enumerate the same scope as product_files without opening every file."""
+    out = set()
+    def remember(path):
+        out.add(rel(path))
+
     for target in code_targets():
         base = service_dir(target)
         for p in source_files(base, exclude=service_excludes(target), extra_suffixes=(".sql", ".xml")):
