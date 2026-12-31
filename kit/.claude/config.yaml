@@ -146,6 +146,10 @@ brownfield:
     model: BAAI/bge-small-en-v1.5      # local sentence-transformers model, CPU
     query_prefix: "Represent this sentence for searching relevant passages: "
     top_k: 8
+    # Optional build tuning. Leave CPU defaults until the target runner is measured.
+    batch_size: 32                     # encoder batch, 1 to 1024
+    checkpoint_windows: 128            # resumable work unit, 1 to 8192
+    build_device: cpu                  # build only, qualify another device before switching
     min_dense_score: 0.55              # candidates below this are ignored, unless the query names the symbol or config
                                        # key exactly, or the hit is lexically strong (next two settings)
     lexical_admit_rank: 3              # a BM25 top-N hit is admitted when its dense score is within

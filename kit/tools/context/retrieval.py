@@ -109,8 +109,61 @@ class _Frequency:
         ).fetchone()[0]
 
 
+@lru_cache(maxsize=1)
+def _windows_journal_api():
+    """Bind once, including pointer-sized handles on 64-bit Windows."""
+    import ctypes as c
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [c.c_wchar_p, c.c_uint32, c.c_uint32, c.c_void_p, c.c_uint32, c.c_uint32, c.c_void_p]
+    create.restype = c.c_void_p
+    query = kernel.DeviceIoControl
+    query.argtypes = [c.c_void_p, c.c_uint32, c.c_void_p, c.c_uint32,
+                      c.c_void_p, c.c_uint32, c.POINTER(c.c_uint32), c.c_void_p]
+    query.restype = c.c_int
+    close = kernel.CloseHandle
+    close.argtypes = [c.c_void_p]
+    close.restype = c.c_int
+    return create, query, close
+
+
+def _windows_usn(path, inode):
+    """Read a per-file NTFS change number, without opening a volume or enabling a journal."""
+    import ctypes as c
+    import struct
+
+    create, query, close = _windows_journal_api()
+    # GENERIC_READ, share read only (no active writer), OPEN_EXISTING, OPEN_REPARSE_POINT.
+    handle = create(str(path), 0x80000000, 1, None, 3, 0x00200000, None)
+    if handle in (None, c.c_void_p(-1).value):
+        return None
+    try:
+        data, count = c.create_string_buffer(4096), c.c_uint32()
+        # FSCTL_READ_FILE_USN_DATA, USN_RECORD_V2. Other record layouts, missing
+        # journals and unsupported volumes must use the content path.
+        if not query(handle, 0x900EB, None, 0, data, len(data), c.byref(count), None):
+            return None
+        size, version, file_id, usn = struct.unpack_from("<IH2xQ8xq", data)
+        if (version == 2 and 60 <= size <= count.value <= len(data)
+                and inode and file_id == inode and usn > 0):
+            return usn
+    finally:
+        close(handle)
+
+
 def _stamp(path):
     st = path.stat()
+    if os.name == "nt":
+        # st_ctime on Windows is creation time. A same-size edit can restore
+        # mtime. Only reuse when the OS can independently identify the change.
+        try:
+            usn = _windows_usn(path, st.st_ino)
+        except (AttributeError, OSError):
+            return None
+        if usn is None:
+            return None
+        return str(("usn2", st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, usn))
     return str((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
 
 
@@ -230,7 +283,7 @@ def _refresh(db, root, paths, provided, graphs, strict):
     for prefix, path in graphs:
         owner = _key([prefix, str(path)])
         stamp = _stamp(path)
-        if not strict and previous.get(owner, (None,))[0] == stamp:
+        if not strict and stamp and previous.get(owner, (None,))[0] == stamp:
             current[owner] = previous[owner][1]
             continue
         data = path.read_bytes()
@@ -393,7 +446,7 @@ def snapshot(root, sources, graphs=(), *, paths=None, revision="", strict=False)
         db.execute("CREATE INDEX IF NOT EXISTS by_symbol ON definitions(name)")
         db.execute("BEGIN IMMEDIATE")
         files, graph_hashes, changed, dirty = _refresh(
-            db, root, names, supplied, graphs, strict or os.name == "nt"
+            db, root, names, supplied, graphs, strict
         )
         snap = object.__new__(focus.SourceSnapshot)
         snap.hashes = {p: v[0] for p, v in files.items()}
@@ -416,13 +469,18 @@ def snapshot(root, sources, graphs=(), *, paths=None, revision="", strict=False)
         yield snap
         if supplied is None:
             for name, stamp in db.execute("SELECT path,stamp FROM files"):
-                if _stamp(root / name) != stamp:
+                path = root / name
+                if _stamp(path) != stamp or (not stamp and (
+                        not path.resolve().is_relative_to(root)
+                        or digest(path.read_text(encoding="utf8").encode()) != snap.hashes[name])):
                     raise RuntimeError("source changed during retrieval; retry")
         for prefix, file in graphs:
             owner = _key([prefix, str(file)])
+            stamp = _stamp(file)
             if db.execute(
                 "SELECT stamp FROM graphs WHERE owner=?", (owner,)
-            ).fetchone() != (_stamp(file),):
+            ).fetchone() != (stamp,) or (not stamp and (
+                    not file.resolve().is_relative_to(root) or digest(file.read_bytes()) != graph_hashes[owner])):
                 raise RuntimeError("graph changed during retrieval; retry")
         db.commit()
 
@@ -874,8 +932,9 @@ class Ledger:
 
 def main():
     import argparse
-    from common import ROOT
+    from common import ROOT, utf8_stdout
 
+    utf8_stdout()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", required=True)
     parser.add_argument("--task", required=True)

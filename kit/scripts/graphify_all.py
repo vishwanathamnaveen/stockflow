@@ -193,6 +193,35 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
     return True
 
 
+def _windows_available_memory():
+    """Available physical bytes, using Windows' built-in memory probe."""
+    import ctypes
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+                    ("total_physical", ctypes.c_uint64), ("available_physical", ctypes.c_uint64),
+                    ("remaining", ctypes.c_uint64 * 5)]
+
+    status = MemoryStatus()
+    status.length = ctypes.sizeof(status)
+    probe = ctypes.WinDLL("kernel32", use_last_error=True).GlobalMemoryStatusEx
+    probe.argtypes = [ctypes.POINTER(MemoryStatus)]
+    probe.restype = ctypes.c_int
+    if not probe(ctypes.byref(status)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return status.available_physical
+
+
+def _available_memory():
+    if sys.platform == "win32":
+        return _windows_available_memory()
+    try:
+        import psutil
+    except ImportError:
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    return psutil.virtual_memory().available
+
+
 def slots(requested: int) -> int:
     """Opt-in parallelism, subject to affinity and available memory.
     Fall back to serial extraction on hosts without a reliable memory estimate.
@@ -210,15 +239,12 @@ def slots(requested: int) -> int:
                 cpu_count = min(cpu_count, int(quota) // max(1, int(period)))
         if cpu_count <= 1:
             return 1
-        try:
-            import psutil
-            available = psutil.virtual_memory().available
-        except ImportError:
-            available = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        available = _available_memory()
         limit, used = (Path("/sys/fs/cgroup") / name for name in ("memory.max", "memory.current"))
         if limit.is_file() and used.is_file() and limit.read_text().strip() != "max":
             available = min(available, int(limit.read_text()) - int(used.read_text()))
-    except (AttributeError, ValueError, OSError):
+    except (AttributeError, ValueError, OSError) as exc:
+        print(f"Graph worker resource check failed ({exc}). Using one worker.", file=sys.stderr)
         return 1
     return max(1, min(requested, cpu_count, available // (2 * 1024**3)))
 
@@ -249,9 +275,14 @@ def main() -> int:
     parser.add_argument("--label", action="store_true", help="name communities with an LLM backend (implies --full)")
     parser.add_argument("--backend", default="claude-cli", help="LLM backend for --label (default: claude-cli)")
     parser.add_argument("--viewers", action="store_true", help="only regenerate optional exports from existing graphs")
-    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=os.getenv("BROWNFIELD_GRAPH_JOBS", "1"),
+    parser.add_argument("--jobs", type=int, choices=range(1, 5),
                         help="concurrent disjoint graph targets (default 1, bounded by host resources)")
     args = parser.parse_args()
+    if args.jobs is None:
+        value = os.getenv("BROWNFIELD_GRAPH_JOBS", "1")
+        if value not in ("1", "2", "3", "4"):
+            parser.error("BROWNFIELD_GRAPH_JOBS must be an integer from 1 to 4")
+        args.jobs = int(value)
     if args.viewers and (args.full or args.label):
         parser.error("--viewers uses current graphs and cannot rebuild or relabel them")
 
@@ -265,6 +296,9 @@ def main() -> int:
     graphify = _graphify()
     phase = "viewers" if args.viewers else "extract"
     jobs = 1 if args.label else slots(args.jobs)
+    if args.jobs > 1:
+        print(f"Graph worker limit: {jobs} ({args.jobs} requested)"
+              + (" (serial labeling)" if args.label else " (CPU and memory limits)"), flush=True)
 
     def run(name):
         return build(graphify, name, selected[name], args.label, args.backend, args.full, phase=phase,

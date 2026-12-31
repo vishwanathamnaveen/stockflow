@@ -104,8 +104,10 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
      TestRail export, Gherkin features, CSV) -> `brownfield.test_cases`; `python tools/context/test_cases.py` lists
      what loads.
 3. **Gate 1, human**: show the layout plan and the draft registry. Proceed only after confirmation.
-4. **Scaffold**: write only the missing files from the plan, minimal and valid. Add to `.gitignore`: `var/`,
-   `graphs/semantic/`, `graphs/kb/`, `**/graphify-out/cache/`, `**/graphify-out/20*/`, `**/graphify-out/.graphify_root`.
+4. **Scaffold**: write only the missing files from the plan, minimal and valid. Verify the installer-managed
+   `.gitignore` against the source kit's `kit/scaffold/gitignore-snippet.txt`. If entries
+   are missing, preview the installer update with the owner. Preserve client rules and
+   keep reviewed names in `config/communities.yaml`. Never untrack files automatically.
    `.graphifyignore` (kit scaffold): kit tooling, artifacts and build output (`target/ build/ node_modules/ dist/ bin/
    obj/ vendor/`), plus vendored/generated dirs found in step 2 (also as `exclude` globs in `config/services.yaml`).
    Copy the `brownfield:` block into `.claude/config.yaml` with `enabled_services: []` (no restriction), `layout`, `business_rules.files`, `test_cases`, and `knowledge_exclude` covering kit docs.

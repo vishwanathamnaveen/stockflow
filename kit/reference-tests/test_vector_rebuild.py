@@ -3,9 +3,8 @@ import pytest
 import semantic_index as si
 
 
-def test_incremental_vectors_match_clean_after_edit_move_and_deletion(tmp_path, monkeypatch):
+def test_incremental_vectors_match_clean_after_edit_move_and_deletion(tmp_path, monkeypatch, faiss_runtime):
     np = pytest.importorskip("numpy")
-    pytest.importorskip("faiss")
     encoded = []
 
     class Encoder:

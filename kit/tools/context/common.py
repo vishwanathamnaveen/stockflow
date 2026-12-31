@@ -12,6 +12,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -23,6 +25,12 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def utf8_stdout():
+    """Emit guidance and source text losslessly, including redirected Windows output."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
 
 
 def _layout() -> dict:
@@ -619,62 +627,71 @@ def write_atomic(path: Path, data: str | bytes) -> None:
     """Write to a sibling temp file, then os.replace: readers see the old file or the new one, never half of one.
     Retries the replace because Windows refuses it while a scanner (DLP/AV) briefly holds the target open."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
-    if isinstance(data, str):
-        tmp.write_text(data, encoding="utf-8")
-    else:
-        tmp.write_bytes(data)
-    for attempt in range(10):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 9:
-                tmp.unlink(missing_ok=True)
-                raise
-            time.sleep(0.2 * (attempt + 1))
+    # A unique name keeps concurrent writers in the same process independent.
+    fd, name = tempfile.mkstemp(prefix=path.name + ".tmp", dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") if isinstance(data, str) else os.fdopen(fd, "wb") as out:
+            out.write(data)
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 LOCK_PATH = LOCAL_STATE / "refresh.lock"
-LOCK_STALE_SECONDS = 30 * 60   # a refresh takes 45 s idle, ~5 min under a DLP scanner; older locks are abandoned
 
 
 class RefreshLocked(RuntimeError):
     pass
 
 
-def _lock_age(path: Path) -> float | None:
-    try:
-        return time.time() - path.stat().st_mtime
-    except FileNotFoundError:
-        return None
-
-
 def refresh_in_progress() -> bool:
-    age = _lock_age(LOCK_PATH)
-    return age is not None and age < LOCK_STALE_SECONDS
+    # No writes or timeout-based guesses during checks. A crashed writer's
+    # marker is cleared when the next writer acquires the kernel lock.
+    return LOCK_PATH.exists()
+
+
+def _exclusive(handle):
+    """Nonblocking local lock. Closing the descriptor releases it even on process death."""
+    if os.name == "nt":
+        import msvcrt
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @contextmanager
 def refresh_lock():
-    """One writer at a time for graphs + index. An abandoned lock (crashed refresh) is taken over after 30 minutes."""
+    """Lock a stable file, never unlink its inode. The separate marker is for readers."""
     path = LOCK_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    age = _lock_age(path)
-    if age is not None and age >= LOCK_STALE_SECONDS:
-        print(f"warning: taking over an abandoned refresh lock ({int(age)} s old): {rel(path)}")
-        path.unlink(missing_ok=True)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        holder = path.read_text(encoding="utf-8", errors="replace").strip() if path.exists() else "?"
-        raise RefreshLocked(f"another refresh is running ({holder}); lock {rel(path)}") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(f"pid {os.getpid()} since {time.strftime('%Y-%m-%dT%H:%M:%S')}")
-    try:
-        yield
-    finally:
-        path.unlink(missing_ok=True)
+    guard = path.with_suffix(".guard")
+    if guard.is_symlink() or path.is_symlink():
+        raise RefreshLocked("refresh state must be local")
+    with guard.open("a+b") as handle:
+        try:
+            _exclusive(handle)
+        except OSError as exc:
+            raise RefreshLocked(f"refresh lock unavailable: {rel(path)} ({exc})") from None
+        # Never steal an old-format marker from a different version still running.
+        if path.exists() and not path.read_bytes().startswith(b"guard-v1 "):
+            raise RefreshLocked(f"unrecognized or legacy refresh lock: {rel(path)}")
+        token = f"guard-v1 pid {os.getpid()} since {time.time_ns()}".encode()
+        write_atomic(path, token)
+        try:
+            yield
+        finally:
+            if path.exists() and path.read_bytes() == token:
+                path.unlink(missing_ok=True)
 
 
 def openapi_path_regex(path: str) -> re.Pattern:
@@ -737,6 +754,7 @@ DEFAULT_CONFIG_FILES = ["**/application*.yml", "**/application*.yaml", "**/appli
 SECRET_KEY = re.compile(r"passw|secret|token|credential|api[-_.]?key|private[-_.]?key|access[-_.]?key", re.I)
 
 
+@once_per_inspection
 def config_files(service: str) -> list[Path]:
     """Configuration files of a service (brownfield.config_files globs, relative to the service folder)."""
     base = service_dir(service)

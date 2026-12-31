@@ -1,4 +1,4 @@
-"""Local benchmark preflight and offline provider usage adapters. Never echo transcripts."""
+"""Preflight, provider usage and paired local results. Never echo transcripts."""
 
 import argparse
 import hashlib
@@ -14,7 +14,7 @@ def count(n):
     return n
 
 
-def normalize(event, ordinal):
+def normalize(event, ordinal, *, strict=False):
     """Input includes cache. Output includes reasoning. Never sum subsets twice."""
     kind = event.get("type")
     if kind == "turn.completed":
@@ -41,7 +41,12 @@ def normalize(event, ordinal):
     elif kind in ("error", "turn.failed", "response.failed", "response.incomplete"):
         raise ValueError("provider failure")
     else:
+        if strict and ("usage" in event or event.get("error") or event.get("is_error")):
+            raise ValueError("unrecognized usage or failed event")
         return None
+    if strict and (obj.get("error") or obj.get("status") in
+                   ("cancelled", "failed", "incomplete", "in_progress", "queued")):
+        raise ValueError("unsuccessful provider call")
     if not identity:
         raise ValueError("missing provider call id")
     u = obj["usage"]
@@ -87,10 +92,11 @@ def normalize(event, ordinal):
     )
 
 
-def summarize(events):
+def summarize(events, *, verified=None):
     calls = {}
     models = set()
     pending = 0
+    context_model = None
     partial = set()
     for i, event in enumerate(events, 1):
         if event.get("type") == "turn.started":
@@ -100,7 +106,8 @@ def summarize(events):
         if event.get("type") == "turn_context" and event.get("payload", {}).get(
             "model"
         ):
-            models.add(event["payload"]["model"])
+            context_model = event["payload"]["model"]
+            models.add(context_model)
         if (
             event.get("type") == "assistant"
             and event.get("message", {}).get("model") != "<synthetic>"
@@ -110,10 +117,19 @@ def summarize(events):
                 partial.add(mid)
                 continue
             partial.discard(mid)
-        row = normalize(event, i)
+        row = normalize(event, i, strict=verified is not None)
         if row is None:
             continue
         key, usage, model = row
+        if verified is not None:
+            if key[0] == "turn":
+                model = model or context_model
+            if (not isinstance(key[1], str) or not key[1].strip()
+                    or not isinstance(model, str) or not model.strip() or not usage["total"]):
+                raise ValueError("paired evidence needs stable call IDs, model and usage")
+            if key in verified and verified[key] != (usage, model):
+                raise ValueError("conflicting usage or model for one call")
+            verified[key] = (usage, model)
         if model:
             models.add(model)
         if key in calls and calls[key] != usage and key[0] != "assistant":
@@ -125,23 +141,106 @@ def summarize(events):
         raise ValueError("no provider usage")
     if len({k[0] for k in calls}) != 1:
         raise ValueError("mixed event streams may double count")
-    sums = {}
-    for name in next(iter(calls.values())):
-        values = [c[name] for c in calls.values()]
-        sums[name] = None if None in values else sum(map(count, values))
     return dict(
         adapter=next(iter(calls))[0],
         calls=len(calls),
-        tokens=sums,
+        tokens=token_totals(list(calls.values())),
         models=sorted(models),
     )
 
 
-def read_usage(path):
+def token_totals(rows):
+    sums = {}
+    for name in rows[0]:
+        values = [row[name] for row in rows]
+        sums[name] = None if None in values else sum(map(count, values))
+    return sums
+
+
+def json_lines(stream):
+    return (json.loads(line) for line in stream if line.strip())
+
+
+def read_usage(path, *, verified=None):
     if str(path) == "-":
-        return summarize(json.loads(line) for line in sys.stdin if line.strip())
+        return summarize(json_lines(sys.stdin), verified=verified)
     with path.open(encoding="utf8") as stream:
-        return summarize(json.loads(line) for line in stream if line.strip())
+        return summarize(json_lines(stream), verified=verified)
+
+
+def strings(values):
+    if not isinstance(values, list) or not all(
+        isinstance(v, str) and v.strip() == v and v for v in values
+    ):
+        raise ValueError("invalid benchmark labels")
+    return set(values)
+
+
+def measured_case(row, folder, seen):
+    """Validate each export separately, then count shared parent/child calls once."""
+    strings([row["case"], row["revision"], row["run"]])
+    gold, selected = strings(row["gold"]), strings(row["selected"])
+    if not gold or row["complete"] is not True or not count(row["elapsed_ms"]):
+        raise ValueError("incomplete benchmark case")
+    if row["run"] in seen["runs"]:
+        raise ValueError("reused benchmark session")
+    seen["runs"].add(row["run"])
+    if not isinstance(row["children"], list):
+        raise ValueError("expected a list of child logs")
+    paths = [row["parent"], *row["children"]]
+    if len(strings(paths)) != len(paths):
+        raise ValueError("invalid agent log list")
+    calls = {}
+    for name in paths:
+        if Path(name).anchor or ".." in Path(name).parts:
+            raise ValueError("expected relative agent log paths")
+        path = (folder / name).resolve(strict=True)
+        if not path.is_relative_to(folder) or not path.is_file() or path in seen["paths"]:
+            raise ValueError("expected distinct private usage logs")
+        seen["paths"].add(path)
+        read_usage(path, verified=calls)
+    adapters = {key[0] for key in calls}
+    if len(adapters) != 1 or not seen["calls"].isdisjoint(calls):
+        raise ValueError("mixed accounting or provider call reused across runs")
+    seen["calls"].update(calls)
+    signature = (row["revision"], gold, adapters, {model for _, model in calls.values()})
+    metrics = dict(hit=len(gold & selected), selected=len(selected), gold=len(gold),
+                   elapsed_ms=row["elapsed_ms"], agents=len(paths), calls=len(calls),
+                   tokens=token_totals([u for u, _ in calls.values()]))
+    return signature, metrics
+
+
+def compare(before, after):
+    """Micro-average frozen labels, sum unique provider calls and use host wall time once."""
+    seen = {"runs": set(), "paths": set(), "calls": set()}
+    signatures = {}
+    result = {}
+    for side, path in (("before", before), ("after", after)):
+        cases = {}
+        folder = path.resolve().parent
+        with path.open(encoding="utf8") as stream:
+            for row in json_lines(stream):
+                case = row["case"]
+                if case in cases:
+                    raise ValueError("duplicate case")
+                signature, cases[case] = measured_case(row, folder, seen)
+                if side == "before":
+                    signatures[case] = signature
+                elif signatures.get(case) != signature:
+                    raise ValueError("case, revision, labels, adapter or model mismatch")
+        if not cases or cases.keys() != signatures.keys():
+            raise ValueError("empty or incomplete pairs")
+        totals = {k: sum(m[k] for m in cases.values())
+                  for k in ("hit", "selected", "gold", "elapsed_ms", "agents", "calls")}
+        totals["tokens"] = token_totals([m["tokens"] for m in cases.values()])
+        totals["recall"] = totals["hit"] / totals["gold"]
+        totals["precision"] = totals["hit"] / totals["selected"] if totals["selected"] else None
+        result[side] = totals
+    base, trial = result["before"], result["after"]
+    result["cases"] = len(signatures)
+    result["token_savings_pct"] = round(100 * (1 - trial["tokens"]["total"] / base["tokens"]["total"]), 2)
+    result["time_savings_pct"] = round(100 * (1 - trial["elapsed_ms"] / base["elapsed_ms"]), 2)
+    return result
 
 
 def git(root, *args):
@@ -283,6 +382,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("usage").add_argument("events", type=Path)
+    paired = sub.add_parser("compare", help="compare isolated before and after JSONL evidence")
+    paired.add_argument("before", type=Path)
+    paired.add_argument("after", type=Path)
     check = sub.add_parser("preflight")
     for name in ("baseline", "kit"):
         check.add_argument("--" + name, type=Path, required=True)
@@ -292,7 +394,10 @@ def main():
     check.add_argument("--index", action="store_true")
     args = parser.parse_args()
     try:
-        result = read_usage(args.events) if args.command == "usage" else preflight(args)
+        if args.command == "compare":
+            result = compare(args.before, args.after)
+        else:
+            result = read_usage(args.events) if args.command == "usage" else preflight(args)
     except (
         OSError,
         subprocess.CalledProcessError,
@@ -300,6 +405,8 @@ def main():
         TypeError,
         ValueError,
         AttributeError,
+        OverflowError,
+        RuntimeError,
     ) as error:
         print(
             json.dumps(

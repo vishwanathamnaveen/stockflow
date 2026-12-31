@@ -47,7 +47,7 @@ import conventions  # noqa: E402
 import test_cases as qa  # noqa: E402
 from common import (write_atomic, DEFAULT_CONFIG_FILES, WORKFLOW_POLICY_VERSION, config_entries, config_files,  # noqa: E402,F401
                     config_key_norm, config_readers, effective_workflow, file_digest, load_yaml, source_state, stricter)
-from common import LOCAL_STATE, RefreshLocked, normalized_md5, refresh_lock  # noqa: E402
+from common import LOCAL_STATE, RefreshLocked, normalized_md5, product_paths, refresh_lock  # noqa: E402
 from common import (CHANGES, COMMON, has_git, product_files, CONTEXT_ENGINE_VERSION, GRAPHS, MEMORY, QUALITY, ROOT, Symbol, brownfield_config,  # noqa: E402
                     build_config, build_config_hash, business_rule_id_pattern, git, handler_topics, source_state_files,
                     EVALUATION_SECTION, VERIFICATION_SECTION, put_section_block, section_body, is_test_path,
@@ -187,7 +187,11 @@ def extract_terms(task: str) -> dict:
     words = [w for w in re.findall(r"[a-z][a-z0-9]{2,}", task.lower()) if w not in STOPWORDS]
     bigrams = [f"{a}_{b}" for a, b in zip(words, words[1:])]
     change_words = set(re.findall(r"[a-z][a-z0-9]{2,}", change_text(task).lower()))
+    # Service IDs can be short, hyphenated or stop words. Keep complete tokens
+    # separately from the filtered words used for matching code.
+    service_tokens = set(re.findall(r"\w+(?:[.-]\w+)*", task.casefold()))
     return {"identifiers": identifiers, "references": references, "apis": apis, "query_params": query_params,
+            "service_tokens": service_tokens,
             "change_words": sorted(change_words),
             "business_rules": rules, "changing_rules": changing_rules(task),
             "words": list(dict.fromkeys(words)), "bigrams": list(dict.fromkeys(bigrams))}
@@ -220,29 +224,34 @@ def route_matches(routes, method, path):
 
 
 def resolve_service(terms: dict, explicit: str | None) -> tuple[str, dict[str, int]]:
+    services = registry()
+    if explicit:
+        if explicit not in services:
+            raise SystemExit(f"unknown service {explicit}")
+        return explicit, {}  # No inferred scores. Cross-service impact still runs.
     scores: dict[str, int] = {}
     api_votes = Counter()
     for method, path in terms["apis"]:
         routes = [(a["service"], (a["method"], a["path"])) for a in _apis()]
         api_votes.update(set(route_matches(routes, method, path)))
-    for service in registry():
+    names = terms.get("service_tokens", terms["words"])
+    for service in services:
         index = symbol_index(service)
-        vocab = {s.name.lower() for s in index.product_symbols()} | {f.lower() for fs in index.class_fields.values() for f in fs}
+        product = index.product_symbols()
+        vocab = {s.name.lower() for s in product} | {f.lower() for fs in index.class_fields.values() for f in fs}
         tokens = {t for v in vocab for t in v.split("_")}
-        tokens |= {w for s in index.product_symbols() if s.language != "python" for w in s.words}
+        tokens |= {w for s in product if s.language != "python" for w in s.words}
         tokens |= {w for fs in index.class_fields.values() for f in fs for w in split_words(f)}
         compact = {v.replace("_", "") for v in vocab} if index.languages - {"python"} else set()
         score = sum(3 for i in terms["identifiers"] if i.lower().split(".")[-1] in vocab)
         score += sum(2 for b in terms["bigrams"] if b in vocab or b.replace("_", "") in compact)
         score += sum(1 for w in terms["words"] if stems(w) & tokens)
         score += 4 * api_votes[service]
-        if service in " ".join(terms["words"]):
+        if service.casefold() in names:
             score += 5
         scores[service] = score
     if not scores:
         raise SystemExit("No analysis targets registered. Run python tools/context/discover.py --check")
-    if explicit:
-        return explicit, scores
     if len(api_votes) == 1 and next(iter(api_votes)) in scores:
         return next(iter(api_votes)), scores
     return max(scores.items(), key=lambda kv: kv[1])[0], scores
@@ -310,7 +319,7 @@ def graph_node_ids(service: str) -> dict[str, str]:
     return _NODE_IDS[service]
 
 
-def graphify_neighbors(service: str, seeds: list[Symbol]) -> list[tuple[Symbol, str, str, Symbol]]:
+def graphify_neighbors(service: str, seeds: list[Symbol], *, extracted=None) -> list[tuple[Symbol, str, str, Symbol]]:
     """Symbols with a graphify edge into a seed (calls/uses/references/inherits), mapped to AST symbols:
     (dependent, relation, text, the seed it depends on)."""
     path = service_dir(service) / "graphify-out" / "graph.json"
@@ -326,6 +335,8 @@ def graphify_neighbors(service: str, seeds: list[Symbol]) -> list[tuple[Symbol, 
         if src and dst and src.key != dst.key:
             # only dependents (who uses the seed) are impacted; what the seed uses is context
             if dst.key in seed_keys and src.key not in seed_keys:
+                if extracted is not None and link.get("confidence") == "EXTRACTED":
+                    extracted.add(src.key)
                 out.append((src, link["relation"], f"{src.label()} {link['relation']} {dst.label()} [{edge_evidence(link)}]", dst))
     return out
 
@@ -373,7 +384,8 @@ def call_chain(service: str, entries: list[Symbol], depth: int = 3) -> dict[str,
 DEPENDENCY_RELATIONS = {"calls", "uses", "references", "inherits", "implements", "dispatches_to", "indirect_call"}
 
 
-def graph_dependents(service: str, seeds: list[Symbol], depth: int, *, trial_limit_weak=False) -> dict[str, tuple[Symbol, int, str]]:
+def graph_dependents(service: str, seeds: list[Symbol], depth: int, *, trial_limit_weak=False,
+                     review=None, roots=None) -> dict[str, tuple[Symbol, int, str]]:
     """Reverse traversal of graphify's dependency edges (not containment): symbols that call, use, reference,
     inherit or implement the seeds, up to `depth` hops. {key: (symbol, depth, "code graph: <relation> <target>")}."""
     path = service_dir(service) / "graphify-out" / "graph.json"
@@ -388,21 +400,66 @@ def graph_dependents(service: str, seeds: list[Symbol], depth: int, *, trial_lim
             reverse[dst.key].add((src.key, link["relation"], edge_evidence(link), link.get("confidence") != "EXTRACTED"))
             symbols[src.key], symbols[dst.key] = src, dst
     start = {s.key for s in seeds}
-    found: dict[str, tuple[Symbol, int, str]] = {}
-    frontier = sorted(start)
-    expanded = set(start)
+
+    # Walk once. An uncertain edge is visible but its descendants stay in the
+    # full review fence unless a separate extracted path corroborates them.
+    found = {}
+    trusted = start.copy() if roots is None else start & roots
+    visited = start.copy()
+    frontier = [(key, key in trusted) for key in sorted(start) if key in trusted or review is not None]
     for level in range(1, depth + 1):
         nxt = []
-        for key in frontier:
+        for key, focused in frontier:
             for dependent, relation, evidence, weak in sorted(reverse.get(key, ())):
-                if dependent not in found and dependent not in start:
+                strong = focused and not (trial_limit_weak and weak)
+                if dependent in trusted:
+                    continue
+                if dependent not in start and (strong or dependent not in found):
                     why = f"code graph: {relation} {symbols[key].label()} [{evidence}]"
-                    found[dependent] = (symbols[dependent], level, why)
-                if dependent not in expanded and not (trial_limit_weak and weak):
-                    expanded.add(dependent)
-                    nxt.append(dependent)
+                    entry = (symbols[dependent], level, why)
+                    if focused:
+                        found[dependent] = entry
+                        if review is not None:
+                            review.pop(dependent, None)
+                    elif review is not None:
+                        review.setdefault(dependent, entry)
+                if strong:
+                    trusted.add(dependent)
+                elif review is None or dependent in visited:
+                    continue
+                visited.add(dependent)
+                nxt.append((dependent, strong))
+        if not nxt:
+            break
         frontier = nxt
     return found
+
+
+def impact_dependents(service, index, direct, roots, depth, *, provisional=False):
+    """Keep full evidence but only expand extracted paths in the change summary.
+
+    One-hop name matches and uncertain graph links are leads. They cannot confer
+    authority on later hops, even if promoted to direct neighbours upstream.
+    """
+    depth = min(depth, 1) if provisional else depth
+    root_names = {s.name for s in direct if s.key in roots}
+    all_paths, focused = {}, set()
+    for key, (sym, level, via) in index.dependents(direct, depth).items():
+        if provisional and not sym.is_test:
+            continue
+        hits = sym.refs & root_names if level == 1 else set()
+        if hits:
+            focused.add(key)
+            via = min(hits)
+        all_paths[key] = (sym, level, f"references {via}")
+    review = {}
+    typed = graph_dependents(service, direct, depth, trial_limit_weak=True, review=review, roots=roots)
+    # Prefer the graph's relation and confidence when both sources found a path.
+    all_paths.update(typed)
+    focused.update(typed)
+    for key, entry in review.items():
+        all_paths.setdefault(key, entry)
+    return all_paths, all_paths.keys() - focused
 
 
 def graph_freshness(service: str, *, include_local: bool = True) -> dict:
@@ -482,7 +539,11 @@ def _meaningful(words: list[str]) -> set[str]:
     return {w for w in words if len(w) > 2 and w not in STOPWORDS}
 
 
-def names_repo_file(token: str) -> bool:
+def _product_basenames() -> set[str]:
+    return {name.rsplit("/", 1)[-1] for name in product_paths()}
+
+
+def names_repo_file(token: str, basenames=_product_basenames) -> bool:
     """A task identifier that is the name of a file already in the repo (`run_tests.py`, `scripts/run_tests.py`,
     `pom.xml`) refers to that file: it is not a new concept to clarify."""
     if not ("/" in token or re.search(r"\.[A-Za-z0-9]{1,5}$", token)):
@@ -491,10 +552,12 @@ def names_repo_file(token: str) -> bool:
         return True
     base = token.rsplit("/", 1)[-1]
     return any((ROOT / folder / base).is_file() for folder in ("scripts", "tools/context")) \
-        or any(str(f).replace("\\", "/").rsplit("/", 1)[-1] == base for f in product_files())
+        or base in basenames()
 
 
 def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = "") -> dict:
+    # Lazy and scoped to this analysis, so a later invocation sees renames.
+    basenames = lru_cache(maxsize=1)(_product_basenames)
     index = symbol_index(service)
     product = index.product_symbols()
     all_fields = {f for fields in index.class_fields.values() for f in fields}
@@ -581,7 +644,7 @@ def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = ""
         # explicit seeds set the scope, but a task identifier found nowhere is still a new concept (SKILL.md phase 4,
         # and the explicit-seed intent score counts them): check each one without letting it add to the scope
         for token in terms["identifiers"]:
-            if token in unresolved or names_repo_file(token):
+            if token in unresolved or names_repo_file(token, basenames):
                 continue
             kept = (dict(seeds), list(evidence), set(identifiers), list(config_keys))
             known = resolve_identifier(token, f"task identifier `{token}`")
@@ -593,7 +656,7 @@ def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = ""
     entities: list[str] = []
     if not explicit:
         for token in terms["identifiers"]:
-            if not resolve_identifier(token, f"task identifier `{token}`") and not names_repo_file(token):
+            if not resolve_identifier(token, f"task identifier `{token}`") and not names_repo_file(token, basenames):
                 unresolved.append(token)
         # a business rule named in the task cites where it is implemented: those symbols are landing points
         for br in terms.get("changing_rules", terms["business_rules"]):
@@ -1157,7 +1220,7 @@ def critical_gaps_of(components: dict[str, float]) -> list[dict]:
 def missing_owners(services: list[str], owners: dict[str, str | None]) -> list[str]:
     """Services with no owner in config/services.yaml ("TBD" is the placeholder older registries carry). It raises
     no gate: a change that is guarded for its risk asks the approver to name the owner in the sign-off row."""
-    return sorted(s for s in services if str(owners.get(s) or "").strip().upper() in ("", "TBD"))
+    return sorted(s for s in services if str(owners.get(s) or "").strip().upper() in ("", "TBD", "UNKNOWN"))
 
 
 def mandatory_gates(*, contract_schemas: list[str], event_payloads: list[str], schema_apis: bool, tables: list[dict],
@@ -2020,7 +2083,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         for sym in index.referencing(local, include_tests=False):
             direct.setdefault(sym.key, {"symbol": sym, "why": f"references {', '.join(sorted((sym.refs | sym.strings) & local))}"})
     neighbour_seeds: dict[str, list[Symbol]] = defaultdict(list)     # dependent -> the seeds it has a graph edge into
-    for sym, relation, text, seed in graphify_neighbors(primary, seeds["symbols"]):
+    roots = {sym.key for sym in seeds["symbols"] if sym.service == primary}
+    for sym, relation, text, seed in graphify_neighbors(primary, seeds["symbols"], extracted=roots):
         if proposals:
             continue  # examine typed dependents below, without turning them into new expansion roots
         if not sym.is_test:
@@ -2032,15 +2096,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     direct_syms = [d["symbol"] for d in direct.values()]
 
     # ---- transitive (in-service reverse traversal)
-    # name references (a type in a signature, which graphify does not record) united with graphify's dependency
-    # edges (callers it resolves that share no name with the change); each entry says which one found it
-    transitive = {k: (sym, lvl, f"references {via}")
-                  for k, (sym, lvl, via) in index.dependents(direct_syms, min(depth, 1) if proposals else depth).items() if k not in direct}
-    if proposals:
-        transitive = {k: v for k, v in transitive.items() if v[0].is_test and v[1] == 1}
-    for k, entry in graph_dependents(primary, direct_syms, min(depth, 1) if proposals else depth).items():
-        if k not in direct and k not in transitive:
-            transitive[k] = entry
+    transitive, review_only = impact_dependents(primary, index, direct_syms, roots, depth,
+                                                provisional=bool(proposals))
     affected = direct_syms + [t[0] for t in transitive.values() if not t[0].is_test]
     affected_tests_static = sorted({t[0].label() for t in transitive.values() if t[0].is_test})
 
@@ -2116,10 +2173,12 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     for svc, syms in sorted(secondary_seeds.items()):
         sidx = symbol_index(svc)
         sdirect = {s.key: (s, "seed") for s in syms}
-        for sym, _rel, text, _seed in graphify_neighbors(svc, syms):
+        secondary_roots = {s.key for s in syms}
+        for sym, _rel, text, _seed in graphify_neighbors(svc, syms, extracted=secondary_roots):
             if not sym.is_test:
                 sdirect.setdefault(sym.key, (sym, f"code graph: {text}"))
-        sdeps = {k: v for k, v in sidx.dependents([v[0] for v in sdirect.values()], depth).items() if k not in sdirect}
+        sdeps, secondary_review = impact_dependents(svc, sidx, [v[0] for v in sdirect.values()],
+                                                    secondary_roots, depth)
         saffected = [v[0] for v in sdirect.values()] + [v[0] for v in sdeps.values() if not v[0].is_test]
         stests, scov, _ = coverage_tests(svc, saffected)
         sapis = sorted({(api_for(svc, s) or {}).get("id") for s in saffected} - {None})
@@ -2131,8 +2190,9 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                         "graph_node": graph_node_ids(svc).get(s.key), **({"line_coverage": scov[s.label()]}
                                                                          if scov.get(s.label()) is not None else {})}
                        for s, why in sdirect.values()],
-            "transitive": [{"symbol": f"{svc}:{s.label()}", "depth": lvl, "why": f"references {via}"}
-                           for s, lvl, via in sdeps.values() if not s.is_test],
+            "transitive": [{"symbol": f"{svc}:{s.label()}", "depth": lvl, "why": why,
+                            **({"review_only": True} if s.key in secondary_review else {})}
+                           for s, lvl, why in sdeps.values() if not s.is_test],
             "apis": sapis, "publishes": spubs,
             "subscribers": sorted({e["target"] for e in graph["edges"] if e["type"] == "consumes"
                                    and e["source"][6:] in spubs}),
@@ -2803,7 +2863,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                                   for p, api, role in sorted(set(related))]} if related else {}),
             **({"entry_check": boundary} if boundary else {}),
             "direct": [sym_entry(d["symbol"], d["why"]) for d in direct.values()],
-            "transitive": [sym_entry(s, why, lvl) for s, lvl, why in transitive.values() if not s.is_test],
+            "transitive": [{**sym_entry(s, why, lvl), **({"review_only": True} if s.key in review_only else {})}
+                           for s, lvl, why in transitive.values() if not s.is_test],
             "cross_service": cross,
             "must_change_services": secondary,
             "identifier_references": identifier_refs,
@@ -2979,16 +3040,22 @@ def render_summary(m: dict) -> str:
 
 
 def transitive_lines(entries: list[dict]) -> list[str]:
-    """Transitive dependents as change.md lists them: one line per depth and reason, each symbol once, in the
-    manifest's order (`- depth 1, references `Project`: `A`, `B``). Same symbols, depths and reasons as one line each."""
+    """Summarize the focused paths. Keep all remaining paths in the manifest."""
     groups: dict[tuple, list[str]] = {}
+    review = 0
     for x in entries:
+        if x.get("review_only"):
+            review += 1
+            continue
         groups.setdefault((x["depth"], x["why"]), []).append(x["symbol"])
     out = []
     for (depth, why), symbols in groups.items():
         target = why[len("references "):] if why.startswith("references ") else None
         label = f"references `{target}`" if target else why
         out.append(f"- depth {depth}, {label}: " + ", ".join(f"`{s}`" for s in symbols))
+    if review:
+        out.append(f"- Verify {review} further path(s) through name matches or uncertain edges in "
+                   "`context-manifest.yaml` (marked `review_only`). They remain in scope.")
     return out
 
 

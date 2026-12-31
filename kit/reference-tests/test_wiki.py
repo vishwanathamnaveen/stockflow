@@ -394,7 +394,7 @@ def test_w14_files_outside_the_source_root_do_not_collapse_the_modules(monkeypat
     assert [we.module_of("svc", f) for f in files] == ["controller", "domain", "js"]
 
 
-def test_generation_retention_guards_and_rollback(repo,monkeypatch):
+def test_generation_retention_guards_and_rollback(repo,monkeypatch,make_test_link):
     import os
     monkeypatch.setattr(store,"LOCK",store.VAR/"build.lock")
     old = "20260101T000000Z-aaaaaaaa"
@@ -417,10 +417,7 @@ def test_generation_retention_guards_and_rollback(repo,monkeypatch):
     (store.GENERATIONS/old).rmdir()
     store.retain(old,"restore")
     assert (store.GENERATIONS/old/"registry.json").is_file()
-    try:
-        (store.GENERATIONS/old/"alias").symlink_to(store.CURRENT)
-    except OSError:
-        return
+    make_test_link(store.GENERATIONS/old/"alias", store.CURRENT)
     with pytest.raises(ValueError):
         store.retain(old,"quarantine")
 

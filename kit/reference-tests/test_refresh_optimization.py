@@ -211,13 +211,10 @@ def test_harness_retry_preserves_history_and_honors_opt_out(tmp_path):
     assert (tmp_path / "docs/harness/progress.md").read_text().startswith("# Progress")
 
 
-def test_harness_rejects_aliases(tmp_path):
+def test_harness_rejects_aliases(tmp_path, make_test_link):
     import harness
     (tmp_path / "docs").mkdir()
-    try:
-        (tmp_path / "docs/harness").symlink_to(tmp_path, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlink creation unavailable")
+    make_test_link(tmp_path / "docs/harness", tmp_path)
     with pytest.raises(ValueError):
         harness.initialize(tmp_path)
     assert not (tmp_path / "progress.md").exists()

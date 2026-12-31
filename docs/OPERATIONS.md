@@ -19,6 +19,34 @@ After upgrading, run `python tools/context/refresh.py --stale` with the approved
 
 Inspect `refreshed.registry_changes` in the refresh snapshot for changes to service owners or descriptions. Owner changes require a new approved record and sign-off from the current owner in the protected qualification process. A local refresh does not grant authorization.
 
+## Refresh and agent settings
+
+Use one checkout per writer. A running refresh holds an OS lock on
+`var/context/refresh.guard` for the entire operation. The guard file stays in place.
+The separate `refresh.lock` marker blocks readers until publication. After a crash,
+rerun `python tools/context/refresh.py --stale` to reclaim the marker. Exit 3 means
+the writer is busy or ownership cannot be established. Finish older refreshes
+before upgrading. For an unrecognized legacy marker use a clean checkout.
+Never remove a lock or share mutable cache directories between worktrees.
+
+For disjoint targets set `BROWNFIELD_GRAPH_JOBS` to 1 through 4 or pass
+`--jobs` to `scripts/graphify_all.py`. Start with 1. CPU and memory can lower the
+effective count. Read the printed count and measure each runner. Overlapping
+targets still run in separate passes. Keep `brownfield.semantic.batch_size` at 32,
+`checkpoint_windows` at 128 and `build_device` at `cpu` for the reference run.
+Increase one setting at a time and check memory, recovery and ranking. Source
+verification falls back to full reads when Windows change metadata is unavailable.
+Strict verification always uses content. A baseline restore still requires identical
+source bytes, so match checkout line endings across the publishing and receiving hosts.
+
+Before launching a builder, run `python tools/context/workflow.py TASK --dispatch context-builder-agent`.
+Answer pending product questions before retrying. The first approved model for each
+role in `brownfield.phase_policy.models` overrides that role's default if configured.
+The host applies these settings and checks receipts. The execution journal is optional.
+Use a separate session ID for each independent review. When a brief lists
+`review_only_count`, verify those leads in the full manifest before approving scope.
+Keep the original `baseline.json` until review and recovery obligations are complete.
+
 ## Checkout choices
 
 | Layout | Action |

@@ -28,13 +28,14 @@ import json
 import re
 import sys
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (COMMON, CONTEXT_ENGINE_VERSION, GRAPHS, ROOT, Symbol, build_config, build_config_hash,  # noqa: E402
                     business_rule_files, business_rule_id_pattern, code_targets, data_digest, handler_topics,
                     head_commit, in_service, load_json, registry, rel, route_of, service_dir, service_prefix,
-                    language_of, once_per_inspection, service_excludes, source_files, source_hashes, source_state,
+                    language_of, inspection, once_per_inspection, service_excludes, source_files, source_hashes, source_state,
                     symbol_index, write_atomic)
 
 BODY_CHARS = 700
@@ -86,9 +87,17 @@ def rules_for(sym: Symbol, rules: list[dict], module_doc: str) -> list[dict]:
     return out
 
 
+@lru_cache(maxsize=16)
+def _lines(text: str):
+    # Bound additional memory even on large repositories. Key by content, never path.
+    return text.splitlines()
+
+
 def _source(sym: Symbol) -> str:
-    lines = (ROOT / sym.file).read_text(encoding="utf-8", errors="replace").splitlines()[sym.start - 1:sym.end]
-    return "\n".join(lines)
+    text = symbol_index(sym.service).texts.get(sym.file)
+    if text is None:
+        text = (ROOT / sym.file).read_text(encoding="utf-8", errors="replace")
+    return "\n".join(_lines(text)[sym.start - 1:sym.end])
 
 
 def _coverage(service: str) -> dict:
@@ -270,6 +279,7 @@ def context() -> dict:
             "coverage": {s: _coverage(s) for s in services}, "source_state": source_state()}
 
 
+@inspection()
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("targets", nargs="*", help="service names, 'common', 'overall' (default: all)")

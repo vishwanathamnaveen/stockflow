@@ -55,8 +55,7 @@ def test_resume_batches_reject_damaged_or_foreign_state(tmp_path, change, expect
 
 
 @pytest.fixture
-def synthetic(tmp_path, monkeypatch):
-    pytest.importorskip("faiss")
+def synthetic(tmp_path, monkeypatch, faiss_runtime):
     root = tmp_path
     graphs = root / "graphs"
     graphs.mkdir()
@@ -177,7 +176,7 @@ def test_pinned_restore_and_private_copy(package):
 
 
 @pytest.mark.parametrize("change", ["tamper", "project", "extra", "failure", "race", "symlink"])
-def test_rejected_restore_preserves_worktree(package, monkeypatch, change):
+def test_rejected_restore_preserves_worktree(package, monkeypatch, change, make_test_link):
     seed, pin, current = package
     project = "org/a"
     if change == "tamper":
@@ -198,10 +197,7 @@ def test_rejected_restore_preserves_worktree(package, monkeypatch, change):
     if change == "symlink":
         sibling = current.with_name("vectors.npy")
         sibling.unlink()
-        try:
-            sibling.symlink_to(current)
-        except OSError:
-            pytest.skip("symlinks not available")
+        make_test_link(sibling, current)
     with pytest.raises(ValueError):
         baseline.restore(seed, project, pin)
     assert current.read_text() == "old"
@@ -286,3 +282,69 @@ def test_portable_index_refuses_local_quality_evidence(tmp_path, monkeypatch):
     (reports / "local-coverage.json").write_text("{}")
     with pytest.raises(ValueError, match="without local quality"):
         baseline.identity("org/app")
+
+
+def test_check_does_not_repair_missing_source_map(synthetic):
+    si.build()
+    path = si.INDEX_DIR / "sources.json"
+    path.unlink()
+    assert si.freshness()["state"] == "fresh"
+    assert not path.exists()
+    si.build()
+    assert path.is_file()
+
+
+def test_scope_change_does_not_rewrite_vectors_or_invalidate_corpus(synthetic, monkeypatch):
+    cfg = {"enabled_services": ["A"]}
+    monkeypatch.setattr(si, "brownfield_config", lambda: cfg)
+    si.build()
+    cfg["enabled_services"] = ["B"]
+    writes = []
+    original = si.write_atomic
+    def write(path, content):
+        writes.append(path.name)
+        original(path, content)
+    monkeypatch.setattr(si, "write_atomic", write)
+    result = si.build()
+    assert result["groups_regenerated"] == result["embedded_now"] == 0
+    assert not set(writes).intersection({"index.faiss", "docs.jsonl", "vectors.npy"})
+    (si.INDEX_DIR / "index.faiss").write_bytes(b"bad")
+    si.build()
+    assert si.freshness()["state"] == "fresh"
+
+
+def test_metadata_only_reuses_verified_index_without_native_loader(synthetic, monkeypatch):
+    first = si.build()
+    path = synthetic / "A/graphify-out/graph.json"
+    value = json.loads(path.read_bytes())
+    value["nodes"][0]["start_line"] = 17
+    path.write_text(json.dumps(value))
+    monkeypatch.setattr(si, "load_faiss", lambda: pytest.fail("imported native stack"))
+    result = si.build()
+    assert result["index_reused"] and result["index_sha"] == first["index_sha"]
+    assert result["docs_sha"] != first["docs_sha"]
+    assert si.freshness()["state"] == "fresh"
+
+
+def test_registry_addition_relinks_doc_without_rebuilding_prior_code(synthetic, monkeypatch):
+    (synthetic / "README.md").write_text("# Fixture\nAdded " + "operating guide " * 5)
+    registry = {"A": {}, "B": {}}
+    monkeypatch.setattr(si, "registry", lambda: registry)
+    monkeypatch.setattr(si, "code_targets", lambda: list(registry))
+    si.build()
+    registry["Added"] = {}
+    result = si.build()
+    assert result["groups_reused"] >= 2
+    doc = next(d for d in si.corpus() if d["type"] == "doc")
+    assert doc["service"] == "Added"
+    assert si.build(full=True)["docs_sha"] == result["docs_sha"]
+
+
+def test_owner_change_only_updates_service_profile(synthetic, monkeypatch):
+    registry = {"A": {"owner": "author"}, "B": {}}
+    monkeypatch.setattr(si, "registry", lambda: registry)
+    si.build()
+    registry["A"]["owner"] = "reviewer"
+    result = si.build()
+    assert result["groups_regenerated"] == result["embedded_now"] == 1
+    assert "Owner reviewer" in (si.INDEX_DIR / "docs.jsonl").read_text(encoding="utf-8")

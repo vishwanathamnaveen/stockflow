@@ -212,6 +212,48 @@ def test_absent_registered_folder_fails_without_launching_graphify(tmp_path, cap
     assert "missing target" in capsys.readouterr().out
 
 
+def test_graph_worker_limits_include_environment(monkeypatch, capsys):
+    monkeypatch.setattr(graphify_all, "targets", lambda: {})
+    monkeypatch.setattr(graphify_all, "_graphify", lambda: "unused")
+    for value in ("0", "19", "-1", "", "invalid"):
+        monkeypatch.setenv("BROWNFIELD_GRAPH_JOBS", value)
+        monkeypatch.setattr(sys, "argv", ["graphify_all.py"])
+        with pytest.raises(SystemExit) as error:
+            graphify_all.main()
+        assert error.value.code == 2
+        assert "BROWNFIELD_GRAPH_JOBS" in capsys.readouterr().err
+    monkeypatch.setattr(graphify_all, "slots", lambda n: n)
+    monkeypatch.setattr(sys, "argv", ["graphify_all.py", "--jobs", "2"])
+    assert graphify_all.main() == 0
+    assert "2 requested" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["graphify_all.py"])
+    monkeypatch.setenv("BROWNFIELD_GRAPH_JOBS", "4")
+    assert graphify_all.main() == 0
+    assert "4 requested" in capsys.readouterr().out
+
+
+def test_windows_memory_cap_and_probe_failure(monkeypatch, capsys):
+    from types import SimpleNamespace
+    monkeypatch.setattr(graphify_all, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
+    monkeypatch.setattr(graphify_all, "os", SimpleNamespace(cpu_count=lambda: 8))
+    monkeypatch.setattr(Path, "is_file", lambda p: False)
+    monkeypatch.setattr(graphify_all, "_windows_available_memory", lambda: 5 * 1024**3)
+    assert graphify_all.slots(4) == 2
+
+    def failed():
+        raise OSError("no probe")
+
+    monkeypatch.setattr(graphify_all, "_windows_available_memory", failed)
+    assert graphify_all.slots(4) == 1
+    assert "Using one worker" in capsys.readouterr().err
+
+
+def test_host_worker_probe():
+    if sys.platform == "win32":
+        assert graphify_all._windows_available_memory() > 0
+    assert 1 <= graphify_all.slots(4) <= 4
+
+
 @pytest.mark.parametrize("full", [False, True])
 def test_rebuild_retains_reviewed_names_by_membership_only(tmp_path, monkeypatch, full):
     import community_names as cn

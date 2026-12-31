@@ -7,8 +7,10 @@ import json
 import re
 from pathlib import Path
 
+import yaml
+
 from common import (CHANGES, LOCAL_STATE, ROOT, WORKFLOW_POLICY_VERSION, RefreshLocked, effective_workflow,
-                    head_commit, load_json, load_yaml, product_files, refresh_lock, write_atomic)
+                    head_commit, load_json, load_yaml, product_files, refresh_lock, utf8_stdout, write_atomic)
 
 PHASES = ("baseline", "implement", "verify", "review", "close")
 ROLES = {"baseline": "change-agent", "implement": "change-agent", "repair": "change-agent",
@@ -32,6 +34,20 @@ def route(m):
     return "focused"
 
 
+def _focused_dependencies(group):
+    """Only collapse weak descendants in the brief. Preserve all leads in the full manifest."""
+    if not isinstance(group, dict):
+        return group
+    result = dict(group)
+    paths = group.get("transitive", [])
+    keep = [row for row in paths if not isinstance(row, dict) or not row.get("review_only")]
+    if len(keep) != len(paths):
+        result.update(transitive=keep, review_only_count=len(paths) - len(keep))
+    if "must_change_services" in group:
+        result["must_change_services"] = [_focused_dependencies(s) for s in group["must_change_services"]]
+    return result
+
+
 def view(m, detail):
     # Only context is optional. All views retain the same authoritative decision fields.
     r = route(m)
@@ -45,6 +61,8 @@ def view(m, detail):
     data = {"route":r, "decision":decision, "decision_sha256":digest(decision)}
     if detail == "standard":
         data["evidence"] = {k:m[k] for k in ("dependencies","apis","events","data","config","confidence") if k in m}
+        if "dependencies" in m:
+            data["evidence"]["dependencies"] = _focused_dependencies(m["dependencies"])
     elif detail == "full":
         data["evidence"] = m
     return data
@@ -62,7 +80,6 @@ def model_for(role, policy, selected):
 
 
 def load_yaml_header(path: Path):
-    import yaml
     if not path.is_file():
         return {}
     parts = path.read_text(encoding="utf-8").split("---", 2)
@@ -120,8 +137,8 @@ def compact(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
-def handoff(m, role, policy, *, selected=None, prior=None, receipt=None, plan=None):
-    """Send all decisions, and only changed evidence to a builder retaining the confirmed prior."""
+def dispatch_limits(role, policy, selected=None):
+    """Only the host needs these settings. Never attach them to a reviewer's launch text."""
     if role not in HANDOFF_ROLES:
         raise ValueError("unknown handoff role")
     review = role not in (BUILD_ROLE, "change-agent")
@@ -130,12 +147,34 @@ def handoff(m, role, policy, *, selected=None, prior=None, receipt=None, plan=No
     cap = limits.get("max_output_tokens", 4096)
     if any(type(n) is not int or n <= 0 for n in (size, cap)):
         raise ValueError("invalid handoff budget")
+    return dict(role=role, model=model_for(role, policy, selected), max_output_tokens=cap,
+                independent_review=review, max_context_bytes=size)
+
+
+def require_executable(m):
+    if route(m) == "investigate" or m["workflow"]["policy_version"] != WORKFLOW_POLICY_VERSION:
+        raise ValueError("investigation or obsolete policy cannot enter execution")
+
+
+def pending_intake(folder):
+    """Use the same product decisions as manifest --triage before any source or index reads."""
+    from manifest import CLARIFICATIONS, product_decisions
+    path = folder / CLARIFICATIONS
+    if path.resolve() != path:
+        raise ValueError("linked clarification file")
+    pending, _ = product_decisions(folder)
+    return pending
+
+
+def handoff(m, role, policy, *, selected=None, prior=None, receipt=None, plan=None):
+    """Send all decisions, and only changed evidence to a builder retaining the confirmed prior."""
+    controls = dispatch_limits(role, policy, selected)
+    size = controls.pop("max_context_bytes")
     packet = view(m, None)
     # Retain full decision fields and required review leads even on the lite route.
     evidence = packet.pop("evidence", {})
     evidence.update({k: m[k] for k in ("evidence_review", "edit_evidence", "focus_review") if k in m})
-    packet.update(role=role, model=model_for(role, policy, selected), max_output_tokens=cap,
-                  manifest_sha256=digest(m), independent_review=review)
+    packet.update(controls, manifest_sha256=digest(m))
     if plan is not None:
         packet["plan_binding"] = digest([m, plan])
     if prior is not None or receipt:
@@ -218,15 +257,18 @@ def propose(folder, m, delta):
 
 
 def main():
+    utf8_stdout()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--view", choices=("lite","standard","full"))
     action.add_argument("--handoff", choices=HANDOFF_ROLES)
+    action.add_argument("--dispatch", choices=HANDOFF_ROLES,
+                        help="host-only role settings, exit 3 for pending intake before the builder")
     action.add_argument("--validate-repair", type=Path, metavar="DELTA_JSON")
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--confirmed", help="digest from the builder's previous handoff")
-    parser.add_argument("--usage", type=Path, help="single provider call for this handoff")
+    parser.add_argument("--usage", type=Path, help="single provider call for this handoff or dispatch")
     action.add_argument("--begin", choices=ROLES)
     action.add_argument("--finish", choices=ROLES)
     action.add_argument("--status", action="store_true")
@@ -243,17 +285,29 @@ def main():
     try:
         if journal.resolve() != journal or folder.resolve() != folder:
             raise ValueError("linked change state")
-        m = load_yaml(folder / "context-manifest.yaml")
-        if m["task"]["id"] != args.task:
-            raise ValueError("manifest mismatch")
-        if (args.previous or args.confirmed or args.usage) and not args.handoff:
-            parser.error("snapshot and receipt options require --handoff")
-        if args.handoff:
+        if (args.previous or args.confirmed) and not args.handoff:
+            parser.error("snapshot options require --handoff")
+        if args.usage and not (args.handoff or args.dispatch):
+            parser.error("--usage requires --handoff or --dispatch")
+        if args.dispatch == BUILD_ROLE:
+            if not args.usage and (pending := pending_intake(folder)):
+                print(compact({"route": "clarify", "pending": pending}))
+                return 3
+        else:
+            m = load_yaml(folder / "context-manifest.yaml")
+            if m["task"]["id"] != args.task:
+                raise ValueError("manifest mismatch")
+            if args.dispatch and not args.usage:
+                require_executable(m)
+        if args.handoff or args.dispatch:
             policy = load_yaml(ROOT / ".claude/config.yaml")["brownfield"].get("phase_policy", {})
-            doc = folder / "change.md"
-            packet = handoff(m, args.handoff, policy, selected=args.model,
-                             prior=load_yaml(args.previous) if args.previous else None, receipt=args.confirmed,
-                             plan=doc.read_text(encoding="utf-8") if doc.is_file() else None)
+            if args.dispatch:
+                packet = dispatch_limits(args.dispatch, policy, args.model)
+            else:
+                doc = folder / "change.md"
+                packet = handoff(m, args.handoff, policy, selected=args.model,
+                                 prior=load_yaml(args.previous) if args.previous else None, receipt=args.confirmed,
+                                 plan=doc.read_text(encoding="utf-8") if doc.is_file() else None)
             if args.usage:
                 from benchmark import read_usage
                 packet = check_receipt(packet, read_usage(args.usage))
@@ -268,8 +322,7 @@ def main():
             if (args.finish and (not args.token or args.spent is None or args.reserve or args.model)
                     or args.begin and (args.token or args.spent is not None)):
                 parser.error("finish needs --token and --spent, begin takes --model and --reserve")
-            if route(m) == "investigate" or m["workflow"]["policy_version"] != WORKFLOW_POLICY_VERSION:
-                raise ValueError("investigation or obsolete policy cannot enter execution")
+            require_executable(m)
             with refresh_lock():
                 cfg = load_yaml(ROOT / ".claude/config.yaml")["brownfield"]
                 policy = cfg.get("phase_policy", {})
@@ -287,7 +340,7 @@ def main():
                 write_atomic(journal, json.dumps(data))
         print(json.dumps(data, default=str, indent=2))
         return 4 if data.get("stopped") else 0
-    except (OSError, KeyError, ValueError, TypeError, AttributeError, RefreshLocked) as exc:
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, RefreshLocked, yaml.YAMLError) as exc:
         parser.error(str(exc))
 
 

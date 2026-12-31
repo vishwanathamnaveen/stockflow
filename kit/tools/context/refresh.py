@@ -410,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if is_stale(report) else 0
     if not (args.services or args.stale):
         parser.error("name at least one service, or use --stale")
-    if args.stale and not args.services and not args.tests \
+    if args.stale and not args.services and not args.tests and not refresh_in_progress() \
             and not is_stale(status(targets()), coverage=False):
         print("all code graphs, the service graph, the semantic index and the knowledge base are fresh")
         _wiki_status()

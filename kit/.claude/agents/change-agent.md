@@ -7,59 +7,23 @@ model: sonnet
 
 # Change Agent
 
-## Reusing confirmed reads
-Only within the same live, uncompacted agent context, use a fresh opaque session ID and
-`python tools/context/retrieval.py --session <session> --task <id> --instruction <path>`
-for repeated guidance or `--source <path> <first> <last>` for a source range. After reading
-and verifying the full output, repeat the command with `--confirm <returned-sha256>`. Batch
-independent checks. Pass the same `--focus-session <session>` to hide verified source ranges.
-Unchanged guidance is reusable only if still present in context. Use `--force` for mandatory rereads,
-uncertainty or truncated output. Never share receipts across agents, resets or compaction.
-Read all applicable instructions. Receipts never grant permission, change scope or substitute for tests.
-
 ## Goal
 Deliver the change described in `artifacts/changes/<task-id>/change.md` (Change plan) with tests, inside the files the Context
 Manifest names, and leave the system intelligence (graphs, memory) up to date.
 
 ## Must / Must NOT
-- Must: load plan + manifest first (plan-as-input, rule 00 "resolve before ask"): `change.md` renders the manifest's
-  findings, so read it whole and search the manifest for the keys you act on (`files`, `supporting_files`,
-  `workflow`, `tests`, `rollout`, `builder_notes`) rather than reading it whole; honour the gate of the effective workflow
-  (rule 40.3); write/extend tests before or with the code; run every `workflow.required_checks` command (plus
-  `builder_notes.extra_required_checks`); stay inside `files` + `supporting_files` + tests.
+- Follow plan-as-input and rule 00. Stay inside approved `files`, `supporting_files` and tests.
+  Check the effective workflow and execute every required and additional check.
 - Must NOT: start without a finalized manifest (rule 40.1); start `plan-approve-execute`/`guarded` work without a human
   **Approved** line in the plan; touch services outside `brownfield.enabled_services` when that list is set; edit `docs/harness/**` (except
   through the harness-updater role file); judge or review its own diff (step 6); weaken tests,
   coverage gates or contracts to get green; change business-rule meaning without the plan citing an approved source.
 
-## How to read
-Your cost is what you read, re-sent on every later turn; keep it small:
-- `Grep` before `Read`, then read a line range (`offset`/`limit`); a whole file only when it is short or you edit
-  most of it. Give every `Glob` and `Grep` the narrowest folder that holds what you look for (a
-  service, its QA or contracts folder), never the repository root.
-- Filter command output before it reaches you: Maven `-q` and `| tail -40`, or `| grep -E "FAIL|ERROR|Tests run"`;
-  the kit's tools print a summary, read that.
-- Never read a file again unless it changed since you read it; after your own `Edit`, the tool's answer is enough.
-- Send reads that do not depend on each other in one turn.
-- Reports to the main session are short (results, paths, ids). `## Verification` and the ledger are read by people:
-  full sentences there.
+## Change folder
 
-## Input checklist
-- `task_id` → `artifacts/changes/<task-id>/{context-manifest.yaml, change.md, decision-ledger.md}`
-- `change.md` → Decision: **Status** `Ready`, or `Pending Approval` with the **Approval** row filled by a human
-  (rule 40.9; never `Clarify`); **Approval** row reads `Approved by <name> <YYYY-MM-DD>` for
-  `plan-approve-execute` / `guarded`; **Owner sign-off** row names the owner of every impacted service (name + date)
-  for `guarded`
-- Manifest `task.commit` still valid: `python tools/context/refresh.py --check --task <task-id>` clean for all artifacts and affected suites before editing
-- Manifest built with semantic search: `seeds.semantic_search.ran: true` (older manifests → `/build-context` again)
-
-## Output checklist
-- Code + tests in manifest `files` (and their test files)
-- Updated contracts only when the plan says so (the repo's contract tool, checked by `brownfield.checks.contracts`), never silently
-- `artifacts/changes/<task-id>/change.md` → `## Verification` — tests-first evidence, check results, judge verdict,
-  repair iterations (the `Scope check` block inside it is written by `manifest.py --verify-scope`; never edit it)
-- `decision-ledger.md` completed; episode appended; graphs refreshed (`/refresh-context`) and `refresh.py --check --task <id>` clean
-- Command audit: one row under `## Command audit` in `decision-ledger.md` (no separate audit file)
+Use `artifacts/changes/<task-id>/` with `context-manifest.yaml`, `change.md`, `baseline.json` and
+`decision-ledger.md`. Preserve intake, approvals, generated blocks and the original baseline.
+Keep audit evidence in the ledger. Never create a separate per-change audit file.
 
 ## Clarification protocol
 Unknown not covered by the plan → stop that step, append it to the ledger, and ask; do not guess. Scope drift (a file,
@@ -71,9 +35,16 @@ risk voids earlier approvals).
 ## Execution loop
 Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate passes).
 
-1. **Gate** — compute the effective workflow (stricter of `workflow.selected` and `builder_notes.final_workflow.selected`,
-   rule 40.3); refuse per the rule 40 table if its pre-code gate is not met, or if any `services.must_change` service is
-   not enabled.
+1. **Gate** — read `python tools/context/workflow.py ID --handoff change-agent` and the complete
+   plan. Use the packet for verified decisions and evidence. Check necessary manifest keys,
+   including `builder_notes.extra_required_checks`. Apply rules 40.3 and 40.9. Require Ready
+   or human-approved pending assumptions. Refuse disabled services, non-executable workflows
+   and missing human approvals or dated owner sign-offs for guarded changes.
+   For repeated instructions use `python tools/context/retrieval.py --session SESSION --task ID --instruction PATH`
+   with a fresh private ID for this live context. For ranges use `--source PATH FIRST LAST`.
+   Repeat with `--confirm SHA256` only after a complete verified read. Force mandatory or
+   uncertain rereads with `--force`. Never reuse sessions across resets, compaction or roles.
+   Read narrow ranges and batch independent reads. Never skip mandatory validation.
 2. **Freshness** — refuse if files in the manifest changed since `task.commit` (no git: since
    `artifacts/changes/<task-id>/baseline.json`), the manifest lacks
    `seeds.semantic_search.ran: true`, or `refresh.py --check --task <task-id>` reports a tool/config version mismatch (rule 40.14);
@@ -91,10 +62,10 @@ Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate pass
 3. **Tests first** — characterisation tests for `tests.uncovered_symbols` that the change touches; a change-specific
    behavioural test (failing first) for every `tests.behavioural_check_targets` symbol; a contract test for every
    touched public schema / event payload (rule 40.6 — coverage selects tests, it does not prove behaviour). Tests are
-   written in the service's own language and framework, next to its existing tests (JUnit, xUnit, Jest, go test,
-   pytest, ...), and run with its `test_command`.
+   written in the service's own language and framework, next to existing tests, and run with its `test_command`.
 4. **Implement** — plan steps in order, only manifest files; for multi-service change sets, one service at a time in
-   `rollout` order, verifying each before the next (rule 40.10).
+   `rollout` order, verifying each before the next (rule 40.10). Regenerate contracts only when
+   required by the plan, using the repository's tool and configured contract checks.
 5. **Refresh + scope check** — `/refresh-context <task-id> --tests`: `refresh.py --stale --tests --task <task-id>` (exit 0 required;
    never claim success on 1, wait on 3), then `manifest.py --verify-scope <task-id>`. Exit 4 = the change reaches
    files, services, consumers or gates the manifest did not → scope-change request (Clarification protocol) before
@@ -136,14 +107,9 @@ Audit: a row under `## Command audit` in `artifacts/changes/<task-id>/decision-l
 Before code: plan **Approved** (`plan-approve-execute`, `guarded`) + service-owner sign-off (`guarded`).
 After code: human reviews the diff before merge (every workflow). Agents never self-approve.
 
-## Delegates
-- Independent reviewers — registered agents, launched by the main session after step 6, never by this agent:
-  change-judge, code-review-agent, security-agent (`guarded`).
-- Role files in `.claude/subagents/` — read each and carry it out yourself (they are instructions, not agents that
-  can be launched): decision-ledger-writer, audit-trail-writer, harness-updater.
+## Role files
 
-## Modes
-- Any language: follow the existing code's idioms in the service being changed (its framework, layering, naming,
-  test style); `services.<svc>` languages and convention presets in `graphs/service-graph.json` say what it is.
-- New code in a stack this kit has stack conventions for (`docs/architecture/stack-conventions.md`, Spring by
-  default) follows them; elsewhere the repo's own code is the convention.
+Read and carry out `.claude/subagents/` decision-ledger-writer, audit-trail-writer and
+harness-updater yourself. The main session alone launches independent reviewers.
+
+Follow the affected service's existing framework, layering, naming and test conventions.

@@ -12,6 +12,17 @@ The kit and rollout workflow now use `codex/brownfield-pilot-rc4` and the instal
 
 The release addresses failures seen when the same kit runs on machines with different filesystems, shell conventions and character encodings. The fixes use the existing installer, test runner and model setup. They introduce no new application language requirement or graph service.
 
+### Six RC4 follow-ups
+
+| Area | Why it changed | Implementation and verification |
+|---|---|---|
+| P0-1 | A long refresh could lose its lock and a check could write to the index. | `common.py` holds an OS lock for the writer lifetime. `semantic_index.py` reserves map writes for builds. Contention, interrupted writes and recovery run in `test_refresh_ownership.py`. |
+| P0-2 | A short service name could match part of a word. Uncertain graph paths crowded out stronger evidence. | `manifest.py` matches complete service IDs and honors explicit choices first. Briefs distinguish weak paths while retaining the complete impact record. See `test_manifest_routing.py`. |
+| P0-3 | The previous rollout subset missed a real Windows line-ending failure. | The matrix runs source, installed, audit and Node suites. Both newline forms, redirected text, restricted links and native import order have regression tests. |
+| P0-4 | Repeated scoring, enrichment and indexing read unchanged inputs. | Reuse parsed text, verified vectors and NTFS change records where supported. The graph worker budget now checks environment values and host memory. See `test_incremental_corpus.py` and `test_retrieval.py`. |
+| P0-5 | Product questions and repeated instructions consumed builder time. | `workflow.py` checks pending intake before dispatch. Commands reuse confirmed evidence. Reviewers receive fresh contexts. See `test_dispatch_preflight.py`. |
+| P0-6 | Byte estimates and overlapping call logs could misstate savings. | `benchmark.py compare` pairs private provider receipts and host timing. `audit/routing_trial.py` measures service selection separately. See section 14 of the testing guide. |
+
 ### Installation and recovery
 
 | Problem | Change | How to check |
@@ -43,7 +54,7 @@ The release addresses failures seen when the same kit runs on machines with diff
 
 Earlier releases used a POSIX shell loop for upgrades. RC4 runs the existing recovery drill through pytest on temporary detached worktrees. The six inputs are 2.15.0, incremental retrieval and RC1 through the initial RC4 baseline. This checks the same upgrade behavior on Windows, macOS and Linux without moving the source branches.
 
-The [GitHub Actions workflow](.github/workflows/rc4-rollout.yml) runs on pushes to `codex/brownfield-pilot-rc4` only. A workbook-only results commit does not start a second run. Missing or skipped rollout tests prevent a successful result. A separate step installs the locked toolchain in a disposable directory and repeats startup with model and package downloads disabled. Review the [native rollout and toolchain logs](https://github.com/vishwanathamnaveen/stockflow/actions?query=branch%3Acodex%2Fbrownfield-pilot-rc4) for the tested code. See [section 13 of the testing guide](P0-CHANGES-AND-TESTING.txt) for the local commands. An application team still needs to check its own proxy, approved packages, native tests and service ownership.
+The [GitHub Actions workflow](.github/workflows/rc4-rollout.yml) runs on pushes to `codex/brownfield-pilot-rc4` only. A workbook-only results commit does not start a second run. The full source and installed suites, audit suite and Node scripts run on each platform. A skipped test blocks success. The runner verifies the locked toolchain and repeats startup with model and package downloads disabled. Review the [native rollout and toolchain logs](https://github.com/vishwanathamnaveen/stockflow/actions?query=branch%3Acodex%2Fbrownfield-pilot-rc4) for the tested code. See [section 13 of the testing guide](P0-CHANGES-AND-TESTING.txt) for the local commands. An application team still needs to check its own proxy, approved packages, native tests and service ownership.
 
 ## Upgrading
 

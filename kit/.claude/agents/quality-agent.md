@@ -48,7 +48,8 @@ Cannot waive P0/P1 evals. Cannot self-approve release or test packages.
 
 ## Delegates
 test-agent, eval-agent, test-intake-normalizer, automation-companion-author, tc-traceability-mapper, tc-completeness-validator, tc-step-quality-validator, br-coverage-validator, coverage-analyzer, api-test-runner, ui-test-runner, playwright-codegen, e2e-defect-analyzer, playwright-self-healer, java-static-metrics-collector, nextjs-static-metrics-collector, kpi-report-synthesizer, kpi-threshold-gate
-Review and security remain sibling agents (KPI-01 uses security-scanner via security-agent; (not in this kit) / (not in this kit) / (not in this kit) are security-agent modes). Performance lives on sre-agent ((not in this kit)).
+Code and security reviews stay independent. Record only verified evidence for KPI-01.
+Escalate missing scanner or performance evidence to its owner.
 
 ## Modes
 - `coordinate` — `/expand-test-coverage`, `/run-tests`, `/run-eval`, and eval fix-queue walk.

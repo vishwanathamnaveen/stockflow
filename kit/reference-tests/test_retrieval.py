@@ -43,17 +43,25 @@ def test_traverse_only_named_bounded_links(tmp_path):
 
 
 def test_guidance_requires_confirmation_and_context(tmp_path):
+    _guidance_roundtrip(tmp_path, "\n")
+
+
+def test_guidance_preserves_crlf(tmp_path):
+    _guidance_roundtrip(tmp_path, "\r\n")
+
+
+def _guidance_roundtrip(tmp_path, newline):
     ledger = retrieval.Ledger(tmp_path,"agent-one","a")
     f = tmp_path/"guide"
-    f.write_text("one\ntwo")
+    f.write_text("one\ntwo", encoding="utf-8", newline=newline)
     first = ledger.read("guide",instruction=True)
     assert ledger.read("guide",instruction=True) == first
     ledger.read("guide",instruction=True,confirm=first["sha256"])
     assert retrieval.Ledger(tmp_path,"agent-one","b").read("guide",instruction=True)["unchanged"]
     assert retrieval.Ledger(tmp_path,"agent-two","a").read("guide",instruction=True) == first
     assert ledger.read("guide",instruction=True,force=True) == first
-    f.write_text("new\ntwo")
-    assert ledger.read("guide",instruction=True)["text"] == "new\ntwo"
+    f.write_text("new\ntwo", encoding="utf-8", newline=newline)
+    assert ledger.read("guide",instruction=True)["text"] == "new" + newline + "two"
     with pytest.raises(ValueError):
         ledger.read("guide",instruction=True,confirm=first["sha256"])
     with pytest.raises(ValueError):
@@ -168,6 +176,134 @@ def test_mid_query_edit_rejected(tmp_path):
             file.write_text("after")
     with retrieval.snapshot(tmp_path, (), paths=["code"]) as snap:
         assert snap.docs["code"] == "after"
+
+
+def test_instruction_stdout_in_legacy_encoding(tmp_path):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    text = "Plan → Act → Observe"
+    (tmp_path / "guide").write_text(text, encoding="utf-8")
+    # Exercise the real CLI entry point with its state isolated from the kit.
+    code = ("from pathlib import Path; import common, retrieval; "
+            "common.ROOT=Path.cwd(); retrieval.main()")
+    result = subprocess.run([sys.executable, "-c", code, "--task", "one", "--session", "A",
+                             "--instruction", "guide"], cwd=tmp_path, capture_output=True, check=True,
+                            env=dict(os.environ, PYTHONIOENCODING="cp1252",
+                                     PYTHONPATH=str(Path(retrieval.__file__).parent)))
+    assert result.stdout.decode("utf-8").splitlines()[-1] == text
+
+
+def test_windows_stamp_validates_record_and_closes_handle(monkeypatch):
+    import struct
+
+    closed = []
+    record = [60, 2, 33, 42]
+
+    def read(handle, code, arg, arglen, data, capacity, count, overlapped):
+        assert code == 0x900EB
+        struct.pack_into("<IH2xQ8xq", data, 0, *record)
+        count._obj.value = 60
+        return True
+
+    monkeypatch.setattr(retrieval, "_windows_journal_api", lambda: (lambda *a: 7, read, closed.append))
+    assert retrieval._windows_usn("file", 33) == 42
+    assert retrieval._windows_usn("file", 34) is None
+    for record in [(60, 2, 33, 0), (80, 3, 33, 42), (61, 2, 33, 42), (12, 2, 33, 42)]:
+        assert retrieval._windows_usn("file", 33) is None
+    assert closed == [7] * 6
+
+
+def test_windows_warm_cache_strict_and_missing_journal(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(retrieval, "os", SimpleNamespace(name="nt"))
+    names = [f"unit{i}" for i in range(10)]
+    usns = {name: 100 + i for i, name in enumerate(names)}
+    for name in names:
+        (tmp_path / name).write_text("before")
+    monkeypatch.setattr(retrieval, "_windows_usn", lambda p, ino: usns.get(p.name))
+    reads, corpus = [], focus.corpus
+
+    def record(root, paths):
+        reads.extend(paths)
+        return corpus(root, paths)
+
+    def check(strict=False):
+        reads.clear()
+        with retrieval.snapshot(tmp_path, (), paths=names, strict=strict) as snap:
+            return sorted(reads), snap.changed
+
+    monkeypatch.setattr(focus, "corpus", record)
+    assert check() == (names, names)
+    assert check() == ([], [])
+    assert check(strict=True) == (names, [])
+    file = tmp_path / names[0]
+    old = file.stat()
+    file.write_text("edited")
+    os.utime(file, ns=(old.st_atime_ns, old.st_mtime_ns))
+    usns[file.name] += 1
+    assert check() == ([file.name], [file.name])
+    usns.clear()
+    assert check() == (names, [])
+    assert check() == (names, [])
+    with pytest.raises(RuntimeError, match="source changed"):
+        with retrieval.snapshot(tmp_path, (), paths=names):
+            file.write_text("before")
+            os.utime(file, ns=(old.st_atime_ns, old.st_mtime_ns))
+
+
+def test_missing_journal_rechecks_graph(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(retrieval, "os", SimpleNamespace(name="nt"))
+
+    def denied(*args):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(retrieval, "_windows_usn", denied)
+    path = tmp_path / "edges"
+    path.write_bytes(b"{}")
+    with retrieval.snapshot(tmp_path, (), graphs=[("", path)]) as snap:
+        assert not snap.reused
+    with pytest.raises(RuntimeError, match="graph changed"):
+        with retrieval.snapshot(tmp_path, (), graphs=[("", path)]) as snap:
+            assert snap.reused
+            path.write_bytes(b" { }")
+
+
+def test_host_warm_and_strict_source_reads(tmp_path, monkeypatch, capsys):
+    names = [f"item{i}" for i in range(10)]
+    for name in names:
+        (tmp_path / name).write_text("original", encoding="utf-8")
+    corpus, reads = focus.corpus, []
+
+    def record(root, paths):
+        reads.extend(paths)
+        return corpus(root, paths)
+
+    def snapshot(strict=False):
+        reads.clear()
+        with retrieval.snapshot(tmp_path, (), paths=names, strict=strict) as snap:
+            return sorted(reads), snap.changed
+
+    monkeypatch.setattr(focus, "corpus", record)
+    assert snapshot() == (names, names)
+    fallback = [p for p in names if not retrieval._stamp(tmp_path / p)]
+    warm, changes = snapshot()
+    assert warm == fallback and not changes
+    strict, changes = snapshot(strict=True)
+    assert strict == names and not changes
+    with capsys.disabled():
+        print(f"\nRetrieval source scans: warm {len(warm)}/10, strict {len(strict)}/10, "
+              f"without change metadata {len(fallback)}/10", flush=True)
+    # Replacing a file under the same name must invalidate the old observation.
+    replacement = tmp_path / "incoming"
+    replacement.write_text("replaced", encoding="utf-8")
+    replacement.replace(tmp_path / names[0])
+    assert snapshot()[1] == [names[0]]
 
 
 def test_graph_direction_and_removal(tmp_path):

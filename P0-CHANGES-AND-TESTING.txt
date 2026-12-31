@@ -1,6 +1,6 @@
 Brownfield Starter Kit | Release candidate 2.16.0-rc.4
 Pilot branch codex/brownfield-pilot-rc4. Initial RC4 baseline 4699103. Published ancestor 314e72f.
-Sections 1, 3, 12 and 13 describe this release. Earlier P0 numbers identify historical work.
+Sections 1, 3, 12, 13 and 14 describe this release. Earlier P0 numbers identify historical work.
 See CHANGELOG.md for the development history, rationale, code and tests by release.
 No model, checkout, native reports, credentials or private indexes ship with this candidate.
 
@@ -537,7 +537,8 @@ Time initial migration separately from repeat checks. Fresh artifacts plus
 missing coverage permit analysis with gaps. A stale graph or index must
 still block. Never rerun --stale solely because coverage is missing.
 --readiness and plain --check still expose test gaps. Read-only assessment
-may initialize a derived semantic dependency map in the local index.
+must leave the dependency map untouched, even if it is missing. An explicit
+semantic_index.py build can reconstruct it without re-embedding unchanged text.
 After a small edit, rename, delete and restore, compare ordered document
 IDs, hashes, source locations, vector values, search results and graph edges
 with a clean rebuild on an independent copy. Verify references to removed
@@ -678,9 +679,9 @@ each OS offered to teams. Linux checks alone do not qualify other platforms.
 
 13. Pilot checks for 2.16.0-rc.4
 
-Use the exact source revision recorded with the results. Section 12.1 runs
-the complete Linux suite. The smaller K03 matrix below records native rollout
-results separately. A successful installer check does not qualify the BGE,
+Use the exact source revision recorded with the results. The full matrix runs
+section 12.1 on Linux, Windows and macOS. K03 also includes a quick
+installer-only check for troubleshooting. A successful installer check does not qualify the BGE,
 FAISS or Graphify stack on another operating system.
 
 K01. Review README.md and the installed docs/context-engine/starter-kit
@@ -721,10 +722,17 @@ no application credentials, product data, external services or model cache.
 
 The workflow in .github/workflows/rc4-rollout.yml runs only on pushes to
 codex/brownfield-pilot-rc4. A workbook-only results commit does not trigger
-a second run. The workflow has a separate toolchain step after the rollout
-tests. It installs the locked packages and the default BGE model in a fresh
+a second run. The workflow runs audit/full_matrix.py with Git, Node, Python
+3.12 and PyYAML. It installs the locked packages and the default BGE model in a fresh
 temporary workspace. It then repeats the model, FAISS and Graphify startup
-checks with package and model downloads disabled. No credentials, customer
+checks with package and model downloads disabled. For optional SCIP tests,
+the controller downloads and verifies the pinned schema from section 9 and
+compiles it outside the application environment. The source and installed
+reference suites must have identical case names. The Python audit suite and
+all Node test scripts also run. Failed, missing and skipped cases block the run.
+A simulated link test on a restricted host emits a warning. Verify native
+symlink support on an authorized host before relying on those semantics.
+No credentials, customer
 files, reports or model caches are published by the workflow. Only the public
 fixture logs and counts appear on GitHub. For an isolated network use K04.
 
@@ -751,7 +759,8 @@ For optional SCIP testing, provision the separate descriptor and protobuf
 runtime in section 9. This release distributes no model or package cache.
 
 K05. See RELEASE-NOTES.md and audit/Brownfield-Test-Metrics.xlsx.
-The RC4 tab covers this release. Pilot retains the earlier Linux results from
+RC4 and P0 cover this release. The prior RC4 tab preserves the earlier
+rollout at 8fd0772. Pilot retains the earlier Linux results from
 4699103. Earlier tabs retain
 the RC2 measurements. The Method tab uses the published source equivalents.
 In the full clone from section 1, match the branch tip to HEAD. The final
@@ -764,3 +773,87 @@ the short revisions above resolve to unique ancestors.
   git rev-parse HEAD^
   git diff --name-only HEAD^ HEAD
   python -m pytest -q audit/test_rollout.py -k "guide_revisions or release_identity"
+
+14. RC4 follow-up verification
+
+Compare f076a46 with the tested source recorded on RC4. Commit 64b0005
+changed only the matrix and its runner to collect the native baseline.
+Keep the kit version at 2.16.0-rc.4 and record the commit as well.
+Use the full matrix in K03. Its local entry point for disposable CI hosts
+with Python 3.12, PyYAML, Git, Node and network access is:
+
+  python audit/full_matrix.py
+
+14.1 Refresh safety, service selection and performance
+
+- Run test_refresh_ownership.py. A second process must exit 3 even with a
+  one-hour-old live marker. Kill only a disposable owner. The next writer
+  must recover. Checks never create or repair graphs/semantic/sources.json.
+- In test_manifest_routing.py compare complete IDs with near matches.
+  An explicit registered ID must skip whole-repository scoring. In a full
+  manifest, retain name-only and uncertain descendants for independent
+  review. Briefs can summarize them. Keep scope, required tests and gates.
+- Run the installed tests under both ordinary and redirected output. Check
+  both newline styles, UTF-8 output on a cp1252 pipe and limited symlink
+  permissions. Record any simulated paths separately from native coverage.
+- In test_retrieval.py read the native warm/strict scan count. Test a
+  same-size edit with restored mtime, a rename, unavailable change metadata
+  and a concurrent edit. In test_incremental_corpus.py change only execution
+  scope, then owner, then a source. Check groups_regenerated, embedded_now,
+  index_reused and clean-build parity. Verify corrupt indexes are repaired.
+- In test_dispatch_preflight.py pending questions must stop before source
+  scanning or builder dispatch. Keep independent review prompts unchanged.
+  A handoff receipt is valid only for its role, call and configured limits.
+
+14.2 Repeatable routing comparison
+
+Use one locked environment, the cached default BGE revision and the same
+machine. Run both commands from the updated kit. The detached worktree
+keeps earlier code separate without moving any branch.
+
+  git worktree add --detach ../rc4-before f076a46
+  python audit/routing_trial.py --kit ../rc4-before --repeats 5
+  python audit/routing_trial.py --kit . --repeats 5
+  git worktree remove ../rc4-before
+
+Check that the fixture digest, model revision and query labels match.
+The synthetic trial builds seven Graphify graphs for six services, with
+14 FAISS vectors of 384 dimensions. Of 12 service choices, 8 were correct
+before and 12 after. Four collisions were corrected, all eight controls
+remained correct. Precision and recall at rank one coincide because each
+query has exactly one expected service. The P0 sheet records the measured
+warm median and initial refresh separately. Neither is end-to-end agent
+investigation time. These known regression prompts do not establish
+unseen-story accuracy or expected speed on an application.
+
+14.3 Paired investigation and token measurement
+
+Run identical tasks at one application commit in isolated sessions.
+Freeze gold file labels independently before running either arm. Keep
+provider, model, encoder, budgets and approval rules fixed. Alternate arm
+order. Start the host timer at task receipt and stop it at the final
+investigation answer. Include tool waits and child calls once. Keep setup,
+implementation and validation outside this interval. Reconcile the list
+of all participants and completed calls against the host before marking
+complete. Keep raw evidence below each arm's private folder outside Git.
+
+Use one JSON object per line in before/cases.jsonl and after/cases.jsonl.
+The following illustrates the format only. Replace every value with
+recorded evidence. Elapsed time is a positive integer in milliseconds.
+
+  {"case":"case-1","revision":"APP_COMMIT","run":"unique-session","complete":true,"elapsed_ms":18320,"gold":["a","b"],"selected":["a"],"parent":"parent.jsonl","children":["child.jsonl"]}
+
+For a single agent use an empty children list. Each relative path names a
+distinct private JSONL usage export accepted by benchmark.py usage. Supply
+stable provider call IDs and resolved models. A shared call present in
+parent and child exports counts once. Never infer missing counts from
+text size. Identify validation failures before disclosing aggregate data.
+
+  python kit/tools/context/benchmark.py compare before/cases.jsonl after/cases.jsonl
+
+Review the paired case count, micro precision and recall, token subtotals,
+total tokens, host elapsed time and both savings percentages. Cached and
+reasoning tokens are subsets. A null subset is unknown. Confirm the case
+labels and coverage independently. Synthetic receipts test the arithmetic
+only. Until completed real sessions are available, leave actual savings
+unmeasured. Keep the separate cost and release controls in section 12.

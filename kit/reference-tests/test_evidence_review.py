@@ -89,9 +89,9 @@ def test_current_plan_and_stale_change(tmp_path, check):
     assert result["ok"], result
     assert result["coverage"]["AC-2"] == ["remote/handler:1"]
     assert result["decisions"]["other/candidate"] == "excluded"
-    (tmp_path / "change.md").write_text(PLAN)
+    (tmp_path / "change.md").write_text(PLAN, encoding="utf-8")
     manifest.write_plan_check(tmp_path, result)
-    assert "AC-2 — `remote/handler:1`" in (tmp_path / "change.md").read_text()
+    assert "AC-2 — `remote/handler:1`" in (tmp_path / "change.md").read_text(encoding="utf-8")
     (tmp_path / "remote/handler").write_text("changed()")
     assert "source changed" in str(check(PLAN)["problems"])
 

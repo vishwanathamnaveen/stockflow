@@ -15,7 +15,7 @@ RC4 extends the supervised pilot with native rollout checks for Windows, macOS a
 
 ## Rollout scope
 
-Run section 13 on each target operating system. The lightweight suite checks installation, upgrades, recovery, setup options and test evidence on disposable applications. A separate GitHub Actions step installs the locked toolchain on each host and verifies BGE, FAISS and Graphify again offline. Check both results in the RC4 worksheet. Qualify the team's network, package mirror and application tests in the intended environment before expanding the pilot. The historical DolphinScheduler comparison is separate.
+Run section 13 on each target operating system. The full GitHub Actions matrix runs source, installed, audit and Node checks on each host, including installation, upgrades and recovery. It verifies BGE, FAISS and Graphify again offline. Check the RC4 and P0 worksheets. Section 14 covers repeatable routing trials and the separate private benchmark for real provider usage. Qualify the team's network, package mirror and application tests in the intended environment before expanding the pilot. The historical DolphinScheduler comparison is separate.
 
 ## Installation and recovery
 

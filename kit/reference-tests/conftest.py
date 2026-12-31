@@ -15,10 +15,55 @@ Installed as tools/context/reference-tests/; run with `python -m pytest tools/co
 """
 from __future__ import annotations
 
+import errno
 import sys
+import warnings
 from pathlib import Path
+
+import pytest
 
 _HERE = Path(__file__).resolve()
 sys.path.insert(0, str(_HERE.parents[1]))                     # installed: tools/context/reference-tests -> tools/context
 if not (_HERE.parents[1] / "discover.py").exists():           # kit source: kit/reference-tests -> kit/tools/context
     sys.path.insert(0, str(_HERE.parents[1] / "tools" / "context"))
+
+
+@pytest.fixture
+def make_test_link(monkeypatch):
+    """Exercise real links where permitted, otherwise emulate just the resolved test path."""
+    def create(link, target):
+        target = Path(target).resolve()
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314 and exc.errno not in (errno.EPERM, errno.EACCES):
+                raise
+        warnings.warn("Symlink privilege unavailable. Simulating the path redirect for this test.",
+                      RuntimeWarning, stacklevel=2)
+        # Supply a real local decoy. Without the production path check this would
+        # be read, written or moved, failing the original assertions.
+        if target.is_dir():
+            link.mkdir()
+        else:
+            link.write_text("decoy", encoding="utf-8")
+        resolve, is_link = Path.resolve, Path.is_symlink
+
+        def redirect(path, *args, **kwargs):
+            if path.is_relative_to(link):
+                return target / path.relative_to(link)
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", redirect)
+        monkeypatch.setattr(Path, "is_symlink", lambda p: p == link or is_link(p))
+    return create
+
+
+@pytest.fixture(scope="session")
+def faiss_runtime():
+    """Use the same native loader as installed code, including Apple silicon import order."""
+    import importlib.util
+    import common
+    if importlib.util.find_spec("faiss") is None:
+        pytest.skip("FAISS not installed")
+    return common.load_faiss()

@@ -20,10 +20,10 @@ def test_local_evidence():
     assert idx.rank("ledger entry debit") == focus.Focus(reversed(docs)).rank("ledger entry debit")
 
 
-def test_boundary(tmp_path):
+def test_boundary(tmp_path, make_test_link):
     (tmp_path/"binary").write_bytes(b"x\x00")
     (tmp_path/"plain").write_text("plain")
-    (tmp_path/"escape").symlink_to(__file__)
+    make_test_link(tmp_path/"escape", __file__)
     assert list(focus.corpus(tmp_path,["binary","escape","plain"])) == [("plain","plain")]
 
 

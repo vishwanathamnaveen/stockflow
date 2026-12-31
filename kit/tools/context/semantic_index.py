@@ -224,9 +224,13 @@ def corpus() -> list[dict]:
     Reuse parsed docs only, never test evidence, authorization, or source freshness.
     """
     modules = Path(__file__).parent
-    compiler = [(p.name, content(p)) for p in sorted(modules.glob("*.py"))]
-    docs = Corpus(INDEX_DIR, [1, build_config_hash(), brownfield_config(), list(registry()),
-                              content(ROOT / "config/conventions.yaml"), compiler])
+    # Model, execution scope, risk, owners and search thresholds do not change
+    # the text of source groups. Service-specific inputs are bound below.
+    compiler = [(p.name, content(p)) for p in sorted(modules.glob("*.py"))
+                if p.stem not in {"benchmark", "workflow", "retrieval_metrics", "evaluate", "record_episode"}]
+    cfg = brownfield_config()
+    policy = {key: cfg.get(key) for key in ("business_rules", "layout", "tests", "knowledge_exclude", "config_files")}
+    docs = Corpus(INDEX_DIR, [2, policy, content(ROOT / "config/conventions.yaml"), compiler])
     symbols = {}
     for service in code_targets():
         base = service_dir(service)
@@ -234,8 +238,10 @@ def corpus() -> list[dict]:
         path = base / "graphify-out/graph.json"
         docs.add(f"code:{service}", [service_prefix(service), content(path)], lambda: _code_docs([service]))
         cfg = registry().get(service, {})
-        symbols[service] = fingerprint([source_hashes(base), cfg])
-    all_symbols = fingerprint(symbols)
+        symbols[service] = fingerprint([source_hashes(base),
+                                        {k: v for k, v in cfg.items() if k not in ("owner", "description")},
+                                        service_prefix(service)])
+    all_symbols = fingerprint([list(registry()), symbols])
     docs.add("rules", [all_symbols, [(rel(p), content(p)) for p in business_rule_files()]], _rule_docs)
     graph = load_json(GRAPHS / "service-graph.json")
     callers = {}
@@ -274,7 +280,7 @@ def corpus() -> list[dict]:
                 lookups.setdefault(name, {})[service] = links
     for path, (digest, names) in markdown.items():
         refs = {name: lookups.get(name) for name in names}
-        docs.add(f"doc:{rel(path)}", [digest, refs], lambda: _doc_docs([path], lookups))
+        docs.add(f"doc:{rel(path)}", [digest, refs, list(registry())], lambda: _doc_docs([path], lookups))
     docs.add("services", registry(), _service_docs)
     for service in registry():
         for path in config_files(service):
@@ -494,14 +500,17 @@ def cache_meta(path):
     return meta if isinstance(meta, dict) else {}
 
 
+def _file_sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha1").hexdigest()
+
+
 def cache_damage(meta, directory, records, fingerprint):
     """Verify the three local artifacts in bounded memory without loading the encoder."""
-    import hashlib
     for name, field in [(records, fingerprint), ("index.faiss", "index_sha"), ("vectors.npy", "vectors_sha")]:
         try:
-            with (directory / name).open("rb") as stream:
-                if hashlib.file_digest(stream, "sha1").hexdigest() != meta.get(field):
-                    return name
+            if _file_sha(directory / name) != meta.get(field):
+                return name
         except FileNotFoundError:
             return name
     return None
@@ -542,13 +551,6 @@ def freshness() -> dict:
            "examples": (diff["changed"] + diff["new"] + diff["removed"] + diff["metadata_changed"])[:5]}
     if isinstance(docs, Corpus):
         out.update(groups_reused=docs.reused, groups_regenerated=docs.regenerated)
-        if not stale and docs.regenerated:
-            # Upgrade an existing index without assigning new offsets to differently ordered records.
-            if [d["id"] for d in docs] == list(indexed):
-                try:
-                    docs.save(meta["docs_sha"])
-                except OSError:
-                    pass  # a read-only checkout can still answer a freshness query
     if runtime_changed:
         out["encoder_changed"] = True
     if embed_changed:
@@ -564,8 +566,6 @@ def build(full: bool = False) -> dict:
     whose source disappeared are dropped by enumerating only live inputs when assembling the corpus."""
     import io
 
-    faiss = load_faiss()
-    import numpy as np
     cfg = settings()
     # A process hosting multiple builds must not bind freshly changed symbols
     # against an earlier revision's in-process AST cache.
@@ -580,9 +580,10 @@ def build(full: bool = False) -> dict:
         d["hash"] = d.get("hash") or _text_hash(d["text"])
         d["meta_hash"] = d.get("meta_hash") or _meta_hash(d)
     profile = encoder_profile(cfg["model"])
-    cached: dict[str, np.ndarray] = {}
+    cached = {}
     old_ids: set[str] = set()
     meta_path, vec_path, docs_path = INDEX_DIR / "meta.json", INDEX_DIR / "vectors.npy", INDEX_DIR / "docs.jsonl"
+    reuse_index = False
     if vec_path.exists() and docs_path.exists() and meta_path.exists():
         old_meta = cache_meta(meta_path)
         docs_bytes, vec_bytes = docs_path.read_bytes(), vec_path.read_bytes()
@@ -597,24 +598,36 @@ def build(full: bool = False) -> dict:
         if (not full and trusted and old_meta.get("model") == cfg["model"]
                 and old_meta.get("embed_version", 1) == EMBED_VERSION
                 and old_meta.get("encoder") == profile):
-            old_vectors = np.load(io.BytesIO(vec_bytes))
-            for i, old in enumerate(old_docs):
-                if old.get("hash") and i < len(old_vectors):
-                    cached[old["hash"]] = old_vectors[i]
+            # Stable row order and verified bytes permit metadata-only publication.
+            # Rebuild on reordered rows, a damaged index, or changed text.
+            reuse_index = (len(docs) == len(old_docs) == old_meta.get("documents")
+                           and type(old_meta.get("dim")) is int and old_meta["dim"] > 0
+                           and all(a["hash"] == b.get("hash") for a, b in zip(docs, old_docs))
+                           and (INDEX_DIR / "index.faiss").is_file()
+                           and _file_sha(INDEX_DIR / "index.faiss") == old_meta.get("index_sha"))
+            if not reuse_index:
+                import numpy as np
+                old_vectors = np.load(io.BytesIO(vec_bytes), allow_pickle=False)
+                for i, old in enumerate(old_docs):
+                    if old.get("hash") and i < len(old_vectors):
+                        cached[old["hash"]] = old_vectors[i]
     if not docs:
         raise SystemExit("semantic index: nothing to index (no services, code graphs or documents found). Check that "
                          "config/services.yaml lists the app's services with their real paths, then rerun refresh.py; "
                          "for an unusual layout run /setup-context (docs/LAYOUT-RECIPES.md)")
     from embedding_batches import Batches
-    todo = list({d["hash"]: d for d in docs if d["hash"] not in cached}.values())
+    todo = [] if reuse_index else list({d["hash"]: d for d in docs if d["hash"] not in cached}.values())
     batch_size = cfg.get("batch_size", 32)
     if type(batch_size) != int or not 1 <= batch_size <= 1024:
         raise ValueError("semantic.batch_size must be between 1 and 1024")
     device = cfg.get("build_device", "cpu")
+    if not reuse_index:
+        faiss = load_faiss()
+        import numpy as np
     encoder = None
     if todo:
         encoder = model(cfg["model"]) if device == "cpu" else model(cfg["model"], device=device)
-    profile = checked_profile(cfg["model"], profile, reused=bool(cached))
+    profile = checked_profile(cfg["model"], profile, reused=reuse_index or bool(cached))
     batches = Batches(INDEX_DIR, [cfg["model"], profile, EMBED_VERSION, device, batch_size],
                       cfg.get("checkpoint_windows", 128), resume=not full)
     if todo:
@@ -623,26 +636,34 @@ def build(full: bool = False) -> dict:
             cached[d["hash"]] = np.asarray(vec, dtype="float32")
     if encoder_profile(cfg["model"]) != profile:
         raise IndexInconsistent("model changed during semantic build")
-    vectors = np.asarray([cached[d["hash"]] for d in docs], dtype="float32")
-    index = faiss.IndexFlatIP(vectors.shape[1])   # exact cosine (vectors are normalised); fine below ~1M docs
-    index.add(vectors)
-    index_bytes = faiss.serialize_index(index).tobytes()
-    buf = io.BytesIO()
-    np.save(buf, vectors)
-    vec_bytes = buf.getvalue()
     docs_bytes = "".join(json.dumps(d) + "\n" for d in docs).encode("utf-8")
-    # data files first, meta last: until meta is replaced, readers see the old checksums and retry
-    write_atomic(docs_path, docs_bytes)
-    write_atomic(vec_path, vec_bytes)
-    write_atomic(INDEX_DIR / "index.faiss", index_bytes)
+    if reuse_index:
+        dimension = old_meta["dim"]
+        index_sha = old_meta["index_sha"]
+        if _sha(docs_bytes) != old_meta["docs_sha"]:
+            write_atomic(docs_path, docs_bytes)
+    else:
+        vectors = np.asarray([cached[d["hash"]] for d in docs], dtype="float32")
+        dimension = int(vectors.shape[1])
+        index = faiss.IndexFlatIP(dimension)
+        index.add(vectors)
+        index_bytes = faiss.serialize_index(index).tobytes()
+        index_sha = _sha(index_bytes)
+        buf = io.BytesIO()
+        np.save(buf, vectors)
+        vec_bytes = buf.getvalue()
+        write_atomic(docs_path, docs_bytes)
+        write_atomic(vec_path, vec_bytes)
+        write_atomic(INDEX_DIR / "index.faiss", index_bytes)
+    # Publish metadata last. Readers reject any intermediate mismatched checksums.
     meta = {"model": cfg["model"], "encoder": profile,
-            "embed_version": EMBED_VERSION, "dim": int(vectors.shape[1]), "documents": len(docs),
+            "embed_version": EMBED_VERSION, "dim": dimension, "documents": len(docs),
             "embedded_now": len(todo), "windows_encoded": batches.encoded, "windows_resumed": batches.resumed,
             "duplicate_windows": batches.duplicates, "reused": len(docs) - len(todo), "build_device": device,
             "removed": len(old_ids - {d["id"] for d in docs}),
             "by_type": dict(Counter(d["type"] for d in docs)), "commit": head_commit(), **state,
             "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "docs_sha": _sha(docs_bytes), "vectors_sha": _sha(vec_bytes), "index_sha": _sha(index_bytes)}
+            "docs_sha": _sha(docs_bytes), "vectors_sha": _sha(vec_bytes), "index_sha": index_sha, "index_reused": reuse_index}
     if isinstance(docs, Corpus):
         meta.update(groups_reused=docs.reused, groups_regenerated=docs.regenerated)
         docs.save(meta["docs_sha"])

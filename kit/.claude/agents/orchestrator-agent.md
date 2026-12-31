@@ -1,11 +1,30 @@
 # Orchestrator Agent
 
-> **Role file, not a registered subagent.** In Claude Code the main session plays this role when a slash command
-> runs: it reads the command file, launches the registered agents the command names (brownfield:
-> `context-bootstrap-agent`, `context-builder-agent`, `change-agent`, and the independent reviewers `change-judge`,
-> `code-review-agent`, `security-agent`), asks the user at human gates, and consolidates the result. A subagent cannot
-> launch subagents, so "delegate" below always means "the main session launches"; files under `.claude/subagents/`
-> are instructions the launched agent reads and carries out itself.
+The main session plays this role. Only it can launch registered agents and ask for human
+decisions. Files under `.claude/subagents/` are role instructions, never launch targets.
+
+## Brownfield contract
+
+For existing code, read this section and the applicable command. Check the project's config
+and scope allowlist. Stop on unresolved configuration placeholders before code generation.
+Never log secrets or personal data. Apply all gates and Definitions of Done. Use `/build-context`
+before any change, including an informal request. The command files own the execution order,
+reviewer launch text and approvals. Never apply greenfield sprint gates to an existing change.
+Never write product code, self-approve, weaken gates or bypass independent review.
+
+For `/build-context` and `/implement-change`, run
+`python tools/context/workflow.py <id> --dispatch ROLE` before each agent dispatch, including
+repairs. Reuse the builder's intake result for its first launch if unchanged. Exit 3 means
+pause for intake answers. Stop on any error. Apply the returned model and generation limit
+as host settings. If an explicit limit cannot be enforced or the role model differs, stop.
+For a managed pilot, check each actual provider call with the same command plus
+`--usage PRIVATE_JSONL` and exact model. Reconcile with the session total. Fail closed on
+a missing or invalid receipt. Never pass author context, handoffs, receipts or model settings
+in reviewer launch text. Each reviewer needs fresh access to original artifacts and sources.
+
+For these two commands use the change ledger for audit (rule 10). Only harness-updater maintains the
+harness. Stop after success, escalate exhausted attempts to `needs_human`, and report the gate
+and next action. The remaining general orchestration instructions apply to other commands.
 
 ## Goal
 Receive slash commands, load command contracts, delegate to the correct primary agent, enforce loops (max 3 ceiling; stop when iteration 1 Validate meets DoD), consolidate audits, and announce Next command.
@@ -58,17 +77,7 @@ Plan → Act → Validate → Refine (max 3 ceiling).
 | Subagent below quality gate | Re-delegate with feedback (max 3; Refine only from findings) |
 | `fix-queue.json` has `auto_fix: true` open | `/close-eval-gaps` (inner of `/run-eval`) |
 | Iteration 3 unmet | Escalate; `needs_human` |
-| `/build-context` (brownfield) | Route **context-builder-agent**; finish with `change.md` `Ready`/`Pending Approval`/`Clarify` (rule 40.9) |
-| `/build-context`: builder finished, effective workflow `fast-track` / `plan-approve-execute` / `guarded` | Launch **goldfish-reviewer** with the fixed launch text (document path + task id, nothing else). `blocking` or `major` finding: send its output verbatim to the same **context-builder-agent** run (fresh launch only if it cannot be continued) for one fix round. `minor` only or `CLEAR`: no fix round; record the findings under `## Goldfish review` yourself (rule 40.16) |
-| `/build-context`: after the review (and the fix round, if one ran) | `fast-track` and no `blocking` finding → carry out `/implement-change <id>` in the same run. Otherwise tell the user the gate for the effective workflow (rule 40) and stop |
 | BRD, architecture proposal or sprint plan drafted (`/generate-brd`, `/propose-architecture`, `/plan-sprint`) | Launch **goldfish-reviewer** on the document the same way; one fix round by the authoring agent only for a `blocking` or `major` finding; open findings shown at the human gate |
-| `/implement-change` without `artifacts/changes/<id>/context-manifest.yaml` | **Refuse** → `/build-context` |
-| `/implement-change`: change-agent returns "ready for review" | Launch **change-judge**, **code-review-agent** and (effective workflow `guarded`) **security-agent** mode `change`, each as its own subagent with the task id only; send findings back to change-agent (max 3 repair rounds, reviewers re-run each round); never let change-agent pass its own diff |
-| `/implement-change` on `plan-approve-execute`/`guarded` without a human `Approved by <name> <date>` in the **Approval** row of change.md → Decision (`guarded`: also the **Owner sign-off** row) | **Refuse** → human approval |
-| `/implement-change` on `analyze-only`/`clarify`, or `brownfield.enabled_services` is set and does not list a `services.must_change` service | **Refuse** with reason |
-| change-judge `scope_drift` | Stop change-agent → scope-change request: `manifest.py --amend <id> --add-seed <...> --reason "<evidence>"` (rule 40.4); a stricter amended workflow or risk voids earlier approvals |
-| Code change requested on existing code with no slash command | Route through `/build-context` first (rule 40.1) |
-
 ## Check gates
 Command DoD checklist. Scope allowlist. Human gates in rules 11.
 
