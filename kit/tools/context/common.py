@@ -519,6 +519,29 @@ def load_faiss():
     return faiss
 
 
+def flat_search(index, vector):
+    """Rank every row of the kit's flat inner-product index for one query."""
+    import platform
+    import numpy as np
+    query = np.ascontiguousarray(vector, dtype="float32")
+    if query.shape != (index.d,) or not index.ntotal:
+        raise ValueError("invalid query dimension or empty index")
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return index.search(query[None, :], index.ntotal)
+    # On Apple silicon the pinned Torch + FAISS wheels can abort in the
+    # parallel IndexFlat search region. The single-query FAISS kernel uses
+    # the same resident vectors without starting a second OpenMP runtime.
+    faiss = load_faiss()
+    if not isinstance(index, faiss.IndexFlatIP):
+        raise ValueError("expected an inner-product index")
+    scores = np.empty(index.ntotal, dtype="float32")
+    faiss.fvec_inner_products_ny(faiss.swig_ptr(scores), faiss.swig_ptr(query),
+                                 index.get_xb(), index.d, index.ntotal)
+    # FAISS orders equal scores by descending row ID.
+    ids = np.argsort(scores, kind="stable")[::-1]
+    return scores[ids][None, :], ids[None, :]
+
+
 def file_digest(path: Path) -> str:
     """Raw bytes for binary documents (a CRLF fold would corrupt nothing but means nothing either); normalised text otherwise."""
     return hashlib.md5(path.read_bytes()).hexdigest() if path.suffix.lower() in KB_BINARY_SUFFIXES else normalized_md5(path)

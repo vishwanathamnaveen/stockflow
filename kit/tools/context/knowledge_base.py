@@ -39,7 +39,7 @@ from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (load_faiss, GRAPHS, KB_SUFFIXES, ROOT, brownfield_config, data_digest, file_digest, head_commit,  # noqa: E402
+from common import (flat_search, load_faiss, GRAPHS, KB_SUFFIXES, ROOT, brownfield_config, data_digest, file_digest, head_commit,  # noqa: E402
                     is_generated_output, kb_roots, load_json, rel, write_atomic)
 
 KB_DIR = GRAPHS / "kb"
@@ -401,7 +401,6 @@ def index_info() -> dict:
 def search(query: str, k: int | None = None, expansions: list[str] | None = None, source: str | None = None,
            min_dense: float | None = None) -> list[dict]:
     """Hybrid search; each hit carries its citation (source file + locator) and the full passage text."""
-    import numpy as np
     import semantic_index
     cfg = settings()
     k = k or cfg["top_k"]
@@ -413,7 +412,7 @@ def search(query: str, k: int | None = None, expansions: list[str] | None = None
     dense = [0.0] * len(chunks)
     lexical = [0.0] * len(chunks)
     for q, vec in zip(queries, vectors):
-        scores, ids = index.search(np.asarray([vec], dtype="float32"), len(chunks))
+        scores, ids = flat_search(index, vec)
         for r, (i, v) in enumerate(zip(ids[0], scores[0])):
             fused[int(i)] += 1 / (60 + r)
             dense[int(i)] = max(dense[int(i)], float(v))

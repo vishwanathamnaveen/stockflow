@@ -47,7 +47,7 @@ from common import (load_faiss, COMMON, GRAPHS, code_targets, ROOT, brownfield_c
                     config_entries, config_files, config_key_norm, config_readers,
                     is_business_rule_file, knowledge_excluded, label_for, load_json, registry, rel, route_of,
                     service_dir, service_prefix, source_state, symbol_index, write_atomic)
-from common import inspection, business_rule_files, source_hashes, build_config_hash
+from common import inspection, business_rule_files, source_hashes, build_config_hash, flat_search
 from semantic_corpus import Corpus, content, fingerprint
 from enrich_graph import business_rules, words  # noqa: E402
 
@@ -735,7 +735,7 @@ def search(query: str, k: int | None = None, service: str | None = None, types: 
     lexical = [0.0] * len(docs)
     lexical_rank: dict[int, int] = {}
     for q, vec in zip(queries, vectors):
-        scores, ids = index.search(np.asarray([vec], dtype="float32"), len(docs))
+        scores, ids = flat_search(index, vec)
         qdense = {int(i): float(v) for i, v in zip(ids[0], scores[0])}
         qlex = bm25.scores(q)
         for r, i in enumerate(sorted(qdense, key=qdense.get, reverse=True)):

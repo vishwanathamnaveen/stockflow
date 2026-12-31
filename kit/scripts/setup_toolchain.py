@@ -91,13 +91,18 @@ except Exception as exc:
 
 SMOKE = r"""
 import sys
+sys.path.insert(0, sys.argv[2])
+from common import load_faiss, flat_search
 import torch
-import faiss
+faiss = load_faiss()
 from sentence_transformers import SentenceTransformer
 vectors = SentenceTransformer(sys.argv[1], device="cpu", local_files_only=True).encode(
     ["cancel an order", "reject a price below cost"], normalize_embeddings=True)
 index = faiss.IndexFlatIP(vectors.shape[1])
 index.add(vectors)
+scores, ids = flat_search(index, vectors[0])
+if ids.tolist() != [[0, 1]] or abs(float(scores[0, 0]) - 1) > 0.001:
+    raise RuntimeError("FAISS search failed the embedding round trip")
 print(f"embedding dim {vectors.shape[1]}, faiss ntotal {index.ntotal}")
 """
 
@@ -527,7 +532,7 @@ def ensure_model(python: Path, name: str, offline: bool) -> None:
 
 
 def smoke(python: Path, name: str) -> None:
-    out = run([python, "-c", SMOKE, name], env={"HF_HUB_OFFLINE": "1"}, capture=True)
+    out = run([python, "-c", SMOKE, name, ROOT / "tools/context"], env={"HF_HUB_OFFLINE": "1"}, capture=True)
     if out.returncode:
         status = f"signal {-out.returncode}" if out.returncode < 0 else f"exit {out.returncode}"
         raise Failed(f"offline embedding smoke failed ({status}):\n" + out.stderr.strip()[-600:])
