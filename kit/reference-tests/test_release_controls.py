@@ -7,6 +7,7 @@ import sys
 
 import pytest
 import common
+import coverage_formats
 import git_inventory
 import refresh
 
@@ -14,6 +15,45 @@ HERE = Path(__file__).resolve()
 APP = next(p for p in HERE.parents if (p / "scripts/run_tests.py").exists())
 sys.path.insert(0, str(APP / "scripts"))
 import run_tests as runner  # noqa: E402
+
+
+def test_report_globs_treat_service_directory_as_literal(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    service = tmp_path / "service [A]"
+    for folder in (service, tmp_path / "service A"):
+        (folder / "reports").mkdir(parents=True)
+        (folder / "reports/result.xml").write_text("<testsuite/>")
+    assert list(runner.report_files(service, "reports/*.xml")) == [service / "reports/result.xml"]
+    assert not runner.report_files(service, "reports/*.info")
+    with pytest.raises(ValueError, match="within the checkout"):
+        runner.report_files(service, "../../reports/*.xml")
+
+
+@pytest.mark.parametrize("command,expected", [
+    ('"./test tools/run" --root "a/b"', '".\\test tools\\run" --root "a/b"'),
+    ("bin/run\t--root=a/b", "bin\\run\t--root=a/b"),
+])
+def test_windows_launcher_leaves_arguments_unchanged(command, expected):
+    assert runner.shell_command(command, windows=True) == expected
+    assert runner.shell_command(command, windows=False) == command
+
+
+@pytest.mark.parametrize("reported", [r"C:\work\CAFÉ\MAIN.py", "/build/cafe\u0301/main.py"])
+def test_coverage_maps_native_paths_to_original_source_spelling(tmp_path, reported):
+    sources = [tmp_path / "other/main.py", tmp_path / "caf\u00e9/main.py"]
+    report = tmp_path / "coverage.json"
+    report.write_text(json.dumps({"files": {reported: {"executed_lines": [2]}}}))
+    data = coverage_formats.convert("coverage-py", report, tmp_path, sources)
+    assert data["files"] == {"caf\u00e9/main.py": {"executed_lines": [2]}}
+
+
+def test_unmatched_or_ambiguous_coverage_is_not_suite_evidence(tmp_path):
+    sources = [tmp_path / "first/main.py", tmp_path / "second/main.py"]
+    report = tmp_path / "coverage.json"
+    paths = ["main.py", r"D:\work\missing.py"]
+    report.write_text(json.dumps({"files": {p: {"executed_lines": [1]} for p in paths}}))
+    data = coverage_formats.convert("coverage-py", report, tmp_path, sources)
+    assert not data["files"] and data["meta"]["unmatched"] == paths
 
 
 def test_mixed_suite_and_old_reports_cannot_pass(tmp_path, monkeypatch):
@@ -149,7 +189,7 @@ def test_edit_during_final_validation_retries_before_snapshot(tmp_path, monkeypa
         assert len(writes) == 1 and writes[0]["source_state_digest"] == common.data_digest(hashes())
 
 
-def test_offline_inventory_binds_model_pin_wheels_and_licenses(tmp_path, monkeypatch):
+def test_offline_inventory_binds_model_pin_wheels_and_licenses(tmp_path, monkeypatch, capsys):
     import zipfile
     import setup_toolchain as setup
     lock = tmp_path / "lock"
@@ -164,8 +204,15 @@ def test_offline_inventory_binds_model_pin_wheels_and_licenses(tmp_path, monkeyp
     wheel = tmp_path / "example-1.0-py3-none-any.whl"
     wheel.write_bytes(b"test")
     licenses = tmp_path / "licenses.json"
-    licenses.write_text(json.dumps({"example":"MIT", model:"Apache-2.0"}))
+    licenses.write_text(json.dumps({"example":"MIT", model:"Apache-2.0"}), encoding="utf-8-sig")
     first = setup.bundle_inventory(tmp_path,model)
+    # A Windows-generated license file can include a BOM. Aliased parent paths (e.g. macOS /tmp)
+    # should produce the same inventory as the canonical wheelhouse.
+    child = tmp_path / "directory with spaces"
+    child.mkdir()
+    monkeypatch.setattr(sys, "argv", ["setup", "--bundle", str(child / ".."), "--inventory", "--model", model])
+    assert setup.main() == 0
+    assert json.loads(capsys.readouterr().out) == first
     wheel.write_bytes(b"edited")
     assert first["digest"] != setup.bundle_inventory(tmp_path,model)["digest"]
     licenses.write_text("{}")

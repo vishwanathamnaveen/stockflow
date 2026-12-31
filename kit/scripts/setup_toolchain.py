@@ -118,6 +118,9 @@ def run(cmd: list, env: dict | None = None, capture: bool = False,
         cwd: Path | None = None) -> subprocess.CompletedProcess:
     full = {**os.environ, **(env or {})}
     full.setdefault("PYTHONUTF8", "1")
+    if capture:
+        # Match the pipe decoder even when the parent shell pins a legacy code page.
+        full["PYTHONIOENCODING"] = "utf-8"
     full.setdefault("PIP_DISABLE_PIP_VERSION_CHECK", "1")
     # utf-8 + replace: without them Windows decodes captured output with the ANSI code page (cp1252) and a UTF-8 byte
     # from pip / uv / huggingface crashes the reader thread, silently dropping that output
@@ -130,10 +133,19 @@ def model_name(override: str | None) -> str:
     if override:
         return override
     if CONFIG.exists():
-        match = re.search(r"^\s+semantic:[^\n]*\n(?:[ \t]+[^\n]*\n|\s*\n)*?[ \t]+model:\s*['\"]?([^\s'\"#]+)",
-                          CONFIG.read_text(encoding="utf-8"), re.MULTILINE)
+        match = re.search(r"^([ \t]+)semantic:.*\n(?:[ \t]*\n|\1[ \t]+\S.*\n)*?\1[ \t]+model:[ \t]*(.*)",
+                          CONFIG.read_text(encoding="utf-8-sig"), re.MULTILINE)
         if match:
-            return match.group(1)
+            # One-line model IDs and local paths can contain spaces, quotes and '#' characters.
+            value = match.group(2).strip()
+            if value.startswith('"'):
+                return json.JSONDecoder().raw_decode(value)[0]
+            if value.startswith("'"):
+                quoted = re.match(r"'((?:''|[^'])*)'", value)
+                if not quoted:
+                    raise Failed("Invalid quoted semantic.model path in .claude/config.yaml")
+                return quoted.group(1).replace("''", "'")
+            return re.split(r"\s+#", value, maxsplit=1)[0].strip() or DEFAULT_MODEL
     return DEFAULT_MODEL
 
 
@@ -212,8 +224,13 @@ def long_paths_enabled() -> bool:
         return False
 
 
+def windows_length(path: Path) -> int:
+    """Windows counts UTF-16 code units, including two for each supplementary character."""
+    return len(str(path).encode("utf-16-le", "surrogatepass")) // 2
+
+
 def too_long(venv: Path) -> bool:
-    return not long_paths_enabled() and len(str(venv)) > MAX_PATH - VENV_DEPTH
+    return not long_paths_enabled() and windows_length(venv) > MAX_PATH - VENV_DEPTH
 
 
 def short_venv() -> Path:
@@ -226,32 +243,30 @@ def choose_venv(requested: Path | None) -> Path:
     """The environment to use. Windows without long paths cannot import from files whose full path exceeds 260
     characters, and torch puts files VENV_DEPTH characters below the venv: a default .venv-context under a deep
     repo path therefore moves to short_venv(); an explicit --venv that is too long fails before anything installs."""
-    if requested is not None:
-        venv = requested if requested.is_absolute() else Path.cwd() / requested
-        if too_long(venv) and not env_python(venv).exists():
-            raise Failed(f"--venv {venv} is {len(str(venv))} characters; with Windows long paths off it must be at "
-                         f"most {MAX_PATH - VENV_DEPTH} (packages sit up to {VENV_DEPTH} characters below it). Pass a "
-                         "shorter --venv, or enable long paths (admin PowerShell, then sign in again): "
-                         + ENABLE_LONG_PATHS)
-        return venv
     local = ROOT / ".venv-context"
-    if env_python(local).exists() or not too_long(local):
+    if requested is None and (env_python(local).exists() or not too_long(local)):
         return local
-    venv = short_venv()
-    say("venv", f"{local} is {len(str(local))} characters and Windows long paths are off: using {venv} instead "
-                f"(or enable long paths, admin PowerShell: {ENABLE_LONG_PATHS})")
+    venv = short_venv() if requested is None else requested.absolute()
+    if too_long(venv) and not env_python(venv).exists():
+        raise Failed(f"--venv {venv} is {windows_length(venv)} UTF-16 units; with Windows long paths off it must be at "
+                     f"most {MAX_PATH - VENV_DEPTH} (packages sit up to {VENV_DEPTH} characters below it). Pass a "
+                     "shorter --venv, or enable long paths (admin PowerShell, then sign in again): "
+                     + ENABLE_LONG_PATHS)
+    if requested is None:
+        say("venv", f"{local} is {windows_length(local)} UTF-16 units and Windows long paths are off: using {venv} "
+                    f"instead (or enable long paths, admin PowerShell: {ENABLE_LONG_PATHS})")
     return venv
 
 
 def check_repo_path() -> None:
-    if os.name == "nt" and not long_paths_enabled() and len(str(ROOT)) > REPO_PATH_LIMIT:
-        say("paths", f"WARNING: the repo path is {len(str(ROOT))} characters and Windows long paths are off: graphify "
+    if os.name == "nt" and not long_paths_enabled() and windows_length(ROOT) > REPO_PATH_LIMIT:
+        say("paths", f"WARNING: the repo path is {windows_length(ROOT)} UTF-16 units and Windows long paths are off: graphify "
                      f"cache files will fail later (keep it under {REPO_PATH_LIMIT}, e.g. C:\\src\\<repo>, or enable "
                      f"long paths: {ENABLE_LONG_PATHS})")
 
 
 def pip_settings() -> dict[str, str]:
-    """pip.ini / pip.conf values (`pip config list`), e.g. {"index-url": ...}; global overrides install."""
+    """pip.ini / pip.conf values for pip install. Command-specific settings override global ones."""
     out = run([sys.executable, "-m", "pip", "config", "list"], capture=True)
     found: dict[str, dict[str, str]] = {"install": {}, "global": {}}
     for line in out.stdout.splitlines() if out.returncode == 0 else []:
@@ -259,10 +274,11 @@ def pip_settings() -> dict[str, str]:
         section, _, name = key.partition(".")
         if section in found and value:
             try:
-                found[section][name] = " ".join(str(ast.literal_eval(value)).split())
+                setting = str(ast.literal_eval(value)).strip()
+                found[section][name] = " ".join(setting.split()) if name == "extra-index-url" else setting
             except (ValueError, SyntaxError):
                 pass
-    return {**found["install"], **found["global"]}
+    return {**found["global"], **found["install"]}
 
 
 def combined_bundle(cert: str) -> str | None:
@@ -534,7 +550,7 @@ def bundle_inventory(folder: Path, model: str):
         raise Failed("bundle needs an organization/model identifier")
     pins = lock_pins()
     files = {"model.zip":sha(folder/"model.zip"), "licenses.json":sha(folder/"licenses.json")}
-    licenses = json.loads((folder/"licenses.json").read_text(encoding="utf-8"))
+    licenses = json.loads((folder/"licenses.json").read_text(encoding="utf-8-sig"))
     with zipfile.ZipFile(folder / "model.zip") as archive:
         prefix = repo_folder(model) + "/"
         members = archive.namelist()
@@ -552,7 +568,7 @@ def bundle_inventory(folder: Path, model: str):
             raise Failed(f"unexpected, duplicate or unpinned wheel {path.name}")
         seen[name] = parts[1]
         files[path.name] = sha(path)
-    required = {normalise(l.split("==")[0].split("[")[0]) for l in REQUIREMENTS.read_text().splitlines()
+    required = {normalise(l.split("==")[0].split("[")[0]) for l in REQUIREMENTS.read_text(encoding="utf-8").splitlines()
                 if "==" in l and not l.lstrip().startswith("#")}
     if not required.issubset(seen):
         raise Failed("missing required wheels: " + ", ".join(sorted(required - seen.keys())))
@@ -607,10 +623,13 @@ def main() -> int:
         print(f"missing {REQUIREMENTS.relative_to(ROOT)} or {LOCK.relative_to(ROOT)}: rerun the starter kit's "
               "install.py <repo> --apply", file=sys.stderr)
         return 2
-    name = model_name(args.model)
     try:
+        name = model_name(args.model)
         if args.bundle:
-            args.bundle = args.bundle.absolute()
+            # Canonicalize parent aliases (e.g. macOS /tmp) before verifying each bundle file.
+            if args.bundle.is_symlink():
+                raise Failed("bundle directory must not be a symlink")
+            args.bundle = args.bundle.resolve(strict=True)
             inventory = bundle_inventory(args.bundle, name)
             if args.inventory:
                 print(json.dumps(inventory, indent=2))
@@ -667,4 +686,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

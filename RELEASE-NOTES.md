@@ -1,28 +1,18 @@
-# Brownfield starter kit 2.16.0-rc.4
+# Brownfield starter kit 2.16.0-rc.5
 
-**Scope** · Supervised pilot on Linux x86-64 with Python 3.12. This is a source release. The application keeps its own build system, test runner, service ownership and approval process.
+RC5 extends the supervised pilot with native rollout checks for Windows, macOS and Linux. Use the [testing guide](P0-CHANGES-AND-TESTING.txt) and [test results](audit/Brownfield-Test-Metrics.xlsx) to check each platform separately. The [dependency inventory](audit/PILOT-INVENTORY.md) covers the earlier Linux verification of the same lock.
 
-[Testing guide](P0-CHANGES-AND-TESTING.txt) · [Test results](audit/Brownfield-Test-Metrics.xlsx) · [Dependency inventory](audit/PILOT-INVENTORY.md)
+## Changes since RC4
 
-## Changes since RC3
+- **Installer and recovery** — Preserve the original line endings and local instructions around the managed section. Leave unfamiliar dashboard settings untouched. Redirected output tolerates checkout names outside the active code page. The installation stamp uses a consistent file order across systems.
+- **Toolchain** — Preserve spaces and Unicode characters in local model and certificate paths. Check the Windows fallback environment path using UTF-16 units. Allow a wheelhouse beneath a directory alias while still rejecting linked bundles or files.
+- **Test reports** — Resolve report globs relative to the actual service folder, including names with square brackets. Keep arguments intact when converting the Windows executable path. Match Windows drive paths and equivalent Unicode spellings of coverage paths. Review any unmatched or ambiguous reports before accepting coverage.
+- **Release checks** — The existing upgrade and recovery drill now runs automatically for six pinned predecessors through RC4. The test requires a full clone. A restore that encounters a conflicting edit must stop for that specific reason.
 
-- **K03 — Application configuration.** The installer uses one plan for preview and apply. It drafts fresh layout files and preserves existing `config/services.yaml` and `.claude/config.yaml` byte for byte, including during upgrades. Review the draft before merging changes into an existing configuration.
-- **K02 — Community names.** Graph builds retain hand-edited names by group membership. Explicit names in `config/communities.yaml` take priority. A changed group triggers a review warning and keeps the old name in local recovery storage. If the kit cannot verify a hand edit, it stops before extraction. Follow the [recovery instructions](docs/01-SETUP.md#clean-checkout-and-ci) before retrying.
-- **K05 — Reproducible upgrade checks.** The guide and workbook use the published revisions. The rollout suite checks that each abbreviated kit revision in the guide identifies a unique commit in the checkout's history. Use a full clone.
+## Rollout scope
 
-## Verification on Linux
-
-| Check | Result |
-|---|---|
-| Source, clean install and explicit local model | 445 of 445 reference tests passed in each run with Node and the optional SCIP descriptor. |
-| Python audit | 23 of 23 passed, including 16 rollout cases. |
-| Node and historical replay | All three Node checks and the archived qualification replay passed. |
-| Upgrades | All five upgrades from 2.15.0, incremental retrieval and RC1 through RC3 passed. Each rejected a conflicting restore and recovered the original files after reconciliation. |
-| Graphify | The same manual label survived an incremental build, a full rebuild and another incremental build. |
-| Offline installation | A new environment passed the dependency and import checks. BGE produced two 384-dimensional vectors for FAISS. Graphify started, and the installer rejected an incorrect digest before creating the environment. |
-
-The Pilot tab records the RC4 measurements. Earlier DolphinScheduler data describes that application only. The synthetic checks do not establish productivity or authorize deployment. Windows and macOS require native runs before a support claim. Model files, dependency caches, application checkouts and private evidence remain outside the release.
+Run section 13 on each target operating system. The lightweight suite checks installation, upgrades, recovery, setup options and test evidence on disposable applications. It does not install the full model stack. Qualify the locked dependency set, local BGE model, FAISS, Graphify and application tests in the intended environment before expanding the pilot. The historical DolphinScheduler comparison is separate.
 
 ## Installation and recovery
 
-Follow sections 1 and 3 of the testing guide. Preview the installation and use a new private backup directory for each application. Review detected owners and test commands before running them. For recovery, preview the restore using the same installer and backup. Resolve later edits independently before applying the restore. Section 12.6 covers rollback.
+Follow sections 1 and 3 of the guide. Preview the installation and use a new private backup directory outside each application. Review the discovered owners, registry and commands. For recovery, preview the restore with the same installer and backup, reconcile later edits and follow section 12.6.

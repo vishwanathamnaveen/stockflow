@@ -11,6 +11,10 @@ needed, and every change ends with a scorecard.
                              + fresh review    (none on fast-track: the run goes straight on)
 ```
 
+For **2.16.0-rc.5**, see the [release notes](RELEASE-NOTES.md) and
+[testing guide](P0-CHANGES-AND-TESTING.txt). Section 13 covers Windows, macOS and Linux rollout checks.
+Check the **RC5** sheet in [the results workbook](audit/Brownfield-Test-Metrics.xlsx) for the platforms tested.
+
 ## 1. What you need
 
 | Need | Notes |

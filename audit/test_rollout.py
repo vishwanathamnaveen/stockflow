@@ -1,5 +1,5 @@
 """Installer tests run only on temporary isolated applications."""
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import hashlib
 import importlib.util
 import json
@@ -37,6 +37,92 @@ def test_guide_revisions_resolve_in_release_history():
 def snapshot(folder):
     return {p.relative_to(folder): hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.rglob("*")
             if p.is_file() and ".git" not in p.parts}
+
+
+def test_non_ascii_checkout_with_redirected_console(tmp_path):
+    app = tmp_path / "client 漢字"
+    app.mkdir()
+    backup = tmp_path / "backup"
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252:strict"}
+    for args in (["--backup", backup], ["--backup", backup, "--apply"], ["--restore", backup, "--apply"]):
+        proc = subprocess.run([sys.executable, kit.HERE / "install.py", app, *args],
+                              env=env, capture_output=True)
+        assert proc.returncode == 0, proc.stderr
+    assert not snapshot(app)
+
+
+@pytest.mark.parametrize("eol", [b"\r\n", b"\n"], ids=["crlf", "lf"])
+def test_preserve_application_newlines(tmp_path, monkeypatch, eol):
+    app = tmp_path / "client"
+    app.mkdir()
+    prefix = eol.join([b"# Client", b"local rules", b"", b"", b""])
+    for name in ("CLAUDE.md", ".gitignore"):
+        (app / name).write_bytes(prefix)
+    monkeypatch.setattr(sys, "argv", ["install", str(app), "--apply"])
+    assert kit.main() == 0
+    for name in ("CLAUDE.md", ".gitignore"):
+        data = (app / name).read_bytes()
+        assert data.startswith(prefix)
+        assert b"\n" not in data.replace(eol, b"") and b"\r" not in data.replace(eol, b"")
+
+    instructions = app / "CLAUDE.md"
+    next_section = eol.join([b"## More local rules", b"Leave unchanged.", b""])
+    instructions.write_bytes(prefix + kit.CLAUDE_MARKER.encode() + eol + b"old" + eol + next_section)
+    before = snapshot(app)
+    backup = tmp_path / "backup"
+    monkeypatch.setattr(sys, "argv", ["install", str(app), "--apply", "--upgrade", "--backup", str(backup)])
+    assert kit.main() == 0
+    data = instructions.read_bytes()
+    assert data.startswith(prefix) and data.endswith(next_section) and b"old" + eol not in data
+    kit.restore(app, backup, True)
+    assert snapshot(app) == before
+
+
+def test_stamp_order_is_independent_of_checkout_platform(tmp_path):
+    # Exercise the Windows case-folded sort even on the Linux runner.
+    class WindowsOrder(type(tmp_path)):
+        def __lt__(self, other):
+            return PureWindowsPath(self) < PureWindowsPath(other)
+
+    for name in ("a.txt", "Z.txt"):
+        (tmp_path / name).touch()
+    assert [file.name for file in kit.files_under(WindowsOrder(tmp_path))] == ["Z.txt", "a.txt"]
+
+
+@pytest.mark.parametrize("intro", [
+    f'Read the section called "{kit.CLAUDE_MARKER}".\n',
+    f"{kit.CLAUDE_MARKER}\nold kit instructions\n\n# Client policy\n",
+], ids=["inline-marker", "next-top-heading"])
+def test_upgrade_preserves_client_markdown(tmp_path, intro):
+    dst = tmp_path / "CLAUDE.md"
+    original = intro + "Keep this instruction.\n"
+    dst.write_text(original, encoding="utf-8")
+    plan = kit.Plan(tmp_path, apply=True, upgrade=True)
+    kit.install_claude_md(plan)
+    data = dst.read_text(encoding="utf-8")
+    if intro.startswith(kit.CLAUDE_MARKER):
+        assert data.endswith("# Client policy\nKeep this instruction.\n")
+        assert "old kit instructions" not in data
+    else:
+        assert data.startswith(original)
+    assert data.splitlines().count(kit.CLAUDE_MARKER) == 1
+    kit.install_claude_md(plan)
+    assert dst.read_text(encoding="utf-8") == data
+
+
+@pytest.mark.parametrize("value", [[], {"hooks": None}, {"hooks": {"Stop": {}}},
+                                  {"hooks": {"Stop": None}}, {"hooks": {"Stop": [None]}}])
+def test_keep_unrecognized_settings(tmp_path, monkeypatch, value):
+    monkeypatch.setattr(shutil, "which", lambda _: "node")
+    path = tmp_path / ".claude/settings.json"
+    path.parent.mkdir()
+    data = json.dumps(value).encode()
+    path.write_bytes(data)
+    for apply in (False, True):
+        plan = kit.Plan(tmp_path, apply, upgrade=True)
+        kit.install_settings(plan)
+        assert plan.rows[0][0].startswith("keep")
+        assert path.read_bytes() == data
 
 
 def test_interrupted_upgrade_can_resume_rollback(tmp_path, monkeypatch):
@@ -159,9 +245,9 @@ def test_layout_preview_matches_install(tmp_path, monkeypatch, capsys, registry,
             assert [line.strip().removesuffix(name).strip() for line in output.splitlines()
                     if line.endswith("  " + name)] == [action]
     if auto:
-        assert "    path: pricing" in (app / "config/services.yaml").read_text()
+        assert "    path: pricing" in (app / "config/services.yaml").read_text(encoding="utf-8")
         if config is None:
-            assert 'services_root: "."' in (app / ".claude/config.yaml").read_text()
+            assert 'services_root: "."' in (app / ".claude/config.yaml").read_text(encoding="utf-8")
     elif config is None:
         assert (app / ".claude/config.yaml").read_bytes() == (kit.KIT / ".claude/config.yaml").read_bytes()
         if registry is None:

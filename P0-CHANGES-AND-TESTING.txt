@@ -1,19 +1,19 @@
-Brownfield Starter Kit | Release candidate 2.16.0-rc.4
-Pilot branch codex/brownfield-pilot-rc4. Previous release 8925035. Published ancestor 314e72f.
+Brownfield Starter Kit | Release candidate 2.16.0-rc.5
+Pilot branch codex/brownfield-pilot-rc5. Previous release 4699103. Published ancestor 314e72f.
 Sections 1, 3, 12 and 13 describe this release. Earlier P0 numbers identify historical work.
 No model, checkout, native reports, credentials or private indexes ship with this candidate.
 
 1. Get the tested code
 
-  git clone --branch codex/brownfield-pilot-rc4 https://github.com/vishwanathamnaveen/stockflow.git stockflow
+  git clone --branch codex/brownfield-pilot-rc5 https://github.com/vishwanathamnaveen/stockflow.git stockflow
   cd stockflow
   git status --short --branch
   git rev-parse HEAD
   git fsck --full
-  git diff --stat 8925035 HEAD
+  git diff --stat 4699103 HEAD
 
 For offline transfer, create a bundle from a verified full clone with
-git bundle create ../Brownfield-2.16.0-rc.4.bundle refs/heads/codex/brownfield-pilot-rc4
+git bundle create ../Brownfield-2.16.0-rc.5.bundle refs/heads/codex/brownfield-pilot-rc5
 and use its path in place of the URL. Verify the commit against the release record.
 The earlier incremental-retrieval branch alone omits these candidate changes.
 Use a new checkout. Do not overlay the kit source tree onto an application.
@@ -470,9 +470,9 @@ checkouts at the same revision, the same model and comparable warm caches.
 Report focus, review scope and final edit predictions separately. Aggregate
 model usage across all measured calls and report embedding usage separately.
 
-12. Release qualification for 2.16.0-rc.4
+12. Release qualification for 2.16.0-rc.5
 
-Use disposable, independent copies. Compare 8925035 with this candidate on
+Use disposable, independent copies. Compare 4699103 with this candidate on
 the same hardware, revision, dependencies and approved model. Record the
 interpreter, OS, CPU, weights, loader, package versions, tool versions,
 configuration, run order and cache state. Keep the exact request and
@@ -485,7 +485,9 @@ From the kit root, activate the tested Python 3.12 environment. Enable Node
 and the optional descriptor in section 9 to cover both optional tests.
 Write reports to a separate private directory. Use the published revisions
 for 2.15.0 (4dfcefa), incremental retrieval (314e72f), RC1 (ab17ec9),
-RC2 (3cd4ac9) and RC3 (8925035). The RC3 source commit is d0bb6a3.
+RC2 (3cd4ac9), RC3 (8925035) and RC4 (4699103). The audit suite runs all six
+upgrade and restore drills using temporary detached worktrees. Run it in a
+disposable clone. The drills execute only pinned ancestor installers.
 Use a full clone for the history check. From the kit root in a POSIX shell,
 set REPORTS to a new absolute path outside both the kit and application.
 
@@ -496,13 +498,6 @@ set REPORTS to a new absolute path outside both the kit and application.
   node audit/lifecycle.test.cjs
   node audit/pilot.test.cjs
   python audit/qualification/check.py
-  for rev in 4dfcefa 314e72f ab17ec9 3cd4ac9 8925035
-  do
-    git merge-base --is-ancestor "$rev" HEAD || exit 1
-    git worktree add --detach "$REPORTS/prior-$rev" "$rev" || exit 1
-    python audit/upgrade_check.py "$REPORTS/prior-$rev" || exit 1
-    git worktree remove "$REPORTS/prior-$rev" || exit 1
-  done
 
 The qualification script above checks archived records. Reproduce on the
 target repository separately. Audit tests exercise temporary local Git
@@ -676,12 +671,12 @@ resolve conflicting edits separately and retry after an interrupted restore.
 Verify original file hashes and native tests. Run the platform matrix on
 each OS offered to teams. Linux checks alone do not qualify other platforms.
 
-13. Pilot checks for 2.16.0-rc.4
+13. Pilot checks for 2.16.0-rc.5
 
-Linux x86-64, CPython 3.12.16, 1 January 2027. The source and both installed
-copies each passed 445 of 445 tests. The audit passed 23 of 23, including
-16 rollout tests. The three Node scripts, archived replay and five upgrade
-and restore runs passed. The Pilot tab contains the measured times.
+Use the exact source revision recorded with the results. Section 12.1 runs
+the complete Linux suite. The smaller K03 matrix below records native rollout
+results separately. A successful installer check does not qualify the BGE,
+FAISS or Graphify stack on another operating system.
 
 K01. Review README.md and the installed docs/context-engine/starter-kit
 guides. Use --check --analysis for analysis, --check --task TASK for a
@@ -705,23 +700,28 @@ membership and verify a different group cannot inherit the edited label.
 Keep shared names in config/communities.yaml. Never use a synthetic smoke as
 pilot approval.
 
-K03. Run these checks on each candidate operating system. From a clean
-kit clone, use a new Python 3.12 environment and Git. The rollout tests
-use the standard library and pytest. No product runtime is required.
+K03. Run from a full clone in a fresh Python 3.12 environment with Git and
+Node available. These commands work in PowerShell and POSIX shells. Choose
+a private report location outside the source. For the commands below, use
+an empty parent directory for the clone.
 
-  python -m pip install -c kit/scaffold/constraints-context.txt pytest
-  python -m pytest -q audit/test_rollout.py --junitxml=rollout.xml
-  python -m pytest -q audit/test_rollout.py -k "layout_preview or guide_revisions"
+  python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt pytest PyYAML
+  python -m pytest -v --tb=short --junitxml=../rollout.xml audit/test_rollout.py audit/test_upgrades.py kit/reference-tests/test_release_controls.py kit/reference-tests/test_toolchain_portability.py
+
+Use a full clone so Git can resolve each predecessor. A skipped, failed or
+missing case means the platform has not passed. Check the OS, architecture,
+Python version and tested source SHA before accepting a result. These checks
+use synthetic apps, local test reports and the existing installer. They need
+no application credentials, product data, external services or model cache.
 
 Test with a pre-existing registry containing an application host and an empty
 services map. Also try an unrelated mapping and a customized .claude/config.yaml.
 Compare the preview with the applied files. Check their original bytes after
 installation and upgrade, then verify drafts in a clean application.
-Run the upgrade loop in 12.1. Record the OS,
-interpreter, commit and report for each run. Verify that a changed file
+Check all six upgrade results in the JUnit report. Verify that a changed file
 blocks restore and that a clean restore reproduces the original hashes.
 Use section 12.6 for recovery. Linux evidence does not cover Windows or
-macOS. The workbook lists outstanding platform runs separately.
+macOS. See the RC5 worksheet for evidence and limits.
 
 K04. See audit/PILOT-INVENTORY.md for the offline dependency resolution
 test and license declarations. Verify the model revision and the complete
@@ -737,14 +737,14 @@ For optional SCIP testing, provision the separate descriptor and protobuf
 runtime in section 9. This release distributes no model or package cache.
 
 K05. See RELEASE-NOTES.md and audit/Brownfield-Test-Metrics.xlsx.
-The Pilot tab records the RC4 results. The original benchmark tabs retain
+The RC5 tab covers this release. Pilot retains the RC4 results. Earlier tabs retain
 the RC2 measurements. The Method tab uses the published source equivalents.
 In the full clone from section 1, match the branch tip to HEAD. The final
-commit adds the test workbook to its tested parent. Verify the parent and
-confirm that only the workbook changed. The guide history test checks that
+commit adds the test workbook to its tested parent. Verify that only
+the workbook changed. The guide history test checks that
 the short revisions above resolve to unique ancestors.
 
-  git ls-remote --heads origin refs/heads/codex/brownfield-pilot-rc4
+  git ls-remote --heads origin refs/heads/codex/brownfield-pilot-rc5
   git rev-parse HEAD
   git rev-parse HEAD^
   git diff --name-only HEAD^ HEAD

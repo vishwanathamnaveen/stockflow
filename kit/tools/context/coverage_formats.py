@@ -26,9 +26,10 @@ from __future__ import annotations
 import json
 import re
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 FORMATS = ("coverage-py", "jacoco", "cobertura", "lcov", "go", "istanbul")
 
@@ -38,21 +39,33 @@ class Resolver:
 
     def __init__(self, service_dir: Path, sources: list[Path]):
         self.by_name: dict[str, list[str]] = defaultdict(list)
+        base = service_dir.resolve()
         for p in sources:
-            r = p.resolve().relative_to(service_dir.resolve()).as_posix()
-            self.by_name[Path(r).name].append(r)
+            r = p.resolve().relative_to(base)
+            self.by_name[unicodedata.normalize("NFC", r.name).lower()].append(r.as_posix())
 
     def __call__(self, reported: str) -> str | None:
+        # Match Windows report paths and macOS decomposed names without rewriting the source's spelling.
+        windows = sys.platform == "win32" or "\\" in reported or bool(PureWindowsPath(reported).drive)
         reported = reported.replace("\\", "/")
-        cands = self.by_name.get(Path(reported).name, [])
-        best, best_len = None, -1
+        def parts(path):
+            path = unicodedata.normalize("NFC", path)
+            return (path.lower() if windows else path).split("/")
+
+        b = parts(reported)
+        cands = self.by_name.get(b[-1].lower(), [])
+        if reported in cands:
+            return reported
+        best, best_len = None, 0
         for c in cands:
-            a, b = c.split("/"), reported.split("/")
+            a = parts(c)
             n = 0
             while n < min(len(a), len(b)) and a[-1 - n] == b[-1 - n]:
                 n += 1
             if n > best_len:
                 best, best_len = c, n
+            elif n == best_len:
+                best = None  # A shared suffix cannot identify which file was tested.
         return best
 
 
@@ -159,7 +172,10 @@ def read_coverage_py(report: Path, resolve) -> tuple[dict, list[str]]:
     data = json.loads(report.read_text(encoding="utf-8"))
     files, unmatched = {}, []
     for path, cov in data.get("files", {}).items():
-        target = resolve(path) or path.replace("\\", "/")
+        target = resolve(path)
+        if target is None:
+            unmatched.append(path)
+            continue
         files[target] = cov
     return files, unmatched
 

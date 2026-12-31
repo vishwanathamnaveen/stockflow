@@ -31,7 +31,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-KIT_VERSION = "2.16.0-rc.4"
+KIT_VERSION = "2.16.0-rc.5"
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
 SKIP = {"__pycache__", ".pytest_cache"}
@@ -97,9 +97,18 @@ def coverage(languages: dict[str, int]) -> list[str]:
 
 
 def files_under(root: Path):
-    for path in sorted(root.rglob("*")):
+    # The install stamp must not depend on Windows' case-insensitive Path ordering.
+    for path in sorted(root.rglob("*"), key=lambda p: p.parts):
         if path.is_file() and not SKIP & set(path.parts):
             yield path
+
+
+def append_section(dst: Path, existing: str, section: str) -> None:
+    """Append using the file's newline style, leaving the client's original bytes intact."""
+    eol = "\r\n" if "\r\n" in existing else "\n"
+    gap = "" if not existing or existing.endswith(eol * 2) else eol if existing.endswith(eol) else eol * 2
+    with dst.open("ab") as out:
+        out.write((gap + section.replace("\n", eol)).encode("utf-8"))
 
 
 class Plan:
@@ -138,16 +147,14 @@ class Plan:
     def append_lines(self, rel: str, lines: list[str], header: str) -> None:
         """Append the lines the file does not already contain (exact match, ignoring surrounding spaces)."""
         dst = self.target / rel
-        existing = dst.read_text(encoding="utf-8").splitlines() if dst.exists() else []
-        have = {l.strip() for l in existing}
+        existing = dst.read_bytes().decode("utf-8") if dst.exists() else ""
+        have = {l.strip() for l in existing.splitlines()}
         missing = [l for l in lines if l.strip() and not l.lstrip().startswith("#") and l.strip() not in have]
         if not missing:
             return
         self.note(f"append {len(missing)} line(s)" if dst.exists() else "create", rel)
         if self.apply:
-            text = "\n".join(existing).rstrip("\n")
-            text = (text + "\n\n" if text else "") + header + "\n" + "\n".join(missing) + "\n"
-            dst.write_text(text, encoding="utf-8")
+            append_section(dst, existing, header + "\n" + "\n".join(missing) + "\n")
 
 
 def install_requirements(plan: Plan) -> None:
@@ -164,26 +171,35 @@ def install_requirements(plan: Plan) -> None:
 def install_claude_md(plan: Plan) -> None:
     snippet = (SCAFFOLD / "CLAUDE-brownfield-snippet.md").read_text(encoding="utf-8")
     dst = plan.target / "CLAUDE.md"
-    if dst.exists() and CLAUDE_MARKER in dst.read_text(encoding="utf-8"):
-        text = dst.read_text(encoding="utf-8")
-        start = text.index(CLAUDE_MARKER)
-        following = re.search(r"^## ", text[start + len(CLAUDE_MARKER):], re.MULTILINE)
-        end = start + len(CLAUDE_MARKER) + following.start() if following else len(text)
-        if text[start:end].strip() == snippet.strip():
+    text = dst.read_bytes().decode("utf-8") if dst.exists() else ""
+    # Only replace a standalone kit heading. A client may mention it in prose.
+    marker = re.search(r"^\ufeff?(" + re.escape(CLAUDE_MARKER) + r")[ \t]*\r?$", text, re.MULTILINE)
+    if marker:
+        start = marker.start(1)
+        following = re.search(r"^ {0,3}#{1,2}[ \t]", text[marker.end():], re.MULTILINE)
+        end = marker.end() + following.start() if following else len(text)
+        if text[start:end].replace("\r\n", "\n").strip() == snippet.strip():
             return
         if not plan.upgrade:
             plan.note("keep (differs)", "CLAUDE.md (brownfield section)")
             return
         plan.note("upgrade", "CLAUDE.md (brownfield section)")
         if plan.apply:
-            rest = text[end:].lstrip("\n")
-            dst.write_text(text[:start] + snippet.rstrip("\n") + "\n" + ("\n" + rest if rest else ""),
-                           encoding="utf-8")
+            eol = "\r\n" if "\r\n" in text else "\n"
+            section = snippet.rstrip("\n").replace("\n", eol) + eol
+            dst.write_bytes((text[:start] + section + (eol + text[end:] if end < len(text) else "")).encode("utf-8"))
         return
     plan.note("append section" if dst.exists() else "create", "CLAUDE.md")
     if plan.apply:
-        text = dst.read_text(encoding="utf-8").rstrip("\n") + "\n\n" if dst.exists() else "# CLAUDE.md\n\n"
-        dst.write_text(text + snippet, encoding="utf-8")
+        append_section(dst, text, snippet if dst.exists() else "# CLAUDE.md\n\n" + snippet)
+
+
+def valid_hook_groups(groups) -> bool:
+    """Only merge into lists of hook objects. Preserve unfamiliar client formats for manual review."""
+    return isinstance(groups, list) and all(
+        isinstance(group, dict) and isinstance(group.get("hooks"), list)
+        and all(isinstance(h, dict) and isinstance(h.get("command", ""), str) for h in group["hooks"])
+        for group in groups)
 
 
 def install_settings(plan: Plan) -> None:
@@ -205,8 +221,11 @@ def install_settings(plan: Plan) -> None:
     except ValueError:
         plan.note("keep (not valid JSON: add the hooks by hand)", rel)
         return
+    hooks = current.setdefault("hooks", {}) if isinstance(current, dict) else None
+    if not isinstance(hooks, dict) or not all(valid_hook_groups(hooks.get(k, [])) for k in kit["hooks"]):
+        plan.note("keep (unexpected settings: add the hooks by hand)", rel)
+        return
     added = []
-    hooks = current.setdefault("hooks", {})
     for event, groups in kit["hooks"].items():
         have = {h.get("command") for g in hooks.get(event, []) for h in g.get("hooks", [])}
         for group in groups:
@@ -443,4 +462,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Redirected Windows consoles may use a code page that cannot represent a checkout path.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main())

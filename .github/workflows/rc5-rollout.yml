@@ -1,0 +1,58 @@
+name: Brownfield RC5 rollout
+
+on:
+  push:
+    branches: [codex/brownfield-pilot-rc5]
+    paths-ignore:
+      - audit/Brownfield-Test-Metrics.xlsx
+
+permissions:
+  contents: read
+
+jobs:
+  rollout:
+    name: Rollout on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Verify environment
+        run: |
+          git --version
+          node --version
+          python -c "import platform, sys; print(platform.platform(), platform.machine(), sys.version)"
+          python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt pytest PyYAML
+      - name: Check installation, upgrades, recovery and report handling
+        run: >-
+          python -m pytest -v --tb=short --junitxml=rollout.xml
+          audit/test_rollout.py audit/test_upgrades.py
+          kit/reference-tests/test_release_controls.py
+          kit/reference-tests/test_toolchain_portability.py
+      - name: Record native counts and reject incomplete runs
+        if: always()
+        shell: python
+        run: |
+          import os, platform, sys, xml.etree.ElementTree as ET
+          suites = ET.parse("rollout.xml").findall("testsuite")
+          total, skipped, failed, errors = [
+              sum(int(s.attrib[key]) for s in suites)
+              for key in ("tests", "skipped", "failures", "errors")
+          ]
+          print(f"{total} tests, {skipped} skipped, {failed} failures, {errors} errors")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
+              print(platform.system(), platform.machine(), platform.python_version(), os.environ["GITHUB_SHA"], file=report)
+              print(f"\n{total} tests, {skipped} skipped, {failed} failures, {errors} errors", file=report)
+          sys.exit(1 if not total or skipped or failed or errors else 0)

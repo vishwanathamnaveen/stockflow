@@ -2,7 +2,7 @@
 
 ## Release candidate and recovery
 
-The candidate version is 2.16.0-rc.4. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
+The candidate version is 2.16.0-rc.5. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
 
 ```sh
 python install.py APP --upgrade
@@ -31,6 +31,7 @@ Inspect `refreshed.registry_changes` in the refresh snapshot for changes to serv
 | Submodule | Check out the approved submodule commit. Inventory and review both repositories separately. Never untrack the gitlink. |
 | No Git | Use an isolated copy, content snapshots and writer reservations. History is unavailable. |
 | Windows | Prefer a short checkout such as `C:\src\app` and an explicit short external `--venv`. Quote paths. Run the locked smoke and native suites on Windows before qualification. |
+| macOS | Use the interpreter for the target architecture. Quote model and wheelhouse paths. Run the native installer and toolchain checks separately. |
 | No Node | Install with `--no-dashboard`. Preserve the client's existing settings. Use Python checks and record provider spend externally. |
 
 Preview Git state with `python tools/context/git_inventory.py .`. After proving clean CI and reviewing ignore policy, preview exact paths using `--untrack PATH ...`. Rerun with `--approved-digest HASH` only for an authorized migration. Verify the staged change. Before committing, undo it with `git restore --staged -- PATH`. No branch rewriting is required.

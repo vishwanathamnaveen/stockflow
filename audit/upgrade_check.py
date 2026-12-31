@@ -20,12 +20,13 @@ with tempfile.TemporaryDirectory() as folder:
     repo.mkdir()
     def run(installer, *args, success=True):
         proc = subprocess.run([sys.executable, str(installer), str(repo), *args], capture_output=True)
-        if (proc.returncode == 0) != success:
-            raise RuntimeError(proc.stderr.decode()[-400:])
+        if (proc.returncode == 0) != success or (not success and b"changed since installation" not in proc.stderr):
+            raise RuntimeError(proc.stderr.decode(errors="replace")[-400:])
     (repo/"orders.py").write_text("def run(): pass\n")
     run(old, "--apply")
     config = repo/".claude/config.yaml"
-    config.write_text(config.read_text()+"\n# client customization\n")
+    with config.open("ab") as stream:
+        stream.write(b"\n# client customization\n")
     for name in ("requirements.txt","pyproject.toml","pytest.ini"):
         (repo/name).write_text("# client dependency policy\n")
     before = files(repo)
@@ -36,7 +37,7 @@ with tempfile.TemporaryDirectory() as folder:
     after = files(repo)
     for name in ("requirements.txt","pyproject.toml","pytest.ini",".claude/config.yaml"):
         assert before[Path(name)] == after[Path(name)]
-    changes = json.loads((backup/"restore.json").read_text())["changes"]
+    changes = json.loads((backup/"restore.json").read_text(encoding="utf-8"))["changes"]
     tool = repo/next(name for name, (_, installed) in changes.items() if installed is not None)
     saved = tool.read_bytes()
     tool.write_bytes(saved+b"# later edit")

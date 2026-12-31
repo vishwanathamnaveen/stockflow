@@ -26,6 +26,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import xml.etree.ElementTree as ET
 import subprocess
 import sys
@@ -138,8 +139,9 @@ def report_files(directory: Path, pattern: str | None) -> dict:
     if not valid_pattern(directory, pattern):
         raise ValueError("report glob must be relative and within the checkout")
     reports = {}
-    for name in sorted(glob.glob(str(directory / pattern), recursive=True)):
-        path = Path(name)
+    # Only the configured report pattern is a glob. A folder such as "service [A]" is literal.
+    for name in sorted(glob.glob(pattern, root_dir=directory, recursive=True)):
+        path = directory / name
         if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(ROOT):
             st = path.stat()
             reports[path] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
@@ -175,12 +177,14 @@ def shell_command(command: str, windows: bool | None = None) -> str:
     windows = os.name == "nt" if windows is None else windows
     if not windows:
         return command
-    program, sep, rest = command.strip().partition(" ")
-    if program.startswith("./"):
-        return ".\\" + program[2:].replace("/", "\\") + sep + rest
-    if "/" in program and not program.startswith(("/", '"')) and "://" not in program:
-        program = program.replace("/", "\\")
-    return program + sep + rest
+    match = re.match(r'\s*(?:"([^"]+)"|([^\s"&|<>]+))', command)
+    if not match:
+        return command
+    start, end = match.span(1 if match[1] else 2)
+    program = command[start:end]
+    if program.startswith("/") or "://" in program:
+        return command
+    return command[:start] + program.replace("/", "\\") + command[end:]
 
 
 def run_command(name: str, directory: Path, cfg: dict) -> bool:
