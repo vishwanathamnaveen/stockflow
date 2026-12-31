@@ -1,6 +1,7 @@
 Brownfield Starter Kit | Release candidate 2.16.0-rc.5
 Pilot branch codex/brownfield-pilot-rc5. Previous release 4699103. Published ancestor 314e72f.
 Sections 1, 3, 12 and 13 describe this release. Earlier P0 numbers identify historical work.
+See CHANGELOG.md for the development history, rationale, code and tests by release.
 No model, checkout, native reports, credentials or private indexes ship with this candidate.
 
 1. Get the tested code

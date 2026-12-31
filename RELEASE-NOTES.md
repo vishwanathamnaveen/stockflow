@@ -1,5 +1,7 @@
 # Brownfield starter kit 2.16.0-rc.5
 
+See the [development history](CHANGELOG.md) for the reasons behind each change, affected files and verification steps.
+
 RC5 extends the supervised pilot with native rollout checks for Windows, macOS and Linux. Use the [testing guide](P0-CHANGES-AND-TESTING.txt) and [test results](audit/Brownfield-Test-Metrics.xlsx) to check each platform separately. The [dependency inventory](audit/PILOT-INVENTORY.md) covers the earlier Linux verification of the same lock.
 
 ## Changes since RC4
