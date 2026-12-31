@@ -11,7 +11,7 @@ RC5 extends the supervised pilot with native rollout checks for Windows, macOS a
 
 ## Rollout scope
 
-Run section 13 on each target operating system. The lightweight suite checks installation, upgrades, recovery, setup options and test evidence on disposable applications. It does not install the full model stack. Qualify the locked dependency set, local BGE model, FAISS, Graphify and application tests in the intended environment before expanding the pilot. The historical DolphinScheduler comparison is separate.
+Run section 13 on each target operating system. The lightweight suite checks installation, upgrades, recovery, setup options and test evidence on disposable applications. A separate GitHub Actions step installs the locked toolchain on each host and verifies BGE, FAISS and Graphify again offline. Check both results in the RC5 worksheet. Qualify the team's network, package mirror and application tests in the intended environment before expanding the pilot. The historical DolphinScheduler comparison is separate.
 
 ## Installation and recovery
 

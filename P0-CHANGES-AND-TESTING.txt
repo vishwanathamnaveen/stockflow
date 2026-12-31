@@ -714,6 +714,13 @@ Python version and tested source SHA before accepting a result. These checks
 use synthetic apps, local test reports and the existing installer. They need
 no application credentials, product data, external services or model cache.
 
+The RC5 GitHub Actions run has a separate toolchain step after the rollout
+tests. It installs the locked packages and the default BGE model in a fresh
+temporary workspace. It then repeats the model, FAISS and Graphify startup
+checks with package and model downloads disabled. No credentials, customer
+files, reports or model caches are published by the workflow. Only the public
+fixture logs and counts appear on GitHub. For an isolated network use K04.
+
 Test with a pre-existing registry containing an application host and an empty
 services map. Also try an unrelated mapping and a customized .claude/config.yaml.
 Compare the preview with the applied files. Check their original bytes after

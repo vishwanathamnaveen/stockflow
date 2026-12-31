@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -56,3 +56,22 @@ jobs:
               print(platform.system(), platform.machine(), platform.python_version(), os.environ["GITHUB_SHA"], file=report)
               print(f"\n{total} tests, {skipped} skipped, {failed} failures, {errors} errors", file=report)
           sys.exit(1 if not total or skipped or failed or errors else 0)
+      - name: Install the locked toolchain and verify offline startup
+        shell: python
+        env:
+          PIP_ONLY_BINARY: ':all:'
+        run: |
+          import os, pathlib, subprocess, sys, tempfile
+          installer = pathlib.Path("install.py").resolve()
+          with tempfile.TemporaryDirectory(prefix="bf-") as folder:
+              base = pathlib.Path(folder).resolve()
+              app = base / "app with spaces"
+              app.mkdir()
+              subprocess.run([sys.executable, installer, app, "--apply", "--no-dashboard"],
+                             check=True, stdout=subprocess.DEVNULL)
+              cmd = [sys.executable, "scripts/setup_toolchain.py", "--installer", "pip",
+                     "--venv", base / "env"]
+              env = dict(os.environ, HF_HOME=str(base / "hub"))
+              subprocess.run(cmd + ["--diagnostics"], cwd=app, env=env, check=True)
+              env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PIP_NO_INDEX="1")
+              subprocess.run(cmd + ["--check"], cwd=app, env=env, check=True)
