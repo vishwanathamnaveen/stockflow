@@ -17,7 +17,12 @@ import run_tests as runner  # noqa: E402
 
 
 def test_mixed_suite_and_old_reports_cannot_pass(tmp_path, monkeypatch):
-    suite = {"dir": tmp_path, "cfg": {"test_command": "fixture", "junit": "result.xml"}}
+    suite = {"dir": tmp_path, "cfg": {"test_command": "fixture", "junit": "result.xml",
+                                       "coverage": {"format": "lcov", "path": "cov.info"}}}
+    source = tmp_path / "example.py"
+    source.write_text("a = 1")
+    monkeypatch.setattr(runner, "source_files", lambda *a, **kw: [source])
+    monkeypatch.setattr(runner, "service_excludes", lambda _: [])
     skipped = {"dir": tmp_path, "cfg": {}}
     for key, value in {"ROOT": tmp_path, "LOCAL_STATE": tmp_path / "context", "QUALITY": tmp_path / "quality",
                        "test_revision": lambda: {"inputs": "fixed"}, "is_python": lambda *_: False,
@@ -27,12 +32,14 @@ def test_mixed_suite_and_old_reports_cannot_pass(tmp_path, monkeypatch):
 
     def run(*args, **kwargs):
         xml.write_text('<testsuite><testcase name="ok"/></testsuite>')
+        (tmp_path / "cov.info").write_text("SF:example.py\nDA:1,1\nend_of_record\n")
         return 0
 
     monkeypatch.setattr(runner.subprocess, "call", run)
     assert runner.main([]) == 1
     results = json.loads((runner.LOCAL_STATE / "test-results.json").read_text())
     assert results["suites"]["one"]["status"] == "passed"
+    assert results["suites"]["one"]["coverage"]
     assert results["suites"]["two"]["status"] == "skipped"
     monkeypatch.setattr(runner.subprocess, "call", lambda *a, **kw: 0)
     assert runner.main(["one"]) == 1

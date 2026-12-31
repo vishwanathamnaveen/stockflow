@@ -3,6 +3,9 @@
     python tools/context/refresh.py orders               # service graph + code graph (graphify + enrichment) + semantic index
     python tools/context/refresh.py orders --tests       # also re-run tests -> per-test coverage (quality graph)
     python tools/context/refresh.py --check orders       # report freshness only, change nothing (no names = every service)
+    python tools/context/refresh.py --check --analysis   # all artifacts, report coverage gaps separately
+    python tools/context/refresh.py --stale --tests --task CR-1  # targeted development verification
+    python tools/context/refresh.py --check --task CR-1  # all artifacts, current task suite evidence
     python tools/context/refresh.py --stale              # refresh only what changed (hooks / agents / CI)
     python tools/context/refresh.py --check --strict   # CI in a clean, isolated checkout after --stale --tests
 
@@ -40,8 +43,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import service_graph  # noqa: E402
 from common import (CONTEXT_ENGINE_VERSION, LOCAL_STATE, QUALITY, ROOT, RefreshLocked, build_config_hash,  # noqa: E402
                     code_targets, load_json, refresh_lock, registry, rel, service_dir, source_state, source_state_files,
-                    symbol_index, write_atomic, test_revision, file_digest, refresh_in_progress)
+                    symbol_index, write_atomic, test_revision, file_digest, refresh_in_progress, inspection, shared_suite)
 from manifest import graph_freshness  # noqa: E402
+from suite_policy import task_suites  # noqa: E402
 
 SNAPSHOT = LOCAL_STATE / "snapshot.json"
 ATTEMPTS = 2
@@ -93,7 +97,11 @@ def _kb_freshness() -> dict:
         return {"state": "unavailable", "reason": f"{exc.name} not installed"}
 
 
+@inspection()
 def status(services: list[str], *, committed_only: bool = False, skip_index: bool = False) -> dict[str, dict]:
+    # An embedded caller can inspect more than once. Never reuse ASTs from
+    # another revision when checking references in rules or semantic docs.
+    symbol_index.cache_clear()
     report = {}
     for service in services:
         fresh = graph_freshness(service, include_local=not committed_only)
@@ -111,6 +119,7 @@ def status(services: list[str], *, committed_only: bool = False, skip_index: boo
 
 
 def is_stale(report: dict[str, dict], *, coverage: bool = True) -> bool:
+    """Source freshness drives analysis. Suite evidence is a distinct release gate."""
     for name, info in report.items():
         if name in ("service-graph", "semantic-index", "knowledge-base"):
             if info["state"] != "fresh":
@@ -132,15 +141,19 @@ def refresh_once(explicit: list[str], stale: bool) -> tuple[bool, dict]:
         if changes.get("owner"):
             print("Renew owner authorization before execution for " + ", ".join(changes["owner"]))
     # first: enrichment reads its publish edges, and its freshness compares against them
-    if not _run([sys.executable, "tools/context/service_graph.py"]):
+    with inspection():
+        rebuild_services = bool(explicit) or service_graph.freshness()["state"] != "fresh"
+    done["service_graph"] = "rebuilt" if rebuild_services else "reused"
+    if rebuild_services and not _run([sys.executable, "tools/context/service_graph.py"]):
         return False, done
     graphify, enrich = set(explicit), set()
     if stale:
-        for s in targets():
-            f = graph_freshness(s)
-            if f["code_graph"] != "fresh":
-                done["causes"][s] = {"state":f["code_graph"], "inputs":f.get("stale_files", [])[:5]}
-                (graphify if f["rebuild"] == "graphify" else enrich).add(s)
+        with inspection():
+            for s in targets():
+                f = graph_freshness(s)
+                if f["code_graph"] != "fresh":
+                    done["causes"][s] = {"state":f["code_graph"], "inputs":f.get("stale_files", [])[:5]}
+                    (graphify if f["rebuild"] == "graphify" else enrich).add(s)
     enrich -= graphify
     if graphify:
         done["graphify"] = sorted(graphify)
@@ -152,7 +165,8 @@ def refresh_once(explicit: list[str], stale: bool) -> tuple[bool, dict]:
             return False, done
     if not _run([sys.executable, "tools/context/semantic_index.py", "build"]):
         return False, done
-    if _kb_freshness()["state"] != "absent" and not _run([sys.executable, "tools/context/knowledge_base.py", "build"]):
+    if (_kb_freshness()["state"] not in ("absent", "fresh")
+            and not _run([sys.executable, "tools/context/knowledge_base.py", "build"])):
         return False, done
     return True, done
 
@@ -262,12 +276,17 @@ def test_problems(services):
     path = LOCAL_STATE / "test-results.json"
     if path.resolve() != path or not path.is_file():
         return ["missing or linked suite evidence"]
-    tests = load_json(path)
+    try:
+        tests = load_json(path)
+        if not isinstance(tests, dict) or not isinstance(tests.get("suites"), dict):
+            return ["invalid suite evidence"]
+    except (OSError, ValueError):
+        return ["unreadable suite evidence"]
     if tests.get("revision") != test_revision() or tests.get("unchanged") is not True:
         problems.append("test revision differs from current inputs")
     for name in services:
         result = tests["suites"].get(name, {})
-        if result.get("status") != "passed":
+        if not isinstance(result, dict) or result.get("status") != "passed":
             problems.append(f"{name} has no passing suite")
             continue
         for key, suffix in (("junit", "junit.xml"), ("coverage", "coverage.json")):
@@ -299,7 +318,10 @@ def strict_errors(services):
     plan = discover.plan(ROOT)
     discover.check_registry(ROOT, plan)
     problems.extend(f"{r['issue']} {r.get('path', '')}" for r in plan["findings"] if r.get("blocking"))
-    for name, cfg in registry().items():
+    required = dict(registry())
+    if "common" in services:
+        required["common"] = shared_suite()
+    for name, cfg in required.items():
         if str(cfg.get("owner") or "").strip().upper() in ("", "TBD", "UNKNOWN"):
             problems.append(f"{name} needs a named owner in config/services.yaml")
     if problems:
@@ -326,6 +348,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stale", action="store_true", help="select everything whose inputs changed")
     parser.add_argument("--tests", action="store_true", help="re-run test suites to refresh per-test coverage")
     parser.add_argument("--check", action="store_true", help="only report freshness (default: every service)")
+    parser.add_argument("--analysis", action="store_true", help="with --check: missing coverage is an analysis gap")
+    parser.add_argument("--task", help="development suite selection for --stale --tests or --check")
     parser.add_argument("--committed-only", action="store_true",
                         help="with --check: only artifacts reproducible from git (skip coverage and the semantic index)")
     parser.add_argument("--skip-index", action="store_true", help="with --check: do not check the semantic index")
@@ -333,6 +357,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--strict", action="store_true", help="require full fresh graphs, matching reports and local job snapshot")
     args = parser.parse_args(argv)
     STAGES.clear()
+    if args.analysis and (not args.check or args.strict or args.tests or args.task is not None or args.readiness
+                          or args.committed_only or args.skip_index or args.stale or args.services):
+        parser.error("--analysis requires --check on all targets and indexes")
+    if args.task is not None:
+        if (not args.task or args.services or args.strict or args.committed_only or args.skip_index or args.readiness
+                or not ((args.check and not args.tests and not args.stale)
+                        or (args.tests and args.stale and not args.check))):
+            parser.error("--task requires --check or --stale --tests and cannot limit release checks")
+        try:
+            selected = task_suites(args.task)
+        except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
+            parser.error(str(exc))
     if args.readiness:
         if args.strict or args.skip_index or args.committed_only or args.stale or args.tests or args.services:
             parser.error("--readiness reports all targets without running builds")
@@ -349,8 +385,26 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     if args.check:
+        if refresh_in_progress():
+            print("BLOCKED: another refresh is in progress")
+            return 3
         report = status(args.services or targets(), committed_only=args.committed_only,
                         skip_index=args.skip_index)
+        if args.analysis:
+            missing = [s for s, info in report.items() if info.get("coverage") == "missing"]
+            stale = is_stale(report, coverage=False)
+            print("Analysis freshness", "stale" if stale else "fresh",
+                  "coverage missing", len(missing), "of", len(targets()), "release readiness unchecked")
+            if missing:
+                print("Coverage gaps", ", ".join(missing))
+            _print({name: data for name, data in report.items() if data.get("code_graph") != "fresh"})
+            return 2 if stale else 0
+        if args.task is not None:
+            problems = test_problems(selected)
+            for problem in problems:
+                print("BLOCKED:", problem)
+            _print({n: d for n, d in report.items() if n in selected or d.get("code_graph") != "fresh"})
+            return 2 if problems or is_stale(report, coverage=False) else 0
         _print(report)
         _print_contents(report)
         return 2 if is_stale(report) else 0
@@ -370,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
             for attempt in range(1, ATTEMPTS + 1):
                 tested = []
                 if args.tests:  # coverage is an input. Repeat tests if sources moved during validation.
-                    tested = targets() if args.stale else sorted(set(args.services))
+                    tested = selected if args.task else targets() if args.stale else sorted(set(args.services))
                     if tested and not _run([sys.executable, "scripts/run_tests.py", *tested]):
                         print("FAILED: tests failed; graphs and index were not refreshed")
                         return 1
@@ -390,7 +444,17 @@ def main(argv: list[str] | None = None) -> int:
                             "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
                             "refreshed": done, "semantic_index": _semantic_counts(),
                             "knowledge_base": _kb_counts(), "status": report}
-                if args.tests and set(tested) == set(targets()):
+                if args.task:
+                    try:
+                        required = task_suites(args.task)
+                        problems = test_problems(sorted(set(required) | set(tested)))
+                    except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
+                        problems = [str(exc)]
+                    if problems:
+                        print("FAILED: required suites changed or incomplete. Recheck scope and rerun.", problems)
+                        return 1
+                    snapshot["task"] = args.task
+                elif args.tests and set(tested) == set(targets()):
                     snapshot["artifact_hashes"] = artifact_hashes(targets())
                 after = source_state_files()
                 if after == before:

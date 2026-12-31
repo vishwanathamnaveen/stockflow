@@ -208,9 +208,10 @@ def test_k5_settings_or_model_change_makes_it_stale(env, monkeypatch):
     set_cfg(monkeypatch, chunk_chars=600)
     assert "chunking settings" in kb.freshness()["reasons"][0]
     set_cfg(monkeypatch, chunk_chars=1200)
-    real = semantic_index.settings
-    monkeypatch.setattr(semantic_index, "settings", lambda: {**real(), "model": "other/model"})
-    assert kb.freshness()["reasons"] == [f"model {semantic_index.DEFAULTS['model']} -> other/model"]
+    configured = semantic_index.settings()
+    alternate = configured["model"] + "-updated"
+    monkeypatch.setattr(semantic_index, "settings", lambda: {**configured, "model": alternate})
+    assert kb.freshness()["reasons"] == [f"model {configured['model']} -> {alternate}"]
 
 
 # --------------------------------------------------------------------------- K6 incremental

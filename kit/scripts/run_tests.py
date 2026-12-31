@@ -2,6 +2,8 @@
 
     python scripts/run_tests.py                  # all suites
     python scripts/run_tests.py orders billing
+    python scripts/run_tests.py --task CR-1          # affected suites for development
+    python scripts/run_tests.py --preflight          # inspect commands and report settings, run nothing
 
 Per service (config/services.yaml):
 
@@ -20,6 +22,7 @@ Outputs (inputs for the quality/test graph):
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import json
 import os
@@ -32,7 +35,9 @@ from _paths import COMMON, ROOT, common_package, has_common, registry, service_d
 
 sys.path.insert(0, str(ROOT / "tools" / "context"))
 import coverage_formats  # noqa: E402
-from common import LOCAL_STATE, language_of, service_excludes, source_files, test_revision, write_atomic, file_digest  # noqa: E402
+from common import (LOCAL_STATE, file_digest, inspection, is_test_path, language_of, load_json, rel,  # noqa: E402
+                    service_excludes, shared_suite, source_files, test_revision, write_atomic)
+from suite_policy import comparison, task_suites  # noqa: E402
 
 QUALITY = ROOT / "var" / "quality"
 
@@ -53,10 +58,47 @@ SUGGESTIONS = [   # (marker file, suggested test_command, coverage format, repor
 
 
 def suites() -> dict[str, dict]:
-    found = {"common": {"dir": COMMON, "package": common_package(), "cfg": {}}} if has_common() else {}
+    found = {"common": {"dir": COMMON, "package": common_package(), "cfg": shared_suite()}} if has_common() else {}
     for name, cfg in registry().items():
         found[name] = {"dir": service_dir(name), "package": cfg.get("package"), "cfg": cfg}
     return found
+
+
+def valid_pattern(directory, pattern):
+    """Resolve before globbing. A report may live in a sibling module under the same checkout."""
+    return (isinstance(pattern, str) and bool(pattern.strip()) and not Path(pattern).is_absolute()
+            and (directory / pattern).resolve().is_relative_to(ROOT))
+
+
+@inspection()
+def preflight(selected):
+    """Return configuration gaps without executing any commands or accepting old reports."""
+    report = {}
+    for name, suite in selected.items():
+        directory, cfg = suite["dir"], suite["cfg"]
+        gaps = []
+        if str(cfg.get("owner") or "").strip().upper() in ("", "TBD", "UNKNOWN"):
+            gaps.append("missing owner")
+        if not directory.is_dir() or not directory.resolve().is_relative_to(ROOT):
+            report[name] = {"gaps": gaps + ["invalid suite directory"]}
+            continue
+        tests = [p for p in source_files(directory, exclude=service_excludes(name)) if is_test_path(rel(p))]
+        if not tests:
+            gaps.append("no local test source detected, verify aggregate or external suite")
+        if cfg.get("test_command"):
+            cwd = directory / (cfg.get("test_cwd") or ".")
+            if not cwd.is_dir() or not cwd.resolve().is_relative_to(ROOT):
+                gaps.append("invalid test working directory")
+            if not valid_pattern(directory, cfg.get("junit")):
+                gaps.append("missing or invalid junit")
+            cov = cfg.get("coverage") or {}
+            if (not isinstance(cov, dict) or cov.get("format") not in coverage_formats.FORMATS
+                    or not valid_pattern(directory, cov.get("path"))):
+                gaps.append("missing or invalid coverage")
+        elif not (is_python(name, directory) or any((directory / "tests").rglob("*.py"))):
+            gaps.append("missing test_command")
+        report[name] = {"local_test_sources": len(tests), "gaps": gaps}
+    return report
 
 
 def is_python(name: str, directory: Path) -> bool:
@@ -93,6 +135,8 @@ def report_files(directory: Path, pattern: str | None) -> dict:
     """Snapshot before launch so even a very recent unchanged report is excluded."""
     if not pattern:
         return {}
+    if not valid_pattern(directory, pattern):
+        raise ValueError("report glob must be relative and within the checkout")
     reports = {}
     for name in sorted(glob.glob(str(directory / pattern), recursive=True)):
         path = Path(name)
@@ -146,6 +190,8 @@ def run_command(name: str, directory: Path, cfg: dict) -> bool:
     if not junit:
         print("  missing junit pattern. Configure an XML reporter for this command.")
         return False
+    if not isinstance(cov, dict):
+        raise ValueError("coverage must be a mapping")
     old_tests = report_files(directory, junit)
     old_cov = report_files(directory, cov.get("path"))
     if not cwd.resolve().is_relative_to(ROOT):
@@ -156,31 +202,47 @@ def run_command(name: str, directory: Path, cfg: dict) -> bool:
     if not junit_result(fresh_tests, QUALITY / f"{name}-junit.xml"):
         print("  need fresh JUnit evidence with an executed test and no failures. Check test_command and junit.")
         return False
-    if cov:
-        if not cov.get("format") or not cov.get("path"):
-            raise ValueError("coverage requires both format and path")
-        reports = report_files(directory, cov["path"])
-        fresh = sorted((p for p in reports if reports[p] != old_cov.get(p)), key=lambda p: reports[p])
-        if not fresh:
-            # a report left by an earlier run is not evidence for this code: the old file is kept out
-            print(f"  no coverage report written by this run at {cov['path']} (format {cov['format']})"
-                  + (" - an older one exists and was ignored" if reports else "") + "; coverage not updated")
-            (QUALITY / f"{name}-coverage.json").unlink(missing_ok=True)
-            return False
-        reports = fresh
-        data = coverage_formats.convert(cov["format"], Path(reports[-1]), directory,
-                                        source_files(directory, exclude=service_excludes(name)))
-        if not data["files"]:
-            print("  no source files matched the coverage report")
-            return False
-        (QUALITY / f"{name}-coverage.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
-        print(f"  coverage: {data['meta']['files']} files ({cov['format']}, per-test={data['meta']['per_test']})"
-              + (f"; unmatched report paths: {data['meta']['unmatched'][:3]}" if data["meta"].get("unmatched") else ""))
+    if not cov:
+        print("  the test command produced JUnit, but coverage is unconfigured. Suite evidence is incomplete.")
+        return False
+    if not cov.get("format") or not cov.get("path"):
+        raise ValueError("coverage requires both format and path")
+    reports = report_files(directory, cov["path"])
+    fresh = sorted((p for p in reports if reports[p] != old_cov.get(p)), key=lambda p: reports[p])
+    if not fresh:
+        # a report left by an earlier run is not evidence for this code: the old file is kept out
+        print(f"  no coverage report written by this run at {cov['path']} (format {cov['format']})"
+              + (" - an older one exists and was ignored" if reports else "") + "; coverage not updated")
+        (QUALITY / f"{name}-coverage.json").unlink(missing_ok=True)
+        return False
+    data = coverage_formats.convert(cov["format"], fresh[-1], directory,
+                                    source_files(directory, exclude=service_excludes(name)))
+    if not data["files"]:
+        print("  no source files matched the coverage report")
+        return False
+    (QUALITY / f"{name}-coverage.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+    print(f"  coverage: {data['meta']['files']} files ({cov['format']}, per-test={data['meta']['per_test']})"
+          + (f"; unmatched report paths: {data['meta']['unmatched'][:3]}" if data["meta"].get("unmatched") else ""))
     return True
 
 
 def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--task")
+    parser.add_argument("names", nargs="*")
+    args = parser.parse_args(argv)
     selected = suites()
+    argv = args.names
+    if args.task is not None:
+        if args.names:
+            parser.error("a task selects its own suites")
+        try:
+            argv = task_suites(args.task)
+        except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
+            parser.error(str(exc))
+        if not argv:
+            parser.error("task has no required suites")
     if argv:
         unknown = [a for a in argv if a not in selected]
         if unknown:
@@ -191,6 +253,10 @@ def main(argv: list[str]) -> int:
     if not selected:
         print("no suites: config/services.yaml lists no services", file=sys.stderr)
         return 2
+    if args.preflight:
+        report = preflight(selected)
+        print(json.dumps(report, indent=2))
+        return 2 if any(row["gaps"] for row in report.values()) else 0
     if QUALITY.resolve() != QUALITY or LOCAL_STATE.resolve() != LOCAL_STATE:
         print("Refusing linked test evidence directories", file=sys.stderr)
         return 2
@@ -216,7 +282,8 @@ def main(argv: list[str]) -> int:
             if cfg.get("test_command"):
                 ok = run_command(name, directory, cfg)
             elif is_python(name, directory) or any((directory / "tests").rglob("*.py")):
-                ok = run_pytest(name, directory, suite["package"]) and junit_result([junit]) and cov.is_file()
+                ok = (run_pytest(name, directory, suite["package"]) and junit_result([junit])
+                      and cov.is_file() and bool(load_json(cov).get("files")))
             else:
                 print(f"  skipped: no test_command for {name}. Suggested: {suggestion(directory)}")
                 skipped.append(name)
@@ -232,7 +299,18 @@ def main(argv: list[str]) -> int:
                          "junit": file_digest(junit) if junit.is_file() else None,
                          "coverage": file_digest(cov) if cov.is_file() else None}
     unchanged = revision == test_revision()
-    write_atomic(summary, json.dumps({"revision": revision, "unchanged": unchanged, "suites": results}, indent=2))
+    record = {"revision": revision, "unchanged": unchanged, "suites": results}
+    full_run = LOCAL_STATE / "last-full-suite.json"
+    try:
+        previous = load_json(full_run) if full_run.resolve() == full_run and full_run.is_file() else {}
+        record["comparison"] = comparison(previous, record)
+    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+        record["comparison"] = {"baseline": "unavailable"}
+    if unchanged and args.task is None and set(selected) == set(suites()):
+        write_atomic(full_run, json.dumps(record, indent=2))
+    write_atomic(summary, json.dumps(record, indent=2))
+    if record["comparison"]["baseline"] != "unavailable":
+        print("Compared with previous full run", json.dumps(record["comparison"]))
     if not unchanged:
         print("FAILED: test inputs changed during the run")
         return 1

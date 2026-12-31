@@ -39,6 +39,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import enrich_graph  # noqa: E402
 import evidence_review  # noqa: E402
+import boundary_evidence  # noqa: E402
 import mybatis  # noqa: E402
 import story  # noqa: E402
 import service_graph as sg  # noqa: E402
@@ -1446,7 +1447,7 @@ def story_call_review(service, entry, candidates, depth):
     return review
 
 
-def check_entry_links(graph, entry, depth):
+def check_entry_links(graph, entry, depth, sql=()):
     """Check cross-boundary evidence without broadening edit authority or doing another search."""
     method, path = route_of(entry)
     api = f"{entry.service}:{method} {path}"
@@ -1462,11 +1463,13 @@ def check_entry_links(graph, entry, depth):
             mismatches.append({"service": edge["source"], "actual": edge["api"],
                                "location": edge["location"], "symbol": entry.name})
     chain = call_chain(entry.service, [entry], min(depth, 3))
-    methods = [entry] + [sym for sym, level, _ in chain.values() if level <= 2 and sym.kind == "method"]
+    methods = [entry] + [sym for sym, level, _ in chain.values() if level <= 2 and sym.kind != "class"]
     rows, ambiguous = mybatis.trace_calls(graph, methods[:16], symbol_index)
+    paths = boundary_evidence.storage_paths(api, methods[:16], graph.get("mapper_statements", []), rows, sql)
     return dict(route=api, static_callers=len(callers), route_mismatches=mismatches[:3],
                 mapper_links=rows[:5], ambiguous_mappers=ambiguous[:3], graph_reached=len(chain),
-                truncated=len(methods)>16 or len(rows)>5 or len(mismatches)>3 or len(ambiguous)>3)
+                storage_paths=paths[:16],
+                truncated=len(paths)>16 or len(methods)>16 or len(rows)>5 or len(mismatches)>3 or len(ambiguous)>3)
 
 
 def boundary_review(check, leads, previous, entry):
@@ -1719,32 +1722,9 @@ def model_references(symbols):
 
 
 def client_importers(index, file, line):
-    """Review hints only. Require a unique module suffix, a bound import and a used member."""
-    if Path(file).suffix not in {".js", ".jsx", ".ts", ".tsx"}:
-        return
-    lines = index.texts.get(file, "").splitlines()
-    if not 0 < line <= len(lines):
-        return
-    prop = re.match(r"\s*(\w+)\s*:", lines[line - 1])
-    if not prop:
-        return
-    for path, text in index.texts.items():
-        if (path == file or is_test_path(path) or Path(path).suffix not in {".js", ".jsx", ".ts", ".tsx"}
-                or Path(file).stem not in text):
-            continue
-        for match in re.finditer(r"""(?m)^\s*import\s+([^\n;]+?)\s+from\s+['"]([^'"]+)['"]""", text):
-            module = match[2]
-            suffix = re.sub(r"^(?:@/|(?:\.\.?/)+)", "", module)
-            suffix = re.sub(r"\.[jt]sx?$", "", suffix)
-            if not ("/" + str(Path(file).with_suffix(""))).endswith("/" + suffix):
-                continue
-            if sum(("/" + str(Path(f).with_suffix(""))).endswith("/" + suffix) for f in index.texts) != 1:
-                continue
-            names = [binding.strip().split()[-1] for binding in match[1].strip("{} ").split(",") if binding.strip()]
-            if any(re.search(r"\b" + re.escape(name) + r"\s*\.\s*" + re.escape(prop[1]) + r"\s*\(", text)
-                   for name in names):
-                yield path
-                break
+    """Review-only consumers backed by a bound call in the language adapter."""
+    for item in boundary_evidence.consumers(index, file, line):
+        yield item["file"]
 
 
 def constant_edit_target(name, task):
@@ -1844,8 +1824,8 @@ def ranked_edits(task, files, related, apis, seeds, texts):
     return found[0] if len(found) == 1 else {}
 
 
-def review_links(graph, symbols):
-    """Return review-only evidence for registered routes, clients and their direct importers."""
+def review_links(graph, symbols, sites=None):
+    """Return review-only evidence for registered routes, clients and bound consumers."""
     links = []
     for s in symbols:
         for api in graph["apis"]:
@@ -1862,9 +1842,12 @@ def review_links(graph, symbols):
                 file = edge["location"].rsplit(":", 1)[0]
                 links.append((file, api["id"], "caller"))
                 line = edge["location"].rsplit(":", 1)[1]
-                if line.isdigit() and edge["source"] in registry():
-                    for importer in client_importers(symbol_index(edge["source"]), file, int(line)):
-                        links.append((importer, api["id"], "importer for review"))
+                if line.isdigit() and edge["source"] in registry() and "static" in edge.get("evidence", []):
+                    for consumer in boundary_evidence.consumers(symbol_index(edge["source"]), file, int(line)):
+                        key = (consumer["file"], api["id"], "importer for review")
+                        links.append(key)
+                        if sites is not None:
+                            sites.setdefault(key, []).append({k: v for k, v in consumer.items() if k != "file"})
     return links
 
 
@@ -1990,6 +1973,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     entry_review = (story_pilot and (explicit or seeds.get("story_entry")) and len(seeds["symbols"]) == 1
                     and seeds["symbols"][0].service == primary and route_of(seeds["symbols"][0]))
     boundary = None
+    inspected_entry = None
     if semantic_trace is not None and (not explicit or entry_review):
         strong = [sym for sym, ev in zip(seeds["symbols"], seeds["evidence"])
                   if ev["matched"].startswith(("task identifier ", "task API "))]
@@ -2003,7 +1987,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             entry = seeds["symbols"][0]
             leads = linked_review(graph, candidates, [entry], [])
             leads.extend(story_call_review(primary, entry, candidates, int(cfg.get("call_chain_depth", 3))))
-            boundary = check_entry_links(graph, entry, int(cfg.get("call_chain_depth", 3)))
+            boundary = check_entry_links(graph, entry, int(cfg.get("call_chain_depth", 3)), sql_uses(primary))
+            inspected_entry = (entry.key, entry.start, entry.end)
             leads = boundary_review(boundary, leads, previous, entry)
         else:
             leads = linked_review(graph, candidates, strong, previous, anchors)
@@ -2208,6 +2193,20 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     direct_labels = {s.label() for s in direct_syms}
     data["sql_calls"] = [{**u, "reaches": sql_reach(u["object"])} if u["relation"] == "calls_procedure" else u
                          for u in sql_uses(primary) if u["symbol"] in direct_labels]
+    # Reuse an existing entry inspection. Additional seeded routes get the
+    # same bounded checks without changing the candidate or authorization set.
+    routes = [s for s in seeds["symbols"] if route_of(s) and not s.is_test]
+    paths = []
+    for entry in routes[:4]:
+        check = boundary if inspected_entry == (entry.key, entry.start, entry.end) else check_entry_links(
+            graph, entry, int(cfg.get("call_chain_depth", 3)), sql_uses(entry.service))
+        paths.extend(check["storage_paths"])
+        if check["truncated"] or check["ambiguous_mappers"]:
+            data["notes"].append(f"Check incomplete or ambiguous bindings at {check['route']}.")
+    if len(routes) > 4:
+        data["notes"].append(f"Inspect {len(routes)-4} more routes for unverified storage access.")
+    if paths:
+        data["storage_paths"] = paths
     if touched and not sql_catalog():
         data["notes"].append("no table, view or procedure is defined in a .sql file of the repo (seed or data scripts "
                              "may exist): where the tables are defined and which procedures, views or "
@@ -2330,7 +2329,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
 
     # ---- git history
     files = sorted({s.file for s in affected} | {d["file"] for sec in secondary for d in sec["direct"]})
-    related = review_links(graph, review_symbols)
+    consumer_sites = {}
+    related = review_links(graph, review_symbols, consumer_sites)
     # Mirrored test module names are leads only, never proof of coverage or authorization.
     modules = {(Path(s.file).parent.name, Path(s.file).stem)
                for s in review_symbols if s.language == "python"}
@@ -2338,7 +2338,9 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                          if f.endswith(".py") and is_test_path(f)
                          and Path(f).stem.startswith("test_")
                          and (Path(f).parent.name, Path(f).stem[5:]) in modules}) if modules else []
-    files = sorted(set(files) | model_paths | {s.file for s, _ in proposals} | {p for p, _, _ in related})
+    # An imported client call is a review hint. Admission requires an independent seed.
+    linked_files = {p for p, _, role in related if role != "importer for review"}
+    files = sorted(set(files) | model_paths | {s.file for s, _ in proposals} | linked_files)
     supporting = set()
     for svc in {primary} | {sec["service"] for sec in secondary}:
         if any(a["id"].startswith(f"{svc}:") for a in apis) or any(sec["apis"] for sec in secondary if sec["service"] == svc):
@@ -2738,8 +2740,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     if workflow == "clarify":
         gates = [f"no code. Do the steps in confidence.next_actions (change.md -> What to do next); answers go in "
                  f"artifacts/changes/{task_id}/{CLARIFICATIONS}; then re-run /build-context {task_id}"]
-    suites = sorted(set(must_change) | set(consumers))
-    required_checks = [f"python scripts/run_tests.py {' '.join(suites)}"]
+    # The manifest supplies a minimum service set. The task selector also
+    # includes changed targets and reachable consumers at verification time.
+    task_flag = f" --task={task_id}" if re.fullmatch(r"[\w.-]+", task_id) and task_id not in (".", "..") else ""
+    required_checks = [f"python scripts/run_tests.py{task_flag}"]
     checks_cfg = cfg.get("checks") or {}
     e2e_cmd = checks_cfg.get("e2e") or ("python -m pytest tests/e2e -m e2e (stack running)"
                                         if (ROOT / "tests" / "e2e").is_dir() else None)
@@ -2750,7 +2754,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         required_checks.append(contract_cmd)
     # pass/fail commands only. The refresh itself is a change-agent step (/refresh-context); these prove it happened
     # after the last edit. New tests are a requirement, not a command: tests.change_specific_tests_required.
-    required_checks.append("python tools/context/refresh.py --check")
+    required_checks.append(f"python tools/context/refresh.py --check{task_flag}")
     required_checks.append(f"python tools/context/manifest.py --verify-scope {task_id}")
 
     def sym_entry(sym: Symbol, why: str, level: int | None = None) -> dict:
@@ -2794,7 +2798,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         # must_change_services[].direct
         "apis": apis,
         "dependencies": {
-            **({"review_links": [{"file": p, "api": api, "role": role}
+            **({"review_links": [{"file": p, "api": api, "role": role,
+                                   **({"sites": consumer_sites[p, api, role]} if (p, api, role) in consumer_sites else {})}
                                   for p, api, role in sorted(set(related))]} if related else {}),
             **({"entry_check": boundary} if boundary else {}),
             "direct": [sym_entry(d["symbol"], d["why"]) for d in direct.values()],
@@ -3142,7 +3147,8 @@ def render_impact(m: dict) -> str:
     if d.get("review_links"):
         out += ["", "**Route evidence to verify before editing**", ""]
         for row in d["review_links"]:
-            out.append(f"- `{row['api']}` · {row['role']} · `{row['file']}`")
+            sites = ", ".join(f"L{s['line']} {s['operation']}" for s in row.get("sites", []))
+            out.append(f"- `{row['api']}` · {row['role']} · `{row['file']}`" + (f" · {sites}" if sites else ""))
     out += ["", "**Cross-service (service graph):**", ""]
     for c in d["cross_service"]:
         if c["channel"] == "rest":
@@ -3183,6 +3189,9 @@ def render_impact(m: dict) -> str:
     for c in m["data"].get("sql_calls") or []:
         out.append(f"- `{c['symbol']}` {c['relation']} `{c['object']}` ({c['location']})"
                    + (f", which touches {', '.join(c['reaches'])}" if c.get("reaches") else ""))
+    for link in m["data"].get("storage_paths", [])[:5]:
+        out.append(f"- Check `{link['route']}` via `{link['source']}` → {link['relation']} "
+                   f"`{link['object']}` ({link.get('statement') or link['evidence']})")
     out += [f"- table `{t_['table']}` ({t_['model']}) stores values of the changed enum `{t_['enum']}`; its columns do not change"
             for t_ in m["data"].get("stored_values") or []]
     if m["data"]["contract_schemas"]:

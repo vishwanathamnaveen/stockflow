@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from common import is_test_path
+import focus
 
 
 def _signals(evidence):
@@ -14,7 +15,8 @@ def _signals(evidence):
         label = item.partition(":")[0]
         if label in {"query", "intent", "anchor", "compound", "type"}:
             label = "lexical"
-        elif label in {"call", "uses", "contract", "definition", "shared", "endpoint", "origin"}:
+        elif label in {"call", "uses", "contract", "definition", "shared", "endpoint", "origin",
+                       "exchange", "operation"}:
             label = "symbol"
         elif label in {"graph", "linked", "reference"}:
             label = "relationship"
@@ -28,16 +30,22 @@ def retain(manifest, packet, functional, hashes):
     edits = set(manifest.get("edit_candidates", []))
     candidates = {}
 
-    def add(path, line, evidence, required=False):
+    def add(path, line, evidence, required=False, via=""):
         if not path or path not in hashes or type(line) is not int or line < 1:
             return
         row = candidates.setdefault(path, dict(file=path, line=line, sha256=hashes[path],
                                                in_scope=path in scope, required=False, evidence=[]))
+        # Keep a single decision per file, but let the reviewer inspect each
+        # distinct operation, even after a more general hit in the same file.
+        if via and line == row["line"]:
+            row.setdefault("via", via)
+        focus.add_location(row, line, via)
         row["evidence"] = sorted(set(row["evidence"]).union(evidence))
         row["required"] |= required or path in edits or len(_signals(row["evidence"])) >= 2
 
-    for row in packet["rows"]:
-        add(row.get("file"), row.get("line"), row.get("evidence") or [packet["search"]])
+    for row in focus.locations(packet["rows"]):
+        add(row.get("file"), row.get("line"), row.get("evidence") or [packet["search"]],
+            via=row.get("via", ""))
     for row in manifest.get("edit_evidence", []):
         add(row["file"], row["line"], ["edit_evidence"], True)
 
@@ -56,7 +64,7 @@ def retain(manifest, packet, functional, hashes):
             services.setdefault(group["service"], set()).add(path)
             line = str(item.get("lines", "")).partition("-")[0]
             if line.isdigit():
-                add(path, int(line), ["direct"], True)
+                add(path, int(line), ["direct"], True, item.get("symbol", ""))
 
     return dict(criteria={f"AC-{i}": text for i, text in enumerate(functional["acceptance"], 1)},
                 candidates=list(candidates.values()), services={k: sorted(v) for k, v in services.items()})
@@ -68,7 +76,9 @@ def summary(review):
            "Check the cited lines against the acceptance criteria. Verify and re-seed before adding an outside edit."]
     for row in required:
         suffix = "" if row["in_scope"] else " (outside scope)"
-        out.append(f"- `{row['file']}:{row['line']}`{suffix}")
+        other = [f"L{r['line']} {r['via']}".strip() for r in row.get("alternates", [])]
+        extra = " · also check " + ", ".join(other) if other else ""
+        out.append(f"- `{row['file']}:{row['line']}`{suffix}{extra}")
     for row in review["candidates"]:
         if not row["required"] and any(tag.startswith("reference:") for tag in row["evidence"]):
             out.append(f"- `{row['file']}:{row['line']}` (optional reference, verify before use)")

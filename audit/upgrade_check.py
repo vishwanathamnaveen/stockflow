@@ -1,5 +1,6 @@
 """Exercise an upgrade and restore in a disposable checkout. Pass a trusted old kit directory."""
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -35,7 +36,8 @@ with tempfile.TemporaryDirectory() as folder:
     after = files(repo)
     for name in ("requirements.txt","pyproject.toml","pytest.ini",".claude/config.yaml"):
         assert before[Path(name)] == after[Path(name)]
-    tool = repo/"tools/context/manifest.py"
+    changes = json.loads((backup/"restore.json").read_text())["changes"]
+    tool = repo/next(name for name, (_, installed) in changes.items() if installed is not None)
     saved = tool.read_bytes()
     tool.write_bytes(saved+b"# later edit")
     run(new,"--restore",backup,"--apply",success=False)

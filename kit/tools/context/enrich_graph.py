@@ -34,7 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (COMMON, CONTEXT_ENGINE_VERSION, GRAPHS, ROOT, Symbol, build_config, build_config_hash,  # noqa: E402
                     business_rule_files, business_rule_id_pattern, code_targets, data_digest, handler_topics,
                     head_commit, in_service, load_json, registry, rel, route_of, service_dir, service_prefix,
-                    source_hashes, source_state, symbol_index, write_atomic)
+                    language_of, once_per_inspection, service_excludes, source_files, source_hashes, source_state,
+                    symbol_index, write_atomic)
 
 BODY_CHARS = 700
 
@@ -45,6 +46,7 @@ def words(identifier: str) -> str:
     return re.sub(r"\s+", " ", spaced).strip().lower()
 
 
+@once_per_inspection
 def business_rules() -> list[dict]:
     """Rows `| BR-nnn | rule | implemented in |` of the business-rule files (brownfield.business_rules.files).
     The implementing service is the first word of the last column when it names a service ("orders `domain.f`");
@@ -111,15 +113,22 @@ LOCAL_INPUTS = {"coverage"}   # built from git-ignored files: verifiable on the 
 def enrichment_inputs(service: str, *, include_local: bool = True) -> dict[str, str | None]:
     """Digests of the non-code inputs whose facts enrichment copies onto nodes. A reworded business rule or a new
     coverage run changes node facts (and embedding text) without touching any .py file."""
-    index = symbol_index(service)
-    docstrings = " ".join(s.docstring for s in index.symbols)
-    rules = [r for r in business_rules() if r["service"] == service or r["id"] in docstrings]
+    rules = business_rules()
+    if rules:
+        index = symbol_index(service)
+        docstrings = " ".join(s.docstring for s in index.symbols)
+        rules = [r for r in rules if r["service"] == service or r["id"] in docstrings]
+        languages = index.languages
+    else:
+        # Without rules no fact below depends on a parsed symbol. Keep the
+        # existing adapter format stamp without parsing entire codebases.
+        languages = {language_of(p) for p in source_files(service_dir(service), exclude=service_excludes(service))}
     sg_path = GRAPHS / "service-graph.json"
     edges = load_json(sg_path)["edges"] if sg_path.exists() else []
     publishes = sorted((e["target"], e["symbol"]) for e in edges
                        if e["type"] == "publishes" and e["source"] == service and e.get("symbol"))
     out = {"business_rules": data_digest(rules), "publishes": data_digest(publishes), "summary_format": "2"}
-    if "python" in index.languages:
+    if "python" in languages:
         out["python_nested_classes"] = "1"
     if include_local:
         coverage = _coverage(service)

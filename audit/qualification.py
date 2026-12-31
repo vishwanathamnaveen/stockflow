@@ -8,7 +8,7 @@ import subprocess
 import yaml
 
 CHECKS = {"strict_refresh", "scope_verified", "required_suites", "negative_controls",
-          "sensitive_data", "coverage_boundaries", "rollback", "licenses", "platform_matrix"}
+          "sensitive_data", "coverage_boundaries", "rollback", "licenses", "platform_matrix", "retention", "access_controls", "artifact_provenance"}
 DIGEST = re.compile("[0-9a-f]{64}")
 
 
@@ -67,18 +67,26 @@ def evaluate(observed, trust, results=None):
             "missing verified identities")
     author = str(trust.get("author")).strip().casefold()
     require(author != str(trust.get("reviewer")).strip().casefold(), "self approval")
-    require(trust.get("runner") in trust["approved_runners"], "runner outside policy")
+    require(isinstance(trust.get("approved_runners"), list) and trust.get("runner") in trust["approved_runners"], "runner outside policy")
     require(all(trust.get(k) is True for k in ("isolated","ephemeral","read_only_token","no_secrets",
             "protected_policy","clean_checkout","approved_commands","approved_egress")), "unsafe build environment")
     services, owners = trust["services"], trust["owners"]
     require(services==observed.get("services") and owners==observed.get("owners"), "reviewed service boundary changed")
     require(isinstance(services,list) and bool(services) and all(named(n) for n in services)
-            and set(services) <= set(trust["allowlist"]), "service outside authorized scope")
+            and isinstance(trust["allowlist"], list) and set(services) <= set(trust["allowlist"]), "service outside authorized scope")
     for service in services:
         owner = owners.get(service)
         require(named(owner) and owner.strip().casefold() != author and trust["signoffs"].get(service) == owner,
                 "missing independent service owner")
     if results is not None:
+        # The protected host must supply the independent policy and evidence bundle.
+        for key in ("retention_days", "max_retention_days"):
+            require(type(trust.get(key)) is int and trust[key] > 0, "missing retention policy")
+        if all(type(trust.get(k)) is int for k in ("retention_days","max_retention_days")):
+            require(trust["retention_days"] <= trust["max_retention_days"], "excess retention")
+        require(results.get("retention_days") == trust.get("retention_days"), "retention mismatch")
+        require(trust.get("private_artifacts") is True and results.get("private_artifacts") is True,
+                "private artifacts required")
         require(all(results.get(k) == trust[k] for k in ("client","runner","approval_id","reviewed","services")),
                 "evidence does not match approval")
         require(results.get("protected_merge") is True, "merge protection absent")
@@ -108,9 +116,10 @@ def main():
     parser.add_argument("--approval", type=Path)
     parser.add_argument("--results", type=Path)
     parser.add_argument("--release", action="store_true", help="require independently attested results")
+    parser.add_argument("--evidence", type=Path, help="protected directory of named CHECK.json receipts")
     args = parser.parse_args()
-    if bool(args.results) != args.release:
-        parser.error("release mode requires both --release and --results")
+    if bool(args.results) != args.release or bool(args.evidence) != args.release:
+        parser.error("release mode requires --release, --results and --evidence")
     root = args.root.resolve()
     def external(path):
         if path.resolve().is_relative_to(root) or path.resolve()!=path.absolute():
@@ -121,11 +130,28 @@ def main():
         if not args.approval:
             print(json.dumps(observed,indent=2))
             return 2  # evidence capture cannot pass a gate
-        result = evaluate(observed,external(args.approval),external(args.results) if args.results else None)
+        results = external(args.results) if args.release else None
+        if args.release and not isinstance(results, dict):
+            raise ValueError("release requires a results object")
+        if args.release:
+            for key in CHECKS:
+                check = results["checks"].get(key)
+                if check is None:
+                    continue
+                path = args.evidence.absolute() / (key + ".json")
+                if path.resolve().is_relative_to(root) or path.resolve() != path or not path.is_file():
+                    raise ValueError("untrusted evidence directory")
+                raw = path.read_bytes()
+                receipt = json.loads(raw)
+                if (hashlib.sha256(raw).hexdigest() != check["evidence"] or receipt.get("check") != key
+                        or receipt.get("reviewed") != observed or receipt.get("passed") is not True
+                        or receipt.get("approval_id") != results["approval_id"]):
+                    raise ValueError("invalid qualification evidence")
+        result = evaluate(observed, external(args.approval), results)
     except (yaml.YAMLError, ValueError, TypeError, AttributeError, KeyError, OSError, subprocess.CalledProcessError):
         result = dict(decision="STOP",failures=["missing or malformed qualification inputs"])
     print(json.dumps(result,indent=2))
-    return 0 if result["decision"] in ("BUILD_ONLY","GO") else 1
+    return 0 if result["decision"] == ("GO" if args.release else "BUILD_ONLY") else 1
 
 
 if __name__=="__main__":

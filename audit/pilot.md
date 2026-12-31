@@ -68,3 +68,22 @@ The proposed non-inferiority margin is **10%**. The upper one-sided 95% confiden
 **One open editing task per file in a shared checkout.** Two tasks may read the same file. Before allowing a write, reserve its canonical repository-relative path for one task in an atomic operation. Apply the same rule without Git. Track both paths on rename. Block the second writer before editing. It must wait, then refresh its baseline and obtain any required review. If a reservation is stale or a file changes outside its owner, pause for reconciliation. Never infer authorship from a hash.
 
 Test that an unrelated file remains writable, the second writer is refused even on different lines, and a completed task releases its reservation. Recheck provider, contract and dependency changes even when a caller’s file is unchanged. Preserve the original snapshot and show added and removed dependencies on amendment. Do not accept edited contents as the original baseline during an upgrade.
+
+### Comparing ordinary work, the kit and conditional SCIP
+
+Use `node audit/pilot.cjs --controlled < records.json` for the three-arm
+comparison. Keep the existing lifecycle schema. In this mode only, A identifies
+ordinary development, C the default kit and S the conditional provider. Submit
+one row for each arm of each case with unique complete session records and
+a provider charge ledger. See `controlledSample()` in pilot.test.cjs for a
+synthetic schema example. Every case must bind the same stack, revision,
+model and label digest across all arms. The host verifies those facts, unseen
+status, isolation and human acceptance. Include the complete investigation
+duration in meter.investigationMs and count all attempts, including retries.
+
+At least six independent stories across two stacks are required for this
+comparison. Report aggregate tokens and investigation time divided by accepted
+changes in each arm. Zero accepted changes or missing controls cannot support a
+savings claim. Harm stops the comparison. A complete calculation remains subject
+to the release owner's review. Keep earlier pilot controls and their arm names
+separate from this experiment.

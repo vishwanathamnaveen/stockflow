@@ -51,12 +51,14 @@ opening the file.
    statement and their attribution, then rerun intake with the same ID. Exit 0 checks only recorded questions.
    The manifest adds accepted statements to the objective and preserves the original task text in change.md.
    If decisions change after baselining, replan from clean sources under a new ID.
-2. **Freshness.** `python tools/context/refresh.py --check` — every service, not only the primary (the manifest reads
+2. **Freshness.** `python tools/context/refresh.py --check --analysis` — every service, not only the primary (the manifest reads
    impacted services' graphs, but records freshness for the primary only). It compares content hashes of the source
    files and of the non-code inputs enrichment used (business rules, coverage, published topics), the service-graph
    input digest, the semantic corpus vs the index, and `knowledge/` vs the knowledge base. Exit 2 → `/refresh-context`
    (`refresh.py --stale`: graphify only where code changed, enrichment only where rules/coverage changed, only
-   changed documents re-embedded; add `--tests` when coverage is missing). From `--stale`: exit 3 = a refresh is running: wait;
+   changed documents re-embedded). Missing test evidence alone does not trigger another refresh. Retain all
+   gaps and reduced confidence in the manifest. An analysis result cannot authorize execution or release.
+   From `--stale`: exit 3 = a refresh is running: wait;
    exit 1 = a stage failed: STOP and report it. Nothing refreshes on its own (hooks do not run in Claude Code), so
    check even when you changed nothing yourself.
 3. **Discovery run.** When a prepared story has an explicit search mode, first inspect

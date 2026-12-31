@@ -101,3 +101,38 @@ for (const mutate of [
   mutate(data, data.cases[0].meter);
   assert.throws(() => score(data));
 }
+
+function controlledSample() {
+  const data = sample();
+  data.cases = data.cases.concat(data.cases.map(r => ({...r,id:'C'+(+r.id.slice(1)+3),group:'G'+(+r.id.slice(1)+3)})));
+  data.cases.push(...data.cases.filter(r => r.arm === 'C').map(r => ({...r,arm:'S'})));
+  data.providerCharges = [];
+  for (const row of data.cases) {
+    row.meter = JSON.parse(JSON.stringify(row.meter));
+    row.control = {stack:+row.id.slice(1) <= 3 ? 'one':'two',revision:'pin',model:'fixed',
+      labels:'c'.repeat(64),isolated:true,unseen:true};
+    const s = row.meter.sessions[0];
+    s.sessionId = 'private-'+row.arm+row.id;
+    s.hookEvent = 'SessionEnd';
+    s.payload = {incomplete:false,toolInputBytes:30,toolResultBytes:20,systemBytes:0,systemEvents:0,repeatedSystemBytes:0};
+    row.meter.investigationMs = row.arm==='A'?200:150;
+    data.providerCharges.push({sessionId:s.sessionId,providerMicros:row.meter.providerMicros});
+  }
+  return data;
+}
+const paired = score.controlled(controlledSample());
+assert.equal(paired.arms.A.tokens,252);
+assert.equal(paired.arms.S.accepted,6);
+assert.equal(paired.savings.C.investigation,0.25);
+assert.equal(paired.savings.S.tokens,0);
+assert.ok(!JSON.stringify(paired).includes('private-'));
+for (const op of [x=>x.cases.pop(),x=>x.providerCharges.pop(),x=>x.cases[0].control.unseen=false,
+  x=>x.cases[1].control.model='other',x=>x.cases[0].meter.investigationMs=0]) {
+  const data = controlledSample();
+  op(data);
+  assert.throws(()=>score.controlled(data));
+}
+const noEvidence = controlledSample();
+for (const r of noEvidence.cases) r.meter.changeAccepted = false;
+assert.equal(score.controlled(noEvidence).savings.C.investigation,null);
+assert.equal(score.controlled(noEvidence).decision,'inconclusive');

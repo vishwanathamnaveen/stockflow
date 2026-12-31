@@ -47,6 +47,8 @@ from common import (load_faiss, COMMON, GRAPHS, code_targets, ROOT, brownfield_c
                     config_entries, config_files, config_key_norm, config_readers,
                     is_business_rule_file, knowledge_excluded, label_for, load_json, registry, rel, route_of,
                     service_dir, service_prefix, source_state, symbol_index, write_atomic)
+from common import inspection, business_rule_files, source_hashes, build_config_hash
+from semantic_corpus import Corpus, content, fingerprint
 from enrich_graph import business_rules, words  # noqa: E402
 
 INDEX_DIR = GRAPHS / "semantic"
@@ -69,9 +71,9 @@ def settings() -> dict:
 # --------------------------------------------------------------------------- corpus
 
 
-def _code_docs() -> list[dict]:
+def _code_docs(services) -> list[dict]:
     docs = []
-    for service in code_targets():
+    for service in services:
         path = service_dir(service) / "graphify-out" / "graph.json"
         if not path.exists():
             continue
@@ -107,10 +109,9 @@ def _rule_docs() -> list[dict]:
     return docs
 
 
-def _api_docs() -> list[dict]:
-    sg = load_json(GRAPHS / "service-graph.json")
+def _api_docs(apis, callers_by_api) -> list[dict]:
     docs = []
-    for api in sg["apis"]:
+    for api in apis:
         links = []
         for sym in symbol_index(api["service"]).product_symbols():
             route = route_of(sym)
@@ -118,7 +119,7 @@ def _api_docs() -> list[dict]:
                     (api.get("registration") and api["location"] == f"{sym.file}:{sym.start}"
                      and api["operation_id"] == sym.qualname)):
                 links.append({"service": api["service"], "symbol": sym.label(), "file": sym.file, "line": sym.start})
-        callers = sorted({e["source"] for e in sg["edges"] if e["type"] == "rest" and e["api"] == api["id"]})
+        callers = callers_by_api.get(api["id"], [])
         text = (f"{api['service']} service HTTP API {api['method']} {api['path']}: {api['summary']}. "
                 f"Operation {words(api['operation_id'] or '')}. Request {api.get('request_schema') or '-'}, "
                 f"response {api.get('response_schema') or '-'}." + (f" Called by {', '.join(callers)}." if callers else ""))
@@ -127,8 +128,7 @@ def _api_docs() -> list[dict]:
     return docs
 
 
-def _topic_docs() -> list[dict]:
-    sg = load_json(GRAPHS / "service-graph.json")
+def _topic_docs(sg) -> list[dict]:
     docs = []
     for topic, info in sg["topics"].items():
         links = []
@@ -146,10 +146,9 @@ def _topic_docs() -> list[dict]:
     return docs
 
 
-def _doc_docs() -> list[dict]:
+def _doc_docs(files, lookups) -> list[dict]:
     docs = []
     # tooling docs, samples and presenter material (brownfield.knowledge_exclude) are excluded
-    files = sorted(set(doc_paths())) + [ROOT / "README.md"]
     for path in files:
         if not path.exists() or knowledge_excluded(path) or is_business_rule_file(path):
             continue
@@ -162,16 +161,19 @@ def _doc_docs() -> list[dict]:
             mentioned = [s for s in registry() if re.search(rf"\b{re.escape(s)}\b", section)]
             docs.append({"id": f"doc:{rel(path)}#{i}", "type": "doc", "service": mentioned[0] if len(mentioned) == 1 else None,
                          "title": f"{rel(path)} — {title}", "text": section[:1500],
-                         "links": _identifier_links(section, mentioned)})
+                         "links": _identifier_links(section, mentioned, lookups)})
     return docs
 
 
-def _identifier_links(text: str, services: list[str]) -> list[dict]:
+QUOTED_IDENTIFIER = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")
+
+
+def _identifier_links(text: str, services: list[str], lookups) -> list[dict]:
     """Code symbols a doc section names in backticks, resolved in the services it mentions (else all)."""
     links, seen = [], set()
-    for ident in re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)`", text):
+    for ident in QUOTED_IDENTIFIER.findall(text):
         for service in services or list(registry()):
-            for link in _link(service, ident.rstrip("()")):
+            for link in lookups.get(ident, {}).get(service, ()):
                 key = (link["service"], link["symbol"])
                 if key not in seen:
                     seen.add(key)
@@ -187,39 +189,98 @@ def _service_docs() -> list[dict]:
             for name, cfg in registry().items()]
 
 
-def _config_docs() -> list[dict]:
+def _config_docs(service, paths) -> list[dict]:
     """One document per (file, profile, key section): the first two segments of the key path, e.g. `app.projects`,
     `spring.datasource`. Linked to the symbols that read its keys and to the file/key itself, so a configuration-only
     change has a landing point even when no code reads the key by name."""
     docs = []
-    for service in registry():
-        for path in config_files(service):
-            sections: dict[tuple, list[dict]] = {}
-            for entry in config_entries(path):
-                prefix = ".".join(entry["key"].split(".")[:2])
-                sections.setdefault((entry["profile"], prefix), []).append(entry)
-            for (profile, prefix), entries in sections.items():
-                lines = [f"{e['key']} = {e['value'] if e['value'] is not None else '...'}"
-                         + (f" ({e['comment']})" if e["comment"] else "") for e in entries]
-                where = rel(path)
-                links, seen = [], set()
-                for e in entries:
-                    for sym in config_readers(service, e["key"]):
-                        if sym.key not in seen and len(links) < 8:
-                            seen.add(sym.key)
-                            links.append({"service": service, "symbol": sym.label(), "file": sym.file, "line": sym.start})
-                links.append({"service": service, "file": where, "line": entries[0]["line"], "key": prefix})
-                docs.append({"id": f"config:{where}#{profile or 'default'}:{prefix}", "type": "config", "service": service,
-                             "title": f"{where} {prefix}" + (f" [{profile}]" if profile else ""),
-                             "text": (f"{service} service configuration {where}" + (f" profile {profile}" if profile else "")
-                                      + f", section {prefix} ({words(prefix.replace('.', ' '))}): " + "; ".join(lines))[:1500],
-                             "keys": [e["key"] for e in entries], "links": links})
+    for path in paths:
+        sections: dict[tuple, list[dict]] = {}
+        for entry in config_entries(path):
+            prefix = ".".join(entry["key"].split(".")[:2])
+            sections.setdefault((entry["profile"], prefix), []).append(entry)
+        for (profile, prefix), entries in sections.items():
+            lines = [f"{e['key']} = {e['value'] if e['value'] is not None else '...'}"
+                     + (f" ({e['comment']})" if e["comment"] else "") for e in entries]
+            where = rel(path)
+            links, seen = [], set()
+            for e in entries:
+                for sym in config_readers(service, e["key"]):
+                    if sym.key not in seen and len(links) < 8:
+                        seen.add(sym.key)
+                        links.append({"service": service, "symbol": sym.label(), "file": sym.file, "line": sym.start})
+            links.append({"service": service, "file": where, "line": entries[0]["line"], "key": prefix})
+            docs.append({"id": f"config:{where}#{profile or 'default'}:{prefix}", "type": "config", "service": service,
+                         "title": f"{where} {prefix}" + (f" [{profile}]" if profile else ""),
+                         "text": (f"{service} service configuration {where}" + (f" profile {profile}" if profile else "")
+                                  + f", section {prefix} ({words(prefix.replace('.', ' '))}): " + "; ".join(lines))[:1500],
+                         "keys": [e["key"] for e in entries], "links": links})
     return docs
 
 
+@inspection()
 def corpus() -> list[dict]:
-    return (_code_docs() + _rule_docs() + _api_docs() + _topic_docs() + _doc_docs() + _service_docs()
-            + _config_docs())
+    """Each group has its own content dependencies, including non-local symbol lookups.
+    Reuse parsed docs only, never test evidence, authorization, or source freshness.
+    """
+    modules = Path(__file__).parent
+    compiler = [(p.name, content(p)) for p in sorted(modules.glob("*.py"))]
+    docs = Corpus(INDEX_DIR, [1, build_config_hash(), brownfield_config(), list(registry()),
+                              content(ROOT / "config/conventions.yaml"), compiler])
+    symbols = {}
+    for service in code_targets():
+        base = service_dir(service)
+        # A graph changes separately from source when coverage or enrichment changes.
+        path = base / "graphify-out/graph.json"
+        docs.add(f"code:{service}", [service_prefix(service), content(path)], lambda: _code_docs([service]))
+        cfg = registry().get(service, {})
+        symbols[service] = fingerprint([source_hashes(base), cfg])
+    all_symbols = fingerprint(symbols)
+    docs.add("rules", [all_symbols, [(rel(p), content(p)) for p in business_rule_files()]], _rule_docs)
+    graph = load_json(GRAPHS / "service-graph.json")
+    callers = {}
+    for edge in graph["edges"]:
+        if edge["type"] == "rest":
+            callers.setdefault(edge["api"], set()).add(edge["source"])
+    callers = {k: sorted(v) for k, v in callers.items()}
+    seen = Counter()
+    for api in graph["apis"]:
+        seen[api["id"]] += 1
+        i = seen[api["id"]]
+        # Include caller evidence even when the destination itself has not changed.
+        docs.add(f"api:{i}:{api['id']}", [api, callers.get(api["id"]), symbols[api["service"]]],
+                 lambda: _api_docs([api], callers))
+    docs.add("topics", [all_symbols, graph["topics"], [e for e in graph["edges"] if e["type"] == "publishes"]],
+             lambda: _topic_docs(graph))
+    markdown = {}
+    identifiers = set()
+    for path in sorted(set(doc_paths())) + [ROOT / "README.md"]:
+        if not path.is_file() or knowledge_excluded(path) or is_business_rule_file(path):
+            continue
+        raw = path.read_bytes()
+        names = sorted(set(QUOTED_IDENTIFIER.findall(raw.decode("utf-8", errors="replace"))))
+        identifiers.update(names)
+        markdown[path] = (hashlib.sha256(raw).hexdigest(), names)
+    # Unqualified references can bind to any service, including a new match after a
+    # source edit. Re-resolve only changed targets, including previously empty hits.
+    lookups = {}
+    if identifiers:
+        query = fingerprint(sorted(identifiers))
+        for service in registry():
+            def resolve():
+                return {name: links for name in sorted(identifiers) if (links := _link(service, name))}
+            hits = docs.lookup(service, [symbols[service], query], resolve)
+            for name, links in hits.items():
+                lookups.setdefault(name, {})[service] = links
+    for path, (digest, names) in markdown.items():
+        refs = {name: lookups.get(name) for name in names}
+        docs.add(f"doc:{rel(path)}", [digest, refs], lambda: _doc_docs([path], lookups))
+    docs.add("services", registry(), _service_docs)
+    for service in registry():
+        for path in config_files(service):
+            docs.add(f"config:{service}:{rel(path)}", [content(path), symbols[service]],
+                     lambda: _config_docs(service, [path]))
+    return docs
 
 
 # --------------------------------------------------------------------------- models
@@ -281,19 +342,36 @@ def encoder_profile(name):
     return profile
 
 
-@lru_cache
-def model(name: str):
+@lru_cache(maxsize=2)
+def _load_model(name, device, profile_digest):
     """Load from the local cache first (no network, works air-gapped); download only on first use."""
     from sentence_transformers import SentenceTransformer  # heavy import: only when needed
     try:
-        return SentenceTransformer(name, device="cpu", local_files_only=True)
+        return SentenceTransformer(name, device=device, local_files_only=True)
     except Exception:
         try:  # TLS-inspecting proxy: trust the OS certificate store for the one-time download, as pip >= 24.2 does
             import truststore
             truststore.inject_into_ssl()
         except ImportError:
             pass
-        return SentenceTransformer(name, device="cpu")
+        return SentenceTransformer(name, device=device)
+
+
+def model(name: str, *, device="cpu"):
+    # Replacing weights at the same path must not relabel a live encoder.
+    return _load_model(name, device, fingerprint(encoder_profile(name)))
+
+
+model.cache_clear = _load_model.cache_clear
+
+
+def checked_profile(name, initial, *, reused):
+    current = encoder_profile(name)
+    if current != initial:
+        # A first Hub download may resolve an initially unknown revision.
+        if reused or "revision" in initial or "revision" not in current or dict(initial, revision=current["revision"]) != current:
+            raise IndexInconsistent("model changed during build")
+    return current
 
 
 def token_windows(text, prefix, tokenizer, limit, *, lengths=None):
@@ -318,7 +396,7 @@ def token_windows(text, prefix, tokenizer, limit, *, lengths=None):
     return result
 
 
-def encode_texts(encoder, texts, prefix="", *, batch_size=32):
+def encode_texts(encoder, texts, prefix="", *, batch_size=32, batches=None):
     """One normalized vector per input. Retain all tokens in oversized inputs."""
     import numpy as np
 
@@ -333,9 +411,14 @@ def encode_texts(encoder, texts, prefix="", *, batch_size=32):
         windows.extend(chunks)
     import retrieval_metrics
     with retrieval_metrics.measure("embedding") as stats:
-        stats["windows"] = len(windows)
-        vectors = encoder.encode(windows, normalize_embeddings=True, batch_size=batch_size, show_progress_bar=False)
-        stats["embedding_tokens"] = sum(lengths)
+        if batches is None:
+            vectors = encoder.encode(windows, normalize_embeddings=True, batch_size=batch_size, show_progress_bar=False)
+            stats["windows"] = len(windows)
+            stats["embedding_tokens"] = sum(lengths)
+        else:
+            vectors = batches.encode(encoder, windows, lengths, batch_size)
+            stats["windows"] = batches.encoded
+            stats["embedding_tokens"] = batches.tokens
     if len(vectors) != len(windows):
         raise ValueError("incomplete embedding batch")
     pooled = []
@@ -441,9 +524,12 @@ def freshness() -> dict:
         return {"state": "stale", "damaged": "meta.json"}
     if damage := cache_damage(meta, INDEX_DIR, "docs.jsonl", "docs_sha"):
         return {"state": "stale", "damaged": damage}
-    indexed = {d["id"]: (d.get("hash"), d.get("meta_hash"))
-               for d in map(json.loads, docs_path.read_text(encoding="utf-8").splitlines())}
-    now = {d["id"]: (_text_hash(d["text"]), _meta_hash(d)) for d in corpus()}
+    docs = corpus()
+    prior = docs.records(meta.get("docs_sha")) if isinstance(docs, Corpus) else None
+    if prior is None:
+        prior = map(json.loads, docs_path.read_text(encoding="utf-8").splitlines())
+    indexed = {d["id"]: (d.get("hash"), d.get("meta_hash")) for d in prior}
+    now = {d["id"]: (d.get("hash") or _text_hash(d["text"]), d.get("meta_hash") or _meta_hash(d)) for d in docs}
     common_ids = set(now) & set(indexed)
     diff = {"new": sorted(set(now) - set(indexed)), "removed": sorted(set(indexed) - set(now)),
             "changed": sorted(i for i in common_ids if now[i][0] != indexed[i][0]),
@@ -454,6 +540,15 @@ def freshness() -> dict:
     stale = model_changed or embed_changed or runtime_changed or any(diff.values())
     out = {"state": "stale" if stale else "fresh", **{k: len(v) for k, v in diff.items()},
            "examples": (diff["changed"] + diff["new"] + diff["removed"] + diff["metadata_changed"])[:5]}
+    if isinstance(docs, Corpus):
+        out.update(groups_reused=docs.reused, groups_regenerated=docs.regenerated)
+        if not stale and docs.regenerated:
+            # Upgrade an existing index without assigning new offsets to differently ordered records.
+            if [d["id"] for d in docs] == list(indexed):
+                try:
+                    docs.save(meta["docs_sha"])
+                except OSError:
+                    pass  # a read-only checkout can still answer a freshness query
     if runtime_changed:
         out["encoder_changed"] = True
     if embed_changed:
@@ -466,17 +561,25 @@ def freshness() -> dict:
 def build(full: bool = False) -> dict:
     """Incremental: vectors of documents whose text is unchanged are reused (vectors.npy + docs.jsonl hashes);
     only new/changed documents are embedded, and the model is not loaded at all when nothing changed. Documents
-    whose source disappeared are dropped, because the corpus is regenerated from the current graphs every time."""
+    whose source disappeared are dropped by enumerating only live inputs when assembling the corpus."""
     import io
 
     faiss = load_faiss()
     import numpy as np
     cfg = settings()
-    state = source_state()
-    docs = corpus()
+    # A process hosting multiple builds must not bind freshly changed symbols
+    # against an earlier revision's in-process AST cache.
+    if hasattr(symbol_index, "cache_clear"):
+        symbol_index.cache_clear()
+    if full:
+        (INDEX_DIR / "sources.json").unlink(missing_ok=True)
+    with inspection():
+        state = source_state()
+        docs = corpus()
     for d in docs:
-        d["hash"] = _text_hash(d["text"])
-        d["meta_hash"] = _meta_hash(d)
+        d["hash"] = d.get("hash") or _text_hash(d["text"])
+        d["meta_hash"] = d.get("meta_hash") or _meta_hash(d)
+    profile = encoder_profile(cfg["model"])
     cached: dict[str, np.ndarray] = {}
     old_ids: set[str] = set()
     meta_path, vec_path, docs_path = INDEX_DIR / "meta.json", INDEX_DIR / "vectors.npy", INDEX_DIR / "docs.jsonl"
@@ -485,13 +588,15 @@ def build(full: bool = False) -> dict:
         docs_bytes, vec_bytes = docs_path.read_bytes(), vec_path.read_bytes()
         trusted = _cache_trusted(old_meta, docs_bytes, vec_bytes)
         if trusted:
-            old_docs = [json.loads(line) for line in docs_bytes.decode("utf-8").splitlines()]
+            old_docs = docs.records(old_meta.get("docs_sha")) if isinstance(docs, Corpus) else None
+            if old_docs is None:
+                old_docs = [json.loads(line) for line in docs_bytes.decode("utf-8").splitlines()]
             old_ids = {d["id"] for d in old_docs}
         if not trusted:
             print("warning: vectors.npy and docs.jsonl are from different builds; re-embedding everything")
         if (not full and trusted and old_meta.get("model") == cfg["model"]
                 and old_meta.get("embed_version", 1) == EMBED_VERSION
-                and old_meta.get("encoder") == encoder_profile(cfg["model"])):
+                and old_meta.get("encoder") == profile):
             old_vectors = np.load(io.BytesIO(vec_bytes))
             for i, old in enumerate(old_docs):
                 if old.get("hash") and i < len(old_vectors):
@@ -500,12 +605,24 @@ def build(full: bool = False) -> dict:
         raise SystemExit("semantic index: nothing to index (no services, code graphs or documents found). Check that "
                          "config/services.yaml lists the app's services with their real paths, then rerun refresh.py; "
                          "for an unusual layout run /setup-context (docs/LAYOUT-RECIPES.md)")
-    todo = [d for d in docs if d["hash"] not in cached]
-    windows = 0
+    from embedding_batches import Batches
+    todo = list({d["hash"]: d for d in docs if d["hash"] not in cached}.values())
+    batch_size = cfg.get("batch_size", 32)
+    if type(batch_size) != int or not 1 <= batch_size <= 1024:
+        raise ValueError("semantic.batch_size must be between 1 and 1024")
+    device = cfg.get("build_device", "cpu")
+    encoder = None
     if todo:
-        fresh, windows = encode_texts(model(cfg["model"]), [d["text"] for d in todo])
+        encoder = model(cfg["model"]) if device == "cpu" else model(cfg["model"], device=device)
+    profile = checked_profile(cfg["model"], profile, reused=bool(cached))
+    batches = Batches(INDEX_DIR, [cfg["model"], profile, EMBED_VERSION, device, batch_size],
+                      cfg.get("checkpoint_windows", 128), resume=not full)
+    if todo:
+        fresh, _ = encode_texts(encoder, [d["text"] for d in todo], batch_size=batch_size, batches=batches)
         for d, vec in zip(todo, fresh):
             cached[d["hash"]] = np.asarray(vec, dtype="float32")
+    if encoder_profile(cfg["model"]) != profile:
+        raise IndexInconsistent("model changed during semantic build")
     vectors = np.asarray([cached[d["hash"]] for d in docs], dtype="float32")
     index = faiss.IndexFlatIP(vectors.shape[1])   # exact cosine (vectors are normalised); fine below ~1M docs
     index.add(vectors)
@@ -518,14 +635,19 @@ def build(full: bool = False) -> dict:
     write_atomic(docs_path, docs_bytes)
     write_atomic(vec_path, vec_bytes)
     write_atomic(INDEX_DIR / "index.faiss", index_bytes)
-    meta = {"model": cfg["model"], "encoder": encoder_profile(cfg["model"]),
+    meta = {"model": cfg["model"], "encoder": profile,
             "embed_version": EMBED_VERSION, "dim": int(vectors.shape[1]), "documents": len(docs),
-            "embedded_now": len(todo), "windows_encoded": windows, "reused": len(docs) - len(todo),
+            "embedded_now": len(todo), "windows_encoded": batches.encoded, "windows_resumed": batches.resumed,
+            "duplicate_windows": batches.duplicates, "reused": len(docs) - len(todo), "build_device": device,
             "removed": len(old_ids - {d["id"] for d in docs}),
             "by_type": dict(Counter(d["type"] for d in docs)), "commit": head_commit(), **state,
             "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "docs_sha": _sha(docs_bytes), "vectors_sha": _sha(vec_bytes), "index_sha": _sha(index_bytes)}
+    if isinstance(docs, Corpus):
+        meta.update(groups_reused=docs.reused, groups_regenerated=docs.regenerated)
+        docs.save(meta["docs_sha"])
     write_atomic(meta_path, json.dumps(meta, indent=2))
+    batches.clear()
     _loaded.cache_clear()
     return meta
 

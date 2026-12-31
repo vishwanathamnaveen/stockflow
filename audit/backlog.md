@@ -23,14 +23,14 @@
 
 See [operating instructions](../docs/OPERATIONS.md) for G01–G05, S01–S03 and D01–D03. No client Git cleanup or history changes were performed. Only inactive wiki generations have reversible quarantine. Offline inventory verification requires a separately supplied approved package set. An upgrade from 2.15.0 preserved client settings and dependency files and restored the original hashes after a conflict check. This does not cover interrupted installs.
 
-For S04, use `KIT_TEST_MARKER` with a synthetic value in a disposable fixture and run `python audit/canary.py APP --staged`. Check accessible raw files and the Git index. Review compressed exports, external endpoints, retention and deletion separately.
+For S04, use `KIT_TEST_MARKER` with a synthetic value in a disposable fixture and run `python audit/canary.py APP --staged`. Check accessible raw files and the Git index. ZIP and gzip contents have bounded checks. Review other formats, external endpoints, retention and deletion separately.
 
 For S05–S07 and D04, run a pinned copy of [qualification.py](qualification.py) outside the application. The host must authenticate records, isolate untrusted builds, verify actual evidence contents and enforce merge permissions. Local JSON checks alone cannot do this.
 
 ```sh
 python audit/qualification.py APP TASK
 python audit/qualification.py APP TASK --approval /private/approved.json
-python audit/qualification.py APP TASK --approval /private/approved.json --release --results /private/results.json
+python audit/qualification.py APP TASK --approval /private/approved.json --release --results /private/results.json --evidence /private/receipts
 ```
 
 The first command captures review inputs and intentionally exits 2. Bind that object to `reviewed` in trusted records. See [fixture shapes](test_qualification.py) for scope, owner signoffs, runner policy, required evidence digests, risks and release authority. A build decision authorizes no deployment. Missing results require extension and contradictory evidence stops the check. No protected runner was provisioned.

@@ -1,18 +1,22 @@
-Brownfield Starter Kit | P0 changes and test guide
-Branch: codex/incremental-retrieval (based on codex/clean-retrieval at 854a7d7)
-Base: codex/seed-accuracy-cost at 1c99feae3a2482e3a8154598bde7740fdf611d0f
+Brownfield Starter Kit | Release candidate 2.16.0-rc.2
+Local branch codex/brownfield-rc2. Previous candidate ccc8289. Published ancestor 314e72f.
+Sections 1 and 12 describe this release. Earlier P0 numbers identify historical work.
+No model, checkout, native reports, credentials or private indexes ship with this candidate.
 
 1. Get the tested code
 
-  git clone --branch codex/incremental-retrieval --single-branch https://github.com/vishwanathamnaveen/stockflow.git
+  git clone --branch codex/brownfield-rc2 Brownfield-2.16.0-rc.2.bundle stockflow
   cd stockflow
   git status --short --branch
-  git diff --stat 1c99feae3a2482e3a8154598bde7740fdf611d0f HEAD
+  git rev-parse HEAD
+  git fsck --full
+  git diff --stat ccc8289 HEAD
 
-The branch includes the earlier source-evidence and story work plus the P0
-changes below. It contains no new target-repository worktrees, story edits,
-models, generated indexes, logs or benchmark reports. This is a code review
-and testing branch. No change to the default branch is required.
+Compare HEAD and the bundle digest to the independently supplied release record.
+The branch in this bundle includes the evidence changes after 314e72f. Cloning
+the earlier incremental-retrieval branch alone will omit these changes.
+Use a new checkout. Do not overlay the kit source tree onto an application.
+Use section 3 to install it and section 12 to qualify it.
 
 2. What changed
 
@@ -102,7 +106,13 @@ before continuing. Initial setup needs model and dependency access.
 
   cd "$APP"
   python scripts/setup_toolchain.py
-  python tools/context/refresh.py --stale --tests
+  python scripts/run_tests.py --preflight
+  python tools/context/refresh.py --stale
+  python tools/context/refresh.py --check --analysis
+  python -m pytest -q tools/context/reference-tests
+
+Resolve reported gaps before starting required validation. See section 12
+for the full test and release path. Analysis alone never grants approval.
 
 Back in the stockflow checkout with the same environment active:
 
@@ -262,7 +272,7 @@ retries. It cannot prove unchanged content. resultBytesByPhase is JSON bytes.
 For other hosts use their own usage records. No transcript means no measured
 model total. Compare investigation wall time from task start to first edit
 using host timestamps. Include parallel work only once. The CLI timer alone
-cannot measure agent investigation. No new paired benchmark was run here.
+cannot measure agent investigation. See section 12 for controlled comparison requirements.
 
 9. Optional graph providers (P0-5 and P0-6)
 
@@ -278,7 +288,7 @@ the descriptor test, use a disposable environment from the kit root:
   python -m grpc_tools.protoc -I"$TMP/scip" --descriptor_set_out="$SCIP_DESCRIPTOR" "$TMP/scip/scip.proto"
   python -m pytest -q kit/reference-tests
 
-Tested with Node available and the descriptor above. 347 tests passed.
+Earlier 314e72f predecessor run with Node and descriptor recorded 347 passes.
 The binary fixture test skips without SCIP_DESCRIPTOR. The transcript
 test skips without Node. Tests use synthetic inputs, not a live indexer.
 
@@ -308,7 +318,7 @@ These are offline JSON interchange adapters only. Export this shape:
                   ["relative/consumer",2,"full symbol identity",false]]}
 Lines are one-based. True means definition. Use one index per kind.
 The kit does not run indexers or connect to live graph servers. Imports
-are parsed on each checkout, so measure their overhead separately.
+use the persistent local cache in section 11. Measure first import separately.
 
 Run section 4 with --focus-details. Inspect providers for skipped stale
 occurrences, unresolved references and unavailable imports. Modify a source
@@ -417,8 +427,9 @@ the individual provider mapping in section 9 alongside kind and path.
 
 Omitting activation keeps a configured import eager. With no providers,
 the kit uses only its local graph and search index. Conditional retrieval
-checks the local ranking for multiple definitions of a leading symbol or
-missing dependency evidence. A query with no anchors cannot follow a link.
+checks the local ranking for unresolved competing implementations or
+missing dependency evidence. Covered declarations and test doubles alone
+do not require activating a provider. A query with no anchors cannot follow a link.
 Inspect activation and providers in --focus-details. At most three new
 reference leads can supplement the existing shortlist. References remain
 advisory. The model and lexical pass run once for the base packet.
@@ -449,3 +460,199 @@ freeze tickets and expected paths outside agent workspaces. Use separate
 checkouts at the same revision, the same model and comparable warm caches.
 Report focus, review scope and final edit predictions separately. Aggregate
 model usage across all measured calls and report embedding usage separately.
+
+12. Release qualification for 2.16.0-rc.2
+
+Use disposable, independent copies. Compare ccc8289 with this bundle on
+the same hardware, revision, dependencies and approved model. Record the
+interpreter, OS, CPU, weights, loader, package versions, tool versions,
+configuration, run order and cache state. Keep the exact request and
+expected file list hidden from the agents until scoring. Never compare a
+packet hit with an uncached first query or a restore with a full cold build.
+
+12.1 Core and release tests
+
+From the kit root, activate the tested Python 3.12 environment. Enable Node
+and the optional descriptor in section 9 to cover both optional tests.
+Write reports to a separate private directory. Set OLD_KIT to a trusted
+checkout of 2.15.0 (4dfcefa) and repeat with ccc8289.
+
+  python -m pytest -q kit/reference-tests --junitxml="$REPORTS/source.xml"
+  python -m pytest -q audit --junitxml="$REPORTS/audit.xml"
+  node audit/immediate/meter.test.mjs
+  node audit/lifecycle.test.cjs
+  node audit/pilot.test.cjs
+  python audit/qualification/check.py
+  python audit/upgrade_check.py "$OLD_KIT"
+
+The qualification script above checks archived records. Reproduce on the
+target repository separately. Audit tests exercise temporary local Git
+repositories, worktrees, a submodule, no-Git and no-Node paths, a simulated
+interruption, marker detection and approval failures. The meter test checks
+both streamed usage and redaction. No test grants deployment approval.
+
+Repeat section 3 for a clean install and one configured with the approved
+local model path. Verify the installed version in .claude/brownfield-kit.json.
+Run in each application with separate reports.
+
+  python -m pytest -q tools/context/reference-tests --junitxml="$REPORTS/installed.xml"
+  python tools/context/harness.py
+  python tools/context/harness.py
+
+Check existing audit history is unchanged. With brownfield.harness false,
+the optional progress and decisions files are omitted. Verify the service
+owners and shared_suite in config/services.yaml. An external test_command
+needs a fresh junit glob and coverage mapping. Use test_cwd only for an
+approved directory within the checkout. A suggested command does not
+prove that a reporter is installed. Inspect scripts/run_tests.py --preflight
+before running any project commands. A gap exits 2.
+
+12.2 OPT-01, OPT-03 and OPT-06
+
+  python tools/context/refresh.py --check --analysis
+  python tools/context/refresh.py --readiness
+  python tools/context/refresh.py --stale
+  python tools/context/refresh.py --check --analysis
+
+Time initial migration separately from repeat checks. Fresh artifacts plus
+missing coverage permit analysis with gaps. A stale graph or index must
+still block. Never rerun --stale solely because coverage is missing.
+--readiness and plain --check still expose test gaps. Read-only assessment
+may initialize a derived semantic dependency map in the local index.
+After a small edit, rename, delete and restore, compare ordered document
+IDs, hashes, source locations, vector values, search results and graph edges
+with a clean rebuild on an independent copy. Verify references to removed
+symbols disappear. An unchanged build must embed zero documents. Record
+groups_reused and groups_regenerated. Test an owner-only change and a
+description change without re-extracting code. Compare the final scope and
+review new owners. Keep full overall extraction for cross-service links.
+
+Run a full native baseline first. For an existing change with a baseline
+and current manifest, use the targeted path in development.
+
+  python scripts/run_tests.py
+  python scripts/run_tests.py --preflight --task TASK
+  python tools/context/refresh.py --stale --tests --task TASK
+  python tools/context/refresh.py --check --task TASK
+
+Test a changed dependency, a shared file, a previously failing unrelated
+suite and a new failure. Compare with the last full suite for this checkout.
+Missing, failed or stale selected evidence cannot pass. Never use --task
+or --analysis for release. Run in the same isolated job with a unique
+BROWNFIELD_JOB_ID on a clean revision after resolving all gaps.
+
+  python tools/context/refresh.py --stale --tests
+  python tools/context/refresh.py --check --strict
+
+12.3 OPT-02
+
+Keep serial CPU defaults for unqualified hosts. Trial BROWNFIELD_GRAPH_JOBS
+or scripts/graphify_all.py --jobs 2 and 4 on disjoint service directories.
+Compare with --jobs 1. Verify node and edge digests, memory use and native
+worker limits. Run scripts/graphify_all.py --viewers separately. Verify
+HTML, tree, callflow and wiki output. Test stale wiki input after deletion.
+
+Set brownfield.semantic.batch_size, checkpoint_windows and build_device
+only after testing. Defaults are 32, 128 and cpu. Interrupt an ordinary
+semantic_index.py build after a checkpoint on a disposable checkout. Rerun
+it, check resumed counts and compare with build --full. Corrupt a checkpoint
+and change model or loader. Expect recomputation. Compare ranking on fixed
+queries, including long inputs. Never infer full cold setup time from a
+short batch. Local caches contain sensitive source-derived data.
+
+Use a separate clean analysis job without var/quality reports. Run
+refresh.py --stale there. A trusted CI job can export a graph and semantic
+baseline to a new path outside the application. Use a protected channel
+for the digest. Restore before local testing into a clean matching checkout installed with
+the same kit, model, project ID and configuration.
+
+  python tools/context/index_baseline.py export "$PRIVATE/seed.zip" --project "$PROJECT"
+  python tools/context/index_baseline.py restore "$PRIVATE/seed.zip" --project "$PROJECT" --sha256 "$APPROVED_SHA256"
+  python tools/context/refresh.py --check --analysis
+
+Verify wrong project, changed inputs, changed runtime, wrong digest and
+damaged archive are refused. No tests, approval, live writable state,
+optional viewers or knowledge store are supplied by the baseline. Rebuild
+any separate knowledge store locally. Run the normal release checks again.
+
+12.4 OPT-04 and OPT-05
+
+  python tools/context/workflow.py TASK --handoff context-builder-agent
+  python tools/context/workflow.py TASK --handoff context-builder-agent --previous "$SNAPSHOT" --confirmed "$PREVIOUS_DIGEST"
+  python tools/context/workflow.py TASK --validate-repair "$DELTA"
+  python tools/context/manifest.py --check-plan TASK
+
+Use the second command only in a live builder that retained the prior
+handoff. Compare the complete decision digest with --view full. Unchanged
+evidence may be omitted. Removed keys must be explicit. For a draft repair
+supply the current plan_binding and an edits array of exact from/to table
+rows. Validation checks the entire reconstructed draft without writing
+it. Apply verified changes and rerun the plan check. Preserve source review,
+independent review, scope amendment and human gates. An independent reviewer
+starts fresh. Verify that an invalid row, stale binding, uncovered criterion
+and outside-scope path fail. No delta may approve a change.
+
+In brownfield.phase_policy configure exact provider model IDs under models
+by role and handoff limits max_context_bytes and max_output_tokens. The host
+must enforce the output limit and send one actual provider receipt per call.
+Repeat --handoff ROLE with --usage PRIVATE_JSONL. Test wrong model, missing
+receipt, extra calls and an exceeded budget. Report input and output tokens
+separately from packet bytes. Measure human time and model time separately.
+
+Run section 11 in two isolated applications with identical inputs. Inspect
+alternate source locations per file, sibling implementations, UI hints,
+dependencies.review_links and data.storage_paths. Check ambiguity, absent
+provider, changed source and ambiguous handler ownership. Verify source
+before expanding scope. Score distinct production paths against frozen
+labels once per story. Keep retrieval, approved plan, executed edits and
+accepted behavior as separate metrics. Static storage evidence does not
+prove runtime SQL or full reverse column lineage.
+
+12.5 Protected release and comparison
+
+Run the control code from an independently trusted kit checkout. Keep
+approval records, licensed inventory and evidence outside the application.
+Authenticate author, reviewers, service owners and the release owner using
+the host. Enforce restricted ephemeral jobs, no secrets, reviewed command
+and network allowlists, private artifacts and retention expiry. Independently
+verify protected merges, retention, deletion and supplier provenance.
+
+  python audit/qualification.py "$APP" TASK
+  python audit/qualification.py "$APP" TASK --approval "$APPROVAL"
+  python audit/qualification.py "$APP" TASK --approval "$APPROVAL" --release --results "$RESULTS" --evidence "$RECEIPTS"
+
+The capture exits 2. Use the exact reviewed object and approval_id in each
+protected CHECK.json file named for the corresponding CHECKS entry. Include
+check, passed and the host's substantive evidence. Bind its raw SHA-256 to
+checks[CHECK].evidence in the results. Match positive retention_days against
+the approved max_retention_days and require private_artifacts in both.
+See audit/test_qualification.py for the input shape. Missing or tampered
+receipts block release. Run audit/canary.py on private synthetic outputs
+including staged files, ZIP and gzip. Review unsupported formats separately.
+
+  node audit/pilot.cjs --controlled < "$PAIRED_RECORDS"
+
+See audit/pilot.test.cjs controlledSample for a synthetic schema example.
+Run at least six owner-labelled unseen changes on at least two stacks,
+using separate checkouts, independent sessions and the same provider/model.
+A is ordinary development, C uses the default kit and S enables conditional
+SCIP. Counterbalance order. Bind each case to its stack, revision, model and
+label digest under control. Record isolated and unseen flags, investigationMs
+under meter, unique complete session receipts, actual providerCharges,
+human minutes, setup cost, failed attempts, acceptance and missed dependencies.
+Authenticate the records on the host. Report per-accepted-change results.
+Zero accepted work, an undersized cohort or harm cannot support savings.
+A local short prompt comparison cannot qualify this release.
+
+12.6 Recovery
+
+Preview and apply with the same version and private --backup directory.
+Publication with --backup stages the managed files before it writes the
+checkout. The recovery record precedes publication. Preview --restore first,
+resolve conflicting edits separately and retry after an interrupted restore.
+
+  python install.py "$APP" --restore "$BACKUP"
+  python install.py "$APP" --restore "$BACKUP" --apply
+
+Verify original file hashes and native tests. Run the platform matrix on
+each OS offered to teams. Linux checks alone do not qualify other platforms.

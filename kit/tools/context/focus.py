@@ -92,16 +92,34 @@ class Focus:
 def packet(manifest, ranked, limit=5):
     """Retain corroborated evidence first. Unverified suggestions never expand authority."""
     evidence = manifest.get("edit_evidence") or []
-    seen = set()
-    review = []
+    review = {}
     for row in [*evidence, *ranked]:
-        if row["file"] not in seen:
-            review.append({k: row[k] for k in ("file", "line", "via", "cosine") if k in row})
-            seen.add(row["file"])
-        if len(review) == limit:
-            break
+        path = row["file"]
+        if path not in review:
+            if len(review) >= limit:
+                continue
+            review[path] = {k: row[k] for k in ("file", "line", "via", "cosine") if k in row}
+        for item in locations([row]):
+            add_location(review[path], item["line"], item.get("via", ""))
     return {"advisory": True, "prior_candidates": manifest.get("edit_candidates", []),
-            "review": review}
+            "review": list(review.values())}
+
+
+def add_location(row, line, name):
+    """Keep up to two additional source locations under the same file budget."""
+    other = row.get("alternates", [])
+    if (type(line) is int and line > 0 and line != row["line"] and len(other) < 2
+            and all(loc["line"] != line for loc in other)):
+        row.setdefault("alternates", []).append(dict(line=line, via=name))
+
+
+def locations(rows):
+    """Present a primary location for every file before the alternative sites."""
+    yield from rows
+    for row in rows:
+        for extra in row.get("alternates", []):
+            yield dict(file=row["file"], line=extra["line"], via=extra["via"],
+                       evidence=row.get("evidence", []))
 
 
 class SourceSnapshot:
@@ -267,10 +285,12 @@ def trace(snapshot, seeds, terms, depth=2, *, max_files=32, max_edges=512):
 def extend_references(snapshot, functional, rows, extra=3):
     """Corroborate located leads without displacing local evidence or repeating search."""
     terms = set(words(functional["intent"] + " " + functional["surface"]))
-    known = {r["file"]: {**r, "evidence": list(r.get("evidence", []))} for r in rows}
+    known = {r["file"]: {**r, "evidence": list(r.get("evidence", [])),
+                         **({"alternates": list(r["alternates"])} if r.get("alternates") else {})}
+             for r in rows}
     found = {}
     kinds = [k + "_reference" for k in snapshot.provider.indexes]
-    for row in rows:
+    for row in locations(rows):
         origin = row["file"]
         for edge in snapshot.provider.neighbors(origin, kinds=kinds, line=row["line"], radius=6, budget=24):
             line, label, peer, n, symbol, relation = edge
@@ -294,9 +314,105 @@ def extend_references(snapshot, functional, rows, extra=3):
             known[r["file"]] = dict(file=r["file"], line=r["line"], via=r["via"],
                                     score=round(r["score"], 3), evidence=[])
         dest = known[r["file"]]
+        add_location(dest, r["line"], r["via"])
         dest["evidence"] = sorted(set(dest["evidence"]) |
                                   {"reference:" + r["via"] + ":" + k for _, k in r["links"]})
     return list(known.values())
+
+
+def _crossings(snapshot, functional, roots, proof, support):
+    """Find omitted declarations and exchange types near bounded source anchors.
+
+    Exact names and independent source occurrences are required. A matching
+    filename alone cannot add a sibling. No call or edit is inferred here.
+    """
+    from common import is_test_path
+    if not hasattr(snapshot, "definitions"):
+        return
+    action = set(words(functional["intent"]))
+    terms = action | set(words(functional["surface"]))
+    details = terms | set(words(" ".join(functional.get("acceptance", []))))
+    # Match inflections and compounds only at token boundaries.
+    def stems(term):
+        return {term} | {term[:-len(s)] for s in ("ed", "ing", "y", "ure")
+                         if term.endswith(s) and len(term) - len(s) >= 4}
+
+    query = set().union(*(stems(t) for t in details))
+
+    intent = set().union(*(stems(t) for t in action))
+
+    def alignment(name, vocabulary=query):
+        parts = list(words(name))
+        hits, pos = 0, 0
+        while pos < len(parts):
+            if pos+1 < len(parts) and parts[pos]+parts[pos+1] in vocabulary:
+                pos += 2
+                hits += 2
+            else:
+                hits += bool(stems(parts[pos]) & vocabulary)
+                pos += 1
+        return hits, len(parts)
+
+    @lru_cache(maxsize=128)
+    def lines(path):
+        return snapshot.docs[path].splitlines()
+
+    def locate(path, n, name, operation=False):
+        src = lines(path)
+        pattern = re.compile(r"\b" + re.escape(name) + (r"\s*\(" if operation else r"\b"))
+        return next((i+1 for i in range(max(0, n-1), min(len(src), n+9))
+                     if pattern.search(src[i])), None)
+
+    seen = set()
+    for path in roots:
+        if is_test_path(path) or not (support[path] & {"query", "intent", "semantic", "anchor"}):
+            continue
+        n = proof[path][1]
+        vicinity = "\n".join(lines(path)[max(0, n-15):n+15])
+        names = set(_IDENTIFIER.findall(vicinity))
+        names.update(tag.split(":")[1] for tag in support[path] if tag.startswith("definition:"))
+        for name in sorted(names):
+            if (path, name) in seen:
+                continue
+            hits, width = alignment(name)
+            if hits < 2 or hits * 3 < width * 2 or alignment(name, intent)[0] < 2:
+                continue
+            seen.add((path, name))
+            if len(seen) > 48:
+                return
+            if name not in snapshot.definitions:
+                continue
+            peers = snapshot.references[name] if name in snapshot.references else {}
+            found = {p: line for p, line in snapshot.definitions[name].items() if not is_test_path(p)}
+            # An operation can have declarations and implementations
+            # in separate files. Require a call-shaped source location.
+            if path in found and len(found) <= 6:
+                declarations = (snapshot.definitions.locations(name, 12)
+                                if hasattr(snapshot.definitions, "locations") else sorted(found.items()))
+                for p, line in declarations:
+                    if p not in found:
+                        continue
+                    if p != path and p not in peers:
+                        continue
+                    at = locate(p, line, name, operation=True)
+                    if at:
+                        yield p, at, name, "operation"
+            # A unique contract must occur on both sides of a boundary.
+            if hits < 3 or len(found) != 1 or path not in peers:
+                continue
+            owner, start = next(iter(found.items()))
+            site = locate(owner, start, name)
+            others = [p for p in peers if p != owner and not is_test_path(p)]
+            if not site or len(others) < 2 or owner not in peers or path == owner:
+                continue
+            yield owner, site, name, "exchange"
+            for peer in sorted(others):
+                # A relevant peer must independently name the same concepts
+                # and contain a located reference to the exchanged type.
+                score, _ = alignment(Path(peer).stem)
+                loc = peers[peer][-1]
+                if score >= 3 and locate(peer, loc, name) == loc:
+                    yield peer, loc, name, "exchange"
 
 
 def shortlist(snapshot, functional, semantic="auto", encoder_factory=None, limit=8):
@@ -584,6 +700,19 @@ def shortlist(snapshot, functional, semantic="auto", encoder_factory=None, limit
             reason = "semantic unavailable"
     elif semantic == "off":
         reason = "semantic off"
+    # Run after reranking to reuse all existing semantic vectors. Only one
+    # bonus per path, regardless of repeated mentions.
+    ranked = order()
+    boost = scores[ranked[min(3, len(ranked)-1)]]
+    sites = defaultdict(list)
+    for p, n, name, role in _crossings(snapshot, functional, ranked[:6], proof, support):
+        if not sites[p] and p in proof:
+            _, original, symbol = proof[p]
+            if symbol:
+                sites[p].append((original, symbol, "original"))
+        value = 0 if any(s[2] != "original" for s in sites[p]) else boost
+        sites[p].append((n, name, role))
+        vote(p, n, name, value, role + ":" + name)
     ranked = order()
     cutoff = min(scores[ranked[0]] * .28, scores[ranked[len(ranked)//2]] if len(ranked)<5 else scores[ranked[3]])
     result = []
@@ -591,8 +720,16 @@ def shortlist(snapshot, functional, semantic="auto", encoder_factory=None, limit
         if scores[path] < cutoff and len(result) >= 2:
             break
         _,n,symbol = proof[path]
-        result.append(dict(file=path, line=n, via=symbol, score=round(scores[path],3),
-                           evidence=sorted(support[path])))
+        # Prefer the actual operation over an incidental type reference.
+        for line, name, role in sites[path]:
+            if role == "operation":
+                n, symbol = line, name
+                break
+        row = dict(file=path, line=n, via=symbol, score=round(scores[path],3),
+                   evidence=sorted(support[path]))
+        for line, name, role in sorted(sites[path], key=lambda item: item[2] != "operation"):
+            add_location(row, line, name)
+        result.append(row)
     return result, reason
 
 
@@ -600,7 +737,7 @@ def compact(rows, docs, reason, ledger=None):
     """Use shortest unambiguous suffixes and exact, bounded ranges."""
     paths = list(docs)
     review = []
-    for row in rows:
+    for row in locations(rows):
         path, n = row["file"], row["line"]
         if path not in docs or not isinstance(n, int):
             continue

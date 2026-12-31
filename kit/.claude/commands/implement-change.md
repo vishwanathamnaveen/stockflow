@@ -53,7 +53,7 @@ reads and follows, not agents that can be launched.
 ```
 load manifest + plan (plan-as-input)
  → GATE: refuse unless rule 40 pre-code gate for workflow.selected is met
- → FRESHNESS: python tools/context/refresh.py --check (every service); refuse if manifest files changed since
+ → FRESHNESS: python tools/context/refresh.py --check --task <id> (all artifacts and affected tests, see change-agent step 2); refuse if manifest files changed since
              task.commit, or the manifest has no seeds.semantic_search.ran: true (rebuild it with /build-context)
  → reserve planned writes including tests and rename paths via manifest.py --reserve-files (change-agent step 2)
  → tests first (characterisation for touched uncovered symbols, failing tests for ACs)
@@ -62,7 +62,7 @@ load manifest + plan (plan-as-input)
      risk voids earlier approvals. For an amendment obtain independent approval of the cumulative
      dependency proposal and pass its externally recorded digest to --verify-scope with --reviewed-scope.
      A local proposal digest is never evidence that a reviewer accepted it.)
- → /refresh-context <id> --tests   (refresh.py --stale --tests, then manifest.py --verify-scope <id>;
+ → /refresh-context <id> --tests   (refresh.py --stale --tests --task <id>, then manifest.py --verify-scope <id>;
                                     exit 4 = scope grew → scope-change request via --amend before validating)
  → run workflow.required_checks → change.md `## Verification` (results + refresh snapshot; --verify-scope has
      already written the scope check block there)
@@ -71,7 +71,7 @@ load manifest + plan (plan-as-input)
  → repair loop from findings only (max 3) → needs_human; every repair edit → /refresh-context <id> again, then
      the reviewers again
  → decision-ledger-writer → python tools/context/record_episode.py <id> --outcome … --lessons "…"
- → CLOSE GATE: python tools/context/refresh.py --check   (exit 0: nothing changed since the last refresh;
+ → CLOSE GATE: python tools/context/refresh.py --check --task <id>   (exit 0: nothing changed since the last refresh;
                                                             exit 2 → /refresh-context again, then re-validate)
  → SCORECARD (main session): python tools/context/evaluate.py change <id> --write   (exit 0 PASS | 1 ATTENTION |
      2 FAIL) → change.md `## Evaluation`; for every FAIL / WARN finding one line under `### Judgement`:
@@ -106,7 +106,7 @@ Unknowns the plan does not resolve → stop that step, ask, record in the ledger
 - [ ] Tests for every AC; characterisation tests for touched uncovered symbols
 - [ ] All `workflow.required_checks` green, incl. impacted services' suites; e2e when cross-service
 - [ ] change-judge PASS; code review no blocking findings; security PASS when guarded
-- [ ] `/refresh-context` after the last edit: exit 0, scope check within scope (or amended); `refresh.py --check` exit 0 at close
+- [ ] `/refresh-context` after the last edit: exit 0, scope check within scope (or amended); `refresh.py --check --task <id>` exit 0 at close
 - [ ] `## Verification` in `change.md`, completed `decision-ledger.md`, episode appended
 - [ ] `## Evaluation` scorecard in `change.md` written by the tool; every FAIL / WARN has cause + owner + fix
 - [ ] Command audit row under `## Command audit` in `decision-ledger.md`; harness updated
@@ -135,3 +135,13 @@ A review requesting fixes adds `--repair` at finish, followed by repair, verify 
 Stop on nonzero exit. A journal does not authorize an edit or replace independent human approval.
 If `brownfield.harness` is explicitly false, omit the optional harness update. Retain the decision ledger,
 verification and evidence checks.
+
+### Dispatch limits
+
+Start each role with `python tools/context/workflow.py ID --handoff ROLE` for its decision and
+review evidence. Keep the complete plan, manifest and diff independently accessible to each reviewer.
+The host must apply the returned model and max_output_tokens before dispatch. If an explicit cap
+cannot be enforced, stop and resolve with the operator. Match the per-call receipt using the same
+command with `--usage RECEIPT_JSONL` and the exact configured provider model. A failed check stops
+the next dispatch. Multiple calls require separate checks and reconciliation with the session total.
+Keep the full phase journal and all sign-offs. Never pass a builder delta to an independent reviewer.

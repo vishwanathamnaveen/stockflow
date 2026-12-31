@@ -16,7 +16,7 @@ by hand** — a fact that a tool did not compute is not a fact.
 ## When to use
 - Inside `/implement-change`: after the last code edit, **before** required checks and change-judge; again after any
   repair-loop edit.
-- Before `/build-context` when `refresh.py --check` exits 2 (the builder skill already does this).
+- Before `/build-context` when `refresh.py --check --analysis` exits 2 (the builder skill already does this).
 - After pulling or switching branches, when you are about to rely on search or a manifest.
 - After editing anything the context is built from outside `/implement-change`: code, `docs/business-rules.md`,
   `contracts/**`, `config/**`, `knowledge/**`.
@@ -33,7 +33,7 @@ not check freshness yet. A manual edit stays invisible to the graphs and index u
 
 ## Execution order
 ```
-python tools/context/refresh.py --stale [--tests]
+python tools/context/refresh.py --stale [--tests [--task <task-id>]]
   exit 0 → continue          exit 1 → STOP: report the failed stage verbatim; never claim success
   exit 3 → another refresh holds the lock: wait for it, then run again (never delete the lock by hand)
 [task-id] python tools/context/manifest.py --verify-scope <task-id> [--reviewed-scope <externally approved digest>]
@@ -47,12 +47,18 @@ python tools/context/refresh.py --stale [--tests]
 report (below)
 ```
 
+Use `--task` with the current change for development verification. The tool checks the manifest, the original
+baseline and edits, adds dependent consumers, and falls back to all suites for shared or unassigned changes.
+Prior failures are informational. A failing selected suite always blocks, including a previously failing one.
+Missing reports remain explicit gaps during analysis. Run `--stale --tests` without a task for release, followed
+by `--check --strict` in the same clean protected job. A task run cannot provide the release snapshot.
+
 ## What it rebuilds (decided by the tool, not by the agent)
 | Changed | Rebuilt |
 |---|---|
 | a service source file in any language the kit reads (modified / new / deleted), engine version or build config | graphify + enrichment for that service + overall graph |
 | only `docs/business-rules.md`, coverage, or the topics a service publishes | enrichment only (seconds) |
-| config, contracts, service-package code | service graph (it is regenerated on every refresh anyway: cheap, and enrichment reads it) |
+| config, contracts, service-package code | service graph when its inputs changed or an explicit rebuild was requested |
 | any document the index would now build differently (or the embedding model) | changed/new documents re-embedded, removed ones dropped; the rest reused (model not loaded when nothing changed) |
 | a file under `knowledge/` added / changed / removed | that file re-extracted and re-embedded (knowledge base, `graphs/kb/`) |
 | anything, when a wiki is published (`artifacts/wiki/current.json`) | nothing rebuilt: `wiki.py status` marks affected pages stale and prints `wiki: fresh / stale` on its own line (`/build-wiki` rebuilds; a stale wiki never fails the refresh) |

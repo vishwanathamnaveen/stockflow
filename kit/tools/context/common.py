@@ -14,9 +14,10 @@ import re
 import subprocess
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from fnmatch import fnmatch, fnmatchcase
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
 
 import yaml
@@ -42,20 +43,68 @@ QUALITY = ROOT / "var" / "quality"
 TRACES = ROOT / "var" / "traces"
 LOCAL_STATE = ROOT / "var" / "context"          # refresh lock + last snapshot (local, git-ignored)
 
+# A freshness *read* can share work. Never carry these values across a build,
+# a retry or a second check. No timestamp is used as a substitute for content.
+_INSPECTION = ContextVar("context_inspection", default=None)
+
+
+@contextmanager
+def inspection():
+    if _INSPECTION.get() is not None:
+        yield
+        return
+    token = _INSPECTION.set({})
+    try:
+        yield
+    finally:
+        _INSPECTION.reset(token)
+
+
+def once_per_inspection(fn):
+    """Memoize immutable results within one synchronous, read-only assessment."""
+    @wraps(fn)
+    def read(*args, **kwargs):
+        cache = _INSPECTION.get()
+        if cache is None:
+            return fn(*args, **kwargs)
+        key = (fn, args, tuple(kwargs.items()))
+        if key not in cache:
+            cache[key] = fn(*args, **kwargs)
+        return cache[key]
+    return read
+
 
 def load_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
 def load_json(path: Path) -> dict:
+    if _INSPECTION.get() is not None and path == GRAPHS / "service-graph.json":
+        return _shared_graph(path)
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@once_per_inspection
+def _shared_graph(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@once_per_inspection
+def _physical(path):
+    return path.resolve()
+
+
+@once_per_inspection
 def rel(path: Path) -> str:
-    try:
-        return path.resolve().relative_to(ROOT).as_posix()
-    except ValueError:
-        return path.resolve().as_posix()
+    if _INSPECTION.get() is not None and path.name not in ("", "..") and not path.is_symlink():
+        physical = _physical(path.parent) / path.name
+    else:
+        physical = path.resolve()
+    if physical.parts[:len(ROOT.parts)] == ROOT.parts:
+        return "/".join(physical.parts[len(ROOT.parts):]) or "."
+    if os.name == "nt" and physical.is_relative_to(ROOT):
+        return physical.relative_to(ROOT).as_posix()
+    return physical.as_posix()
 
 
 @lru_cache
@@ -124,6 +173,7 @@ def build_config() -> dict:
     }
 
 
+@once_per_inspection
 def build_config_hash() -> str:
     return hashlib.sha1(json.dumps(build_config(), sort_keys=True).encode("utf-8")).hexdigest()[:12]
 
@@ -184,6 +234,15 @@ def code_targets() -> list[str]:
     return list(registry()) + (["common"] if has_common() else [])
 
 
+def shared_suite() -> dict:
+    """A shared library is a test target, never a second service or an authorization override."""
+    path = ROOT / "config" / "services.yaml"
+    cfg = load_yaml(path).get("shared_suite", {}) if path.is_file() else {}
+    if not isinstance(cfg, dict):
+        raise ValueError("shared_suite must be a mapping")
+    return cfg
+
+
 def common_package() -> str:
     """Source folder of the shared library: brownfield.layout.common_package, else its only Python package, else
     the library folder itself (non-Python libraries have no package marker)."""
@@ -199,6 +258,7 @@ def common_package() -> str:
     return found[0] if found else "."
 
 
+@once_per_inspection
 def service_dir(name: str) -> Path:
     if name == "common":
         return COMMON
@@ -279,7 +339,7 @@ def language_of(path: Path | str) -> str | None:
 
 
 def _excluded(path: Path, base: Path, extra: list[str]) -> bool:
-    if SKIP_PARTS & set(path.relative_to(base).parts):
+    if SKIP_PARTS.intersection(path.parts[len(base.parts):]):
         return True
     r = rel(path)
     if any(r == k or r.startswith(k + "/") for k in KIT_PARTS):
@@ -291,23 +351,37 @@ def _excluded(path: Path, base: Path, extra: list[str]) -> bool:
 GRAPH_ONLY_SUFFIXES = (".sql",)
 
 
+@once_per_inspection
+def _inventory(base: Path, nested: tuple) -> tuple:
+    paths = []
+    for directory, dirs, files in os.walk(base):
+        folder = Path(directory)
+        dirs[:] = [d for d in dirs if d not in SKIP_PARTS and folder / d not in nested]
+        paths.extend(folder / name for name in files)
+    return tuple(paths)
+
+
+@once_per_inspection
+def _nested_roots(base: Path) -> tuple:
+    depth = len(base.parts)
+    return tuple(n for n in map(service_dir, code_targets())
+                 if n and len(n.parts) > depth and (n.parts[:depth] == base.parts or os.name == "nt" and base in n.parents))
+
+
+@once_per_inspection
+def _eligible(path, base, exclude):
+    return path.is_file() and not _excluded(path, base, exclude)
+
+
 def source_files(base: Path, *, exclude: list[str] | None = None, extra_suffixes: tuple[str, ...] = ()) -> list[Path]:
     """Every source file an adapter can read under `base` (plus `extra_suffixes`), minus build output, the kit and
     `exclude` globs."""
     if base is None or not base.is_dir():
         return []
     exts = source_extensions() | set(extra_suffixes)
-    nested = [service_dir(o) for o in code_targets() if service_dir(o) is not None]
-    nested = [n for n in nested if n != base and base in n.parents]   # services inside a root-level service
-    out = []
-    for directory, dirs, files in os.walk(base):
-        folder = Path(directory)
-        dirs[:] = [d for d in dirs if d not in SKIP_PARTS and folder / d not in nested]
-        for name in files:
-            path = folder / name
-            if path.suffix.lower() in exts and path.is_file() and not _excluded(path, base, exclude or []):
-                out.append(path)
-    return sorted(out)
+    patterns = tuple(exclude or ())
+    return sorted(p for p in _inventory(base, _nested_roots(base))
+                  if p.suffix.lower() in exts and _eligible(p, base, patterns))
 
 
 def service_excludes(name: str) -> list[str]:
@@ -343,6 +417,7 @@ def is_test_path(path: str) -> bool:
 # --------------------------------------------------------------------------- content hashes / source state
 
 
+@once_per_inspection
 def normalized_md5(path: Path) -> str:
     """MD5 of a text file with CRLF folded to LF, so a Windows working tree (autocrlf) and a Linux CI checkout of the
     same commit hash alike. graphify's own manifest.json hashes raw bytes and is not portable."""
@@ -358,12 +433,18 @@ def files_digest(paths) -> str:
     return data_digest(sorted((rel(p), normalized_md5(p)) for p in paths if p.is_file()))
 
 
+@once_per_inspection
+def _target_paths():
+    return {service_dir(t).resolve(): t for t in code_targets() if service_dir(t) is not None}
+
+
+@once_per_inspection
 def source_hashes(base: Path) -> dict[str, str]:
     """Normalised hash of every source file under a service/lib dir, keyed relative to it (what the code graph is
     built from, .sql files included)."""
-    name = next((t for t in code_targets() if service_dir(t) is not None and service_dir(t).resolve() == base.resolve()), None)
+    name = _target_paths().get(base.resolve())
     excludes = service_excludes(name) if name else []
-    return {p.relative_to(base).as_posix(): normalized_md5(p)
+    return {"/".join(p.parts[len(base.parts):]): normalized_md5(p)
             for p in source_files(base, exclude=excludes, extra_suffixes=GRAPH_ONLY_SUFFIXES)}
 
 
@@ -483,7 +564,10 @@ def source_state(files: dict[str, str] | None = None) -> dict:
 def test_revision() -> dict:
     """Bind suite results to this checkout's revision and inputs, excluding reports they write."""
     files = {p: h for p, h in source_state_files().items() if not p.startswith("var/quality/")}
-    for name, cfg in registry().items():
+    configs = dict(registry())
+    if has_common():
+        configs["common"] = shared_suite()
+    for name, cfg in configs.items():
         for pattern in (cfg.get("junit"), (cfg.get("coverage") or {}).get("path")):
             if pattern and not Path(pattern).is_absolute():
                 for path in service_dir(name).glob(pattern):
@@ -499,24 +583,31 @@ def product_files(hashes: dict | None = None) -> dict[str, str]:
             for name in product_paths()}
 
 
-def product_paths() -> set[str]:
-    """Enumerate the same scope as product_files without opening every file."""
+@inspection()
+def product_paths(*, include_service_config: bool = True) -> set[str]:
+    """Hash service config for change detection. Raw source retrieval opts out of these extra files."""
     out = set()
     def remember(path):
         out.add(rel(path))
 
     for target in code_targets():
         base = service_dir(target)
-        for p in source_files(base, exclude=service_excludes(target), extra_suffixes=(".sql", ".xml")):
+        excluded = service_excludes(target)
+        for p in source_files(base, exclude=excluded, extra_suffixes=(".sql", ".xml")):
             if p.suffix.lower() != ".xml" or p.name.lower().endswith("mapper.xml"):
                 remember(p)
+        if include_service_config:
+            for p in config_files(target):
+                if (p.is_file() and not _excluded(p, base, excluded) and not is_generated_output(p)
+                        and p.resolve().is_relative_to(ROOT)):
+                    remember(p)
     for entry in ["contracts", "config"]:
         root = ROOT / entry
         for p in sorted(root.rglob("*")) if root.is_dir() else []:
             if p.is_file() and not SKIP_PARTS & set(p.relative_to(ROOT).parts):
                 remember(p)
     for p in business_rule_files():
-        if p.exists():
+        if p.is_file():
             remember(p)
     return out
 
@@ -650,7 +741,17 @@ def config_files(service: str) -> list[Path]:
     """Configuration files of a service (brownfield.config_files globs, relative to the service folder)."""
     base = service_dir(service)
     out = set()
-    for pattern in brownfield_config().get("config_files") or DEFAULT_CONFIG_FILES:
+    patterns = brownfield_config().get("config_files")
+    if not patterns:
+        # The defaults are suffix globs under **/. Match them in one pruned
+        # walk. Preserve pathlib's full glob semantics for user patterns.
+        suffixes = [pattern.removeprefix("**/").rpartition("/") for pattern in DEFAULT_CONFIG_FILES]
+        for path in _inventory(base, ()):
+            if any(fnmatch(path.name, name) and (not folder or (
+                    path.parent != base and fnmatch(path.parent.name, folder)))
+                   for folder, _, name in suffixes) and path.is_file():
+                out.add(path)
+    for pattern in patterns or ():
         for path in base.glob(pattern):
             if path.is_file() and not set(path.relative_to(base).parts) & SKIP_PARTS:
                 out.add(path)

@@ -9,7 +9,7 @@ model: opus
 
 ## Goal
 Take a repository with **no** system intelligence to the state `/build-context` requires:
-`python tools/context/refresh.py --check` exits 0 and a smoke manifest runs with `seeds.semantic_search.ran: true`.
+`python tools/context/refresh.py --check --analysis` exits 0 and a smoke manifest runs with `seeds.semantic_search.ran: true`.
 The graphs and indexes are produced **only** by the kit tools; this agent prepares their inputs, runs them in order
 and reports.
 
@@ -37,7 +37,7 @@ and reports.
   it; leave `enabled_services: []`, which restricts nothing)
 - Built artifacts: `<services_root>/<svc>/graphify-out/graph.json` (+ the shared library when present, overall `graphify-out/`),
   `graphs/service-graph.json`, `graphs/SERVICE_GRAPH.md`, `graphs/semantic/` (FAISS + BM25),
-  `graphs/kb/` (when documents exist), `var/quality/<svc>-coverage.json`, `var/context/snapshot.json`
+  `graphs/kb/` (when documents exist), `var/quality/<svc>-coverage.json`, `var/context/snapshot.json` when a refresh rebuilt artifacts
 - `artifacts/audit/<YYYY-MM-DD>-setup-context.md`
 
 ## The layout contract (what the tools read)
@@ -74,8 +74,8 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
 1. **Preflight (read-only)**: git is optional (`git rev-parse --show-toplevel`; without it freshness still works
    from content hashes, manifests carry no history, and changed files come from each change's `baseline.json`); Python
    3.12 for the tools' environment (`python --version`; the locked versions need ≥ 3.12); kit files present; the interpreter every later command must use (the
-   repo's `.venv` for Python repos, a separate `.venv-context` otherwise). If `var/context/snapshot.json` exists and
-   `refresh.py --check` exits 0, the repo is already set up: report, stop.
+   repo's `.venv` for Python repos, a separate `.venv-context` otherwise). If `graphs/service-graph.json` exists and
+   `refresh.py --check --analysis` exits 0, report the existing map and coverage gaps. Verify the smoke checks without rebuilding.
 2. **Layout plan**: start from discovery, which the installer already ran on the application folder:
    `python tools/context/discover.py` prints the services (path, language, source folder, test command, coverage),
    the shared library, QA test-case folders and business-rule files it found; `config/services.yaml` and the
@@ -124,6 +124,11 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
    The embedding model (`BAAI/bge-small-en-v1.5`) downloads once, through the OS certificate store. Behind a proxy,
    set `HTTPS_PROXY` or `HF_ENDPOINT`; without access, a teammate runs `--export-model <zip>` and this repo
    `--model-cache <zip>`. Nothing else leaves the machine.
+   Run `python scripts/run_tests.py --preflight` and record owner, reporter, coverage and test-source gaps.
+   Confirm a shared library's `shared_suite` in config/services.yaml with the owner. External suites need
+   `test_command`, a fresh `junit` report, and `coverage` with format and path. Use `test_cwd` for a parent
+   build. Report globs are relative to the target. Identify external or aggregate tests explicitly and verify
+   the converted coverage maps to that target. Preflight never grants a pass. Preserve existing registry edits.
    Run `python tools/context/discover.py --check` before building. Exit 2 means unresolved registry drift.
    Report the affected paths. Continue independent inspection and keep setup incomplete until gaps are resolved.
 6. **Knowledge documents** (when `docs=` given or files exist): copy into `knowledge/` only after the user confirms they
@@ -137,13 +142,13 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
    | c | Code graphs + enrichment | `python scripts/graphify_all.py` (`--label` only with consent) | `<target>/graphify-out/graph.json` for each service, `common`, `overall` |
    | d | FAISS semantic index | `python tools/context/semantic_index.py build` | `graphs/semantic/` |
    | e | Knowledge base | `python tools/context/knowledge_base.py build` (only if `knowledge/` has files) | `graphs/kb/` |
-   | f | Snapshot | `python tools/context/refresh.py --stale` | `var/context/snapshot.json` (no-op rebuild if a–e succeeded) |
+   | f | Analysis check | `python tools/context/refresh.py --check --analysis` | Artifact freshness and coverage gaps. On stale inputs run `--stale`, then verify again. |
 
    Failing tests in (b): do not fix product code or tests; record the failing suites, continue without their coverage
    and report `coverage: missing` for them.
 8. **Observe**:
    ```
-   python tools/context/refresh.py --check                  # exit 0, or only coverage: missing for suites in the gap list
+   # Use the stage f result. Record coverage gaps without a second freshness check.
    python tools/context/semantic_index.py search "<one service description in business words>" -k 3
    python tools/context/knowledge_base.py status            # when documents exist
    python tools/context/manifest.py --task "<a realistic one-line request>" --id SETUP-SMOKE --mode analyze --out <scratch dir>
@@ -172,14 +177,14 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
 ## Check gates
 - Registry confirmed by a human before it is written (gate 1)
 - No file under `tools/`, `scripts/`, or the services / shared library (product code or tests) modified
-- Every artifact produced by a tool; `refresh.py --check` exit 0 (or only listed coverage gaps)
+- Every artifact produced by a tool; `refresh.py --check --analysis` exit 0, with all coverage gaps recorded separately
 - Smoke manifest exit 0 with semantic search ran
 
 ## Definition of Done
 - [ ] Layout contract table filled; scaffolded files listed
 - [ ] Toolchain installed and imports verified in the interpreter the agents will use
-- [ ] Stages a–f succeeded (or stopped with the failing stage reported verbatim)
-- [ ] `refresh.py --check` exit 0; smoke search and smoke manifest passed
+- [ ] Artifact stages succeeded. Report every missing or failed suite and keep release blocked until all pass.
+- [ ] `refresh.py --check --analysis` exit 0; smoke search and smoke manifest passed
 - [ ] Counts reported: nodes/edges per graph, services/APIs/topics, semantic documents, KB passages (+ excluded count)
 - [ ] Languages and convention presets per service reported (`conventions.py`), unparsed files listed
 - [ ] Gaps listed: no OpenAPI (APIs from code only), no business rules, failing/missing test suites, coverage without

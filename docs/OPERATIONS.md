@@ -2,7 +2,7 @@
 
 ## Release candidate and recovery
 
-The candidate version is 2.16.0-rc.1. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
+The candidate version is 2.16.0-rc.2. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
 
 ```sh
 python install.py APP --upgrade
@@ -11,7 +11,7 @@ python install.py APP --restore PRIVATE_NEW_DIRECTORY
 python install.py APP --restore PRIVATE_NEW_DIRECTORY --apply
 ```
 
-The last two commands preview and perform recovery. Recovery compares the expected post-installation state before changing any file. Reconcile later edits separately. Recovery covers successfully completed installs and managed files only. Snapshot the workspace externally before migration to cover interruption. Restore the matching toolchain, rebuild incompatible indexes, and repeat the application tests. Never infer a missing legacy baseline from modified sources.
+The last two commands preview and perform recovery. Recovery compares the expected post-installation state before changing any file. Reconcile later edits separately. With --backup the installer stages managed files and records the old and new hashes before publishing any changes. After an interruption use --restore with the same backup. It skips unchanged files and refuses conflicting edits. Without a recovery record the staged installation has not begun writing the application. Keep a separate copy of any unmanaged changes. Restore the matching toolchain, rebuild incompatible indexes, and repeat the application tests. Never infer a missing legacy baseline from modified sources.
 
 ### Index compatibility and ownership changes
 
@@ -99,3 +99,9 @@ brownfield:
 ```
 
 Use `python tools/context/workflow.py ID --view lite`, `standard` or `full`. Compare the decision digest across views. Follow the journal steps in `/implement-change` after normal approval. Record costs in millionths of the agreed currency. The first model in each list is the requested default. Any explicit fallback must also appear in the approved list. Actual provider selection, spend ceilings and reviewer independence require host enforcement. The journal blocks duplicate claims and fourth repairs. On changed plans, revisions or unexpected inputs reconcile with the owner and replan. A pending token alone cannot prove a phase succeeded.
+
+For a bounded handoff, set `phase_policy.handoff.max_context_bytes` (default 131072 for the compact
+JSON packet) and `phase_policy.handoff.max_output_tokens` (default 4096 per generation). These controls
+cover different units. Include exact provider model IDs under `phase_policy.models` for receipt checks.
+The workflow command cannot enforce a provider's generation cap by itself. Keep the provider receipt
+in private storage. Never commit a transcript or raw prompt.

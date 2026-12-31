@@ -361,6 +361,8 @@ class Graph:
     def resolve(self, symbol):
         if isinstance(symbol, tuple):
             return self._locations(symbol, True)
+        if hasattr(self.snap.definitions, "locations"):
+            return self.snap.definitions.locations(symbol)
         return list(self.snap.definitions[symbol].items())
 
     def refs(self, symbol):

@@ -1,6 +1,7 @@
 # Audit Trail Writer
 
 ## Goal
+Create `artifacts/audit/` if missing before a file-based audit. Refuse linked paths and keep previous entries.
 Normalize What/Why/How/Validation/Open Items/Next command audits under `artifacts/audit/`.
 
 ## Parent

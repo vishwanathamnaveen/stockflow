@@ -261,6 +261,7 @@ def build(full: bool = False) -> dict:
     cfg = settings()
     digest = settings_digest(cfg)
     meta_path, chunks_path, vec_path, index_path = _paths()
+    profile = semantic_index.encoder_profile(cfg["model"])
     old_meta, old_chunks, cached = {}, [], {}
     if meta_path.exists() and chunks_path.exists():
         old_meta = semantic_index.cache_meta(meta_path)
@@ -274,7 +275,7 @@ def build(full: bool = False) -> dict:
             print("warning: knowledge-base files are from different builds; re-extracting and re-embedding everything")
             old_meta, old_chunks = {}, []
         elif (not full and old_meta.get("model") == cfg["model"] and vec_bytes
-              and old_meta.get("encoder") == semantic_index.encoder_profile(cfg["model"])):
+              and old_meta.get("encoder") == profile):
             vectors = np.load(io.BytesIO(vec_bytes))
             cached = {c["hash"]: vectors[i] for i, c in enumerate(old_chunks) if i < len(vectors)}
     reuse = not full and old_meta.get("settings_digest") == digest
@@ -306,6 +307,7 @@ def build(full: bool = False) -> dict:
     for c in chunks:
         c["hash"] = semantic_index._text_hash(c["embed"])
     todo = [c for c in chunks if c["hash"] not in cached]
+    had_cache = bool(cached)
     if todo:
         fresh = semantic_index.model(cfg["model"]).encode([c["embed"] for c in todo], normalize_embeddings=True,
                                                           batch_size=32, show_progress_bar=False)
@@ -323,12 +325,13 @@ def build(full: bool = False) -> dict:
         index.add(vectors)
         index_bytes = faiss.serialize_index(index).tobytes()
     # data files first, meta last: until meta is replaced, readers see the old checksums and retry
+    profile = semantic_index.checked_profile(cfg["model"], profile, reused=had_cache)
     write_atomic(chunks_path, chunk_bytes)
     write_atomic(vec_path, vec_bytes)
     write_atomic(index_path, index_bytes)
     old_ids = {c["id"] for c in old_chunks}
     meta = {"kb_version": KB_VERSION, "model": cfg["model"], "settings_digest": digest,
-            "encoder": semantic_index.encoder_profile(cfg["model"]),
+            "encoder": profile,
             "documents": len(chunks), "sources": hashes, "extracted_now": extracted,
             "embedded_now": len(todo), "reused": len(chunks) - len(todo),
             "removed": len(old_ids - {c["id"] for c in chunks}),

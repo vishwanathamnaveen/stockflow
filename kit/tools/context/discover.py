@@ -737,8 +737,9 @@ def plan(root: Path) -> dict:
                     and not _is_test_path(f.relative_to(root).as_posix()))
     out = {"root": root.as_posix(), "services": services, "test_cases": qa, "business_rules": rules,
            "business_rule_id_pattern": rule_pattern, "git": (root / ".git").exists(),
-           "common": None if common is None else {"path": common["path"], "package": source_folder(common, root),
-                                                  "used_by": common["dependents"]},
+            "common": None if common is None else {"path": common["path"], "package": source_folder(common, root),
+                "used_by": common["dependents"], "owner": owner_of(root, common["path"]),
+                "tests": len(common["source_files"]) - len(common["product_files"]), **tests_for(common, root)},
            "unassigned_source": dict(stray)}
     if not raw and stray:
         # No build file anywhere. Retain a single fallback target and report entry-point evidence.
@@ -791,6 +792,17 @@ def _q(value) -> str:
 
 
 def services_yaml(p: dict) -> str:
+    def suite(s, indent):
+        if s.get("test_command"):
+            lines.append(f"{indent}test_command: {_q(s['test_command'])}")
+        if s.get("test_cwd"):
+            lines.append(f"{indent}test_cwd: {_q(s['test_cwd'])}")
+        if s.get("coverage"):
+            lines.append(f"{indent}coverage: {{format: {s['coverage']['format']}, path: {_q(s['coverage']['path'])}}}")
+        if s.get("test_command") and not s.get("junit"):
+            lines.append(f"{indent}junit: null  # blocked until the command produces fresh JUnit XML at this glob")
+        if s.get("junit"):
+            lines.append(f"{indent}junit: {_q(s['junit'])}")
     lines = [f"# Service registry drafted by tools/context/discover.py on {date.today().isoformat()} from the folder",
              "# layout and build files. Each `description` (it feeds the semantic search) is taken from the repository,",
              "# each `owner` from a CODEOWNERS file; an empty owner blocks nothing. Change either when you know better.",
@@ -812,20 +824,14 @@ def services_yaml(p: dict) -> str:
         lines.append(f"    description: {_quoted(prior.get('description') or s['description'])}")
         lines.append(f"    # description from {s['description_source']}; {kind}, {s['language'] or 'unknown language'}, "
                      f"{s['files']} source files, {s['tests']} test files")
-        if s.get("test_command"):
-            lines.append(f"    test_command: {_q(s['test_command'])}")
-        if s.get("test_cwd"):
-            lines.append(f"    test_cwd: {_q(s['test_cwd'])}")
-        if s.get("coverage"):
-            lines.append(f"    coverage: {{format: {s['coverage']['format']}, path: {_q(s['coverage']['path'])}}}")
-        if s.get("test_command") and not s.get("junit"):
-            lines.append("    # Configure a JUnit XML reporter and junit path before running the suite.")
-        if s.get("junit"):
-            lines.append(f"    junit: {_q(s['junit'])}")
+        suite(s, "    ")
         if s.get("openapi"):
             lines.append(f"    openapi: {_q(s['openapi'])}")
         if s.get("gap"):
             lines.append(f"    # gap: {s['gap']}")
+    if p.get("common"):
+        lines.extend(["shared_suite:", f"  owner: {_quoted(p['common'].get('owner') or '')}"])
+        suite(p["common"], "  ")
     return "\n".join(lines) + "\n"
 
 

@@ -156,7 +156,7 @@ def test_streamed_usage(tmp_path):
 console.log(JSON.stringify(toRecord(parseSession(process.argv[1]))));"""
     raw = subprocess.check_output(
         ["node", "--input-type=module", "-e", script, str(path)],
-        cwd=Path(__file__).resolve().parents[1],
+        cwd=Path(__file__).resolve().parents[3 if Path(__file__).resolve().parents[1].name == "context" else 1],
         text=True,
     )
     payload = json.loads(raw)["payload"]

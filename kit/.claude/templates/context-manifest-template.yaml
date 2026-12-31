@@ -215,9 +215,9 @@ workflow:
   reason: "risk high (score 10)"
   human_gates: ["human approves the change plan in change.md before implementation", "service-owner sign-off for: ...", ...]
   required_checks:                           # pass/fail commands only; change-agent runs them (new tests: tests.*)
-    - python scripts/run_tests.py <service-a> <service-b> <service-c>
+    - python scripts/run_tests.py --task=CR-…
     - <brownfield.checks.contracts>                         # when APIs are touched and a contract check is configured
-    - python tools/context/refresh.py --check              # graphs + index match the final code
+    - python tools/context/refresh.py --check --task=CR-…   # all artifacts and affected test reports
     - python tools/context/manifest.py --verify-scope CR-…  # change stayed inside the approved scope
 
 # appended by context-builder-agent (never generated)

@@ -7,7 +7,7 @@
 
 Never overwrites a file the target already has, except kit-owned files with --upgrade. Files that need a human merge
 (an existing .claude/config.yaml, a different CLAUDE.md) are reported, not touched. Standard library only: runs before
-any `pip install`. Writes nothing outside <target-repo>. Does not run git.
+any `pip install`. Writes outside <target-repo> only for an explicit private backup. Does not run git.
 
 Any language: the tools run on Python, the code they read can be Java, Kotlin, C#, TypeScript, JavaScript, Go, Ruby,
 PHP, Rust, Scala, Swift, Groovy, C/C++ or Python. The installer reports the languages it finds; The kit keeps its Python test configuration and dependencies under tools/context/.
@@ -23,13 +23,15 @@ import argparse
 import filecmp
 import hashlib
 import json
+import os
+import tempfile
 import re
 import shutil
 import sys
 from datetime import date
 from pathlib import Path
 
-KIT_VERSION = "2.16.0-rc.1"
+KIT_VERSION = "2.16.0-rc.2"
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
 SKIP = {"__pycache__", ".pytest_cache"}
@@ -260,21 +262,51 @@ def identity(path):
     return [hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mode & 0o777]
 
 
+def publish_file(src, dst, expected):
+    """Publish atomically, refusing changes made since the preview."""
+    if identity(dst) != expected:
+        raise SystemExit(f"destination changed during install: {dst}")
+    if src is None:
+        dst.unlink(missing_ok=True)
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        shutil.copy2(src, tmp)
+        if identity(dst) != expected:
+            raise SystemExit(f"destination changed during install: {dst}")
+        os.replace(tmp, dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def publish_backup(target, backup, staging, before):
+    changes = {name: [old, new] for name, old in before.items()
+               if (new := identity(staging / name)) != old}
+    # Complete the recovery record before the first write to the checkout.
+    record = backup / "restore.json"
+    record.write_text(json.dumps({"root": str(target), "changes": changes}, indent=2), encoding="utf-8")
+    # Publish version last. An interrupted copy must never claim the new version.
+    for name in sorted(changes, key=lambda n: n == ".claude/brownfield-kit.json"):
+        old, new = changes[name]
+        publish_file(staging / name if new else None, target / name, old)
+    shutil.rmtree(staging)
+
+
 def restore(target, backup, apply):
     record = json.loads((backup/"restore.json").read_text(encoding="utf-8"))
     if record.get("root") != str(target) or not set(record["changes"]) <= managed_names():
         raise SystemExit("backup does not match this checkout or installer")
     for name, (old, new) in record["changes"].items():
-        if identity(target/name) != new or identity(backup/"files"/name) != old:
+        if identity(target/name) not in (old, new) or identity(backup/"files"/name) != old:
             raise SystemExit(f"changed since installation or damaged backup: {name}")
-    for name, (old, _) in record["changes"].items():
+    for name, (old, new) in record["changes"].items():
+        if identity(target / name) == old:
+            continue  # Interrupted publication or a previously restored file.
         print("restore", name)
         if apply:
-            if old is None:
-                (target/name).unlink()
-            else:
-                (target/name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(backup/"files"/name, target/name)
+            publish_file(backup / "files" / name if old else None, target / name, new)
 
 
 def main() -> int:
@@ -316,18 +348,26 @@ def main() -> int:
 
     languages, builds = detect(target)
     layout = discover.plan(target)            # services, shared library, tests, QA, rules: from the folder alone
-    plan = Plan(target, args.apply, args.upgrade)
+    staging = target
+    if args.backup and args.apply:
+        staging = args.backup / "staging"
+        files = args.backup / "files"
+        files.mkdir(exist_ok=True)
+        if any(identity(files / name) != old for name, old in before.items()):
+            raise SystemExit("backup verification failed")
+        shutil.copytree(files, staging)
+    plan = Plan(staging, args.apply, args.upgrade)
     for src_root, dst_root in OWNED:
         for path in files_under(src_root):
             plan.copy(path, f"{dst_root}/{path.relative_to(src_root).as_posix()}", owned=True)
     for rel_path in RETIRED:
-        if (target / rel_path).is_file():
+        if (staging / rel_path).is_file():
             if not args.upgrade:
                 plan.note("keep (retired)", rel_path)
                 continue
             plan.note("remove (retired)", rel_path)
             if args.apply:
-                (target / rel_path).unlink()
+                (staging / rel_path).unlink()
     for path in files_under(SCAFFOLD):
         rel_path = path.relative_to(SCAFFOLD).as_posix()
         if path.name in SCAFFOLD_SPECIAL or rel_path in PYTHON_ONLY:
@@ -378,17 +418,15 @@ def main() -> int:
               ".claude/config.yaml).")
     else:
         if not args.no_discover:
-            written = discover.write(target, layout)
+            written = discover.write(staging, layout)
             print("\nlayout written: " + (", ".join(written) or "nothing (config/services.yaml already lists services; "
                                           "`python tools/context/discover.py --write --force` replaces it)"))
+        if args.backup:
+            publish_backup(target, args.backup, staging, before)
         print("\nInstalled. Next, in the application folder: `python scripts/setup_toolchain.py`, activate the "
               "environment it names, `python tools/context/refresh.py --stale --tests`, "
               "then open the folder in Claude Code and run /build-context. If the "
               "layout above is wrong, run /setup-context in Claude Code instead of refresh.py (docs/01-SETUP.md).")
-    if args.backup and args.apply:
-        changes = {name:[old, new] for name, old in before.items() if (new:=identity(target/name)) != old}
-        (args.backup/"restore.json").write_text(json.dumps({"root":str(target),"changes":changes},
-                                                          indent=2), encoding="utf-8")
     return 0
 
 

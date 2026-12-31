@@ -153,9 +153,68 @@ function summarize(input) {
 module.exports = summarize;
 if (require.main === module) {
   try {
-    console.log(JSON.stringify(summarize(JSON.parse(require('node:fs').readFileSync(0, 'utf8'))), null, 2));
+    console.log(JSON.stringify((process.argv.includes('--controlled') ? controlled : summarize)(JSON.parse(require('node:fs').readFileSync(0, 'utf8'))), null, 2));
   } catch (error) {
     console.error(error.message.startsWith('Invalid pilot input:') ? error.message : 'Invalid pilot evidence');
     process.exitCode = 1;
   }
 }
+
+// Use the existing two-arm ledger for each paired comparison. A shared control
+// contributes once per comparison. Never pool these two totals as one spend.
+function controlled(input) {
+  const rows = input?.cases;
+  check(Array.isArray(rows) && rows.length > 0 && Array.isArray(input.providerCharges), 'missing controlled receipts');
+  const controls = new Map(), stacks = new Set(), unique = new Set(), sessions = new Set();
+  const time = {A:0, C:0, S:0};
+  const charges = providerLedger(input.providerCharges);
+  for (const r of rows) {
+    check(['A','C','S'].includes(r.arm) && !unique.has(r.arm+r.id), 'duplicate or unknown arm');
+    unique.add(r.arm+r.id);
+    const {stack, revision, model, labels, isolated, unseen} = r.control;
+    check([stack,revision,model].every(x => typeof x === 'string' && x.trim()) &&
+      isolated === true && unseen === true && /^[0-9a-f]{64}$/.test(labels), 'unfrozen case');
+    const key = JSON.stringify([stack,revision,model,labels]);
+    if (controls.has(r.id)) check(controls.get(r.id) === key, 'unmatched controls');
+    controls.set(r.id,key);
+    stacks.add(stack);
+    check(r.meter.sessions.length > 0, 'no model receipts');
+    for (const {sessionId} of r.meter.sessions) {
+      check(!sessions.has(sessionId) && charges.has(sessionId), 'shared or missing receipt');
+      sessions.add(sessionId);
+    }
+    check(count(r.meter.investigationMs) > 0, 'missing investigation time');
+    time[r.arm] = count(time[r.arm] + r.meter.investigationMs);
+  }
+  check(charges.size === sessions.size && rows.length === controls.size * 3, 'incomplete experiment');
+  const arms = {};
+  let harm = false;
+  for (const variant of ['C','S']) {
+    const cases = rows.filter(r => r.arm === 'A' || r.arm === variant)
+      .map(r => ({...r,arm:r.arm === 'A' ? 'A' : 'C'}));
+    const ids = new Set(cases.flatMap(r => r.meter.sessions.map(s => s.sessionId)));
+    const providerCharges = input.providerCharges.filter(r => ids.has(r.sessionId));
+    const pair = summarize({...input,cases,providerCharges});
+    harm ||= pair.harm > 0;
+    for (const key of ['A','C']) {
+      const arm = key === 'A' ? 'A' : variant;
+      const totals = pair.totals[key];
+      const tokens = count(totals.input + totals.cache_read + totals.cache_write + totals.output);
+      const accepted = totals.acceptedChanges;
+      arms[arm] = {tokens, investigationMs:time[arm], accepted,
+        perAcceptedTokens:accepted ? tokens / accepted : null,
+        perAcceptedMs:accepted ? time[arm] / accepted : null,
+        costWithSetupMicros:count(totals.recurring + totals.setupMicros), retries:totals.retries};
+    }
+  }
+  const enough = controls.size >= 6 && stacks.size >= 2 && Object.values(arms).every(x => x.accepted);
+  const savings = {};
+  for (const arm of ['C','S']) {
+    savings[arm] = {tokens: enough && !harm && arms.A.perAcceptedTokens ?
+      1 - arms[arm].perAcceptedTokens / arms.A.perAcceptedTokens : null,
+      investigation: enough && !harm ? 1 - arms[arm].perAcceptedMs / arms.A.perAcceptedMs : null};
+  }
+  return {stories:controls.size,stacks:stacks.size,arms,savings,
+    decision:harm ? 'stop' : enough ? 'review with owners' : 'inconclusive'};
+}
+module.exports.controlled = controlled;

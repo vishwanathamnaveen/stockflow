@@ -326,6 +326,13 @@ class _Definitions:
         )
         return len(locations.fetchall()) > 1
 
+    def locations(self, key, limit=-1):
+        """Keep different overloads, even when they share one source path."""
+        return self.db.execute(
+            "SELECT DISTINCT path,line FROM definitions WHERE name=? ORDER BY path,line LIMIT ?",
+            (key, limit),
+        ).fetchall()
+
 
 @contextmanager
 def snapshot(root, sources, graphs=(), *, paths=None, revision="", strict=False):
@@ -481,13 +488,13 @@ def checkout(root, *, strict=False):
         ):
             names = allowed.intersection(saved["paths"])
         else:
-            names = product_paths() & allowed
+            names = product_paths(include_service_config=False) & allowed
             ordered = sorted(names)
             write_atomic(
                 cache, json.dumps(dict(key=key, paths=ordered, digest=_key(ordered)))
             )
     else:
-        names = product_paths()
+        names = product_paths(include_service_config=False)
     with snapshot(root, (), graphs, paths=names, revision=rev, strict=strict) as snap:
         configs = (brownfield_config().get("retrieval") or {}).get("providers", [])
         configure(snap, root, configs)
@@ -512,14 +519,35 @@ def _gap(snap, rows):
     """A reference can disambiguate a named anchor or supply a missing link."""
     if not rows:
         return None  # No source anchor from which to resolve a symbol.
-    for row in rows[:4]:
+    from common import is_test_path
+    for row in focus.locations(rows[:4]):
         symbol = row.get("via")
-        if symbol and (snap.definitions.ambiguous(symbol) if hasattr(snap.definitions, "ambiguous")
-                       else len(snap.definitions[symbol]) > 1):
+        if not symbol:
+            continue
+        if hasattr(snap.definitions, "locations"):
+            declarations = snap.definitions.locations(symbol, 33)
+        else:
+            declarations = list(snap.definitions.get(symbol, {}).items())
+        # Test doubles do not create production ambiguity. If every concrete
+        # peer is already surfaced and independently corroborated, avoid
+        # opening the optional graph. Same-file overloads still need identity.
+        prod = [p for p, _ in declarations if not is_test_path(p)]
+        if len(prod) <= 1 and len(declarations) < 33:
+            continue
+        covered = {r.get("file") for r in rows if any(
+            tag in {"definition:" + symbol, "operation:" + symbol, "endpoint:" + symbol}
+            for tag in r.get("evidence", []))}
+        if len(declarations) >= 33 or len(set(prod)) < len(prod) or not set(prod) <= covered:
             return "ambiguous definition"
+    peers = defaultdict(set)
     for row in rows:
-        if any(e.startswith(("graph:", "endpoint:", "shared:")) for e in row.get("evidence", [])):
-            return None
+        for tag in row.get("evidence", []):
+            if tag.startswith(("graph:", "endpoint:", "shared:")):
+                return None
+            if tag.startswith(("exchange:", "operation:")):
+                peers[tag].add(row.get("file"))
+                if len(peers[tag]) >= 2:
+                    return None
     return "missing dependency evidence"
 
 
@@ -555,7 +583,7 @@ def _packet(snap, task_id, functional, mode, config, lookup, base=None):
     runtime.refresh(snap.encoder_key, index)
     key = _key(
         [
-            "focus-v4",
+            "focus-v5",
             base["digest"] if base else None,
             snap.epoch,
             task_id,
@@ -638,8 +666,11 @@ def source_view(snap, rows, query, budget, ledger=None, offset=0):
             and not any(ch.isupper() for ch in leaf[1:])
         ):
             continue
-        for path, line in snap.definitions[leaf].items():
+        definitions = (snap.definitions.locations(leaf, 48) if hasattr(snap.definitions, "locations")
+                       else snap.definitions[leaf].items())
+        for path, line in definitions:
             candidates.append(dict(file=path, line=line, via=token, kind="named"))
+    rows = list(focus.locations(rows))
     candidates.extend(rows)
     # Preserve the originating edge and direction, without inferring a call
     # from a plain identifier match.
@@ -878,7 +909,7 @@ if __name__ == "__main__":
 def review(packet, files):
     seen = set()
     locations = []
-    for row in packet["rows"]:
+    for row in focus.locations(packet["rows"]):
         key = (row["file"], row["line"])
         if row["file"] in files and key not in seen:
             locations.append(dict(file=key[0], line=key[1], via=row.get("via", "")))

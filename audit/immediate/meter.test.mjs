@@ -28,14 +28,21 @@ try {
   const hook = fileURLToPath(new URL('../../kit/.claude/hooks/token-metrics.mjs',import.meta.url));
   const run = spawnSync(process.execPath,[hook],{input:JSON.stringify({cwd:root,
     hook_event_name:'SessionEnd',transcript_path:transcript}),
-    env:{...process.env,TOKEN_METRICS_DIR:root,TOKEN_METRICS_HTML:'0',TOKEN_METRICS_NOTE:'0'}});
+    env:{...process.env,BROWNFIELD_TASK_ID:"private-task",BROWNFIELD_SESSION_ID:"private-session",TOKEN_METRICS_DIR:root,TOKEN_METRICS_HTML:'0',TOKEN_METRICS_NOTE:'0'}});
   assert.equal(run.status,0);
   const saved = readFileSync(join(root,'session.json'),'utf8');
   assert(!saved.includes('private-'));
   const record = JSON.parse(saved);
   assert.equal(record.hookEvent,'SessionEnd');
   assert.equal(record.totals.calls,2);
-  assert.deepEqual(record.payload,{toolInputBytes:2*bytes(payload),toolResultBytes:2*bytes(result),
+  const {calls, task, run: runId, ...counts} = record.payload;
+  for (const id of [task, runId, calls[1].agent]) assert.match(id, /^[a-f0-9]{64}$/);
+  assert.equal(new Set([task, runId, calls[1].agent]).size, 3);
+  assert.deepEqual(calls, ['main',calls[1].agent].map(agent => ({
+    agent, phase:'investigation', input:10, output:4, cacheRead:null, cacheWrite:null, reasoning:null
+  })));
+  assert.deepEqual(counts,{repeatedReadRequests:1,resultBytesByPhase:{investigation:2*bytes(result)},
+    toolInputBytes:2*bytes(payload),toolResultBytes:2*bytes(result),
     systemEvents:2,systemBytes:2*bytes(system.message.content),
     repeatedSystemBytes:bytes(system.message.content),incomplete:false});
   for (const bad of ['{',lines([call('unfinished')]),lines([{type:'assistant',message:{id:'no-usage'}}])]) {

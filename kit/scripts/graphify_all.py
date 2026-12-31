@@ -30,6 +30,7 @@ Query a graph with e.g. `graphify query "how is an order approved?" --graph <tar
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
@@ -131,12 +132,16 @@ def steps_for(graphify: str, name: str, *, update: bool, label: bool, backend: s
     return steps, set(range(first_optional, len(steps)))
 
 
-def build(graphify: str, name: str, directory: Path, label: bool, backend: str, full: bool, *, phase="all") -> bool:
+def build(graphify: str, name: str, directory: Path, label: bool, backend: str, full: bool,
+          *, phase="all", serial_native=False) -> bool:
     if not directory.is_dir():
         print(f"  FAIL  {name:<13} missing target {directory}. Check config/services.yaml")
         return False
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
+    if serial_native:
+        for key in ("GRAPHIFY_MAX_WORKERS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            env[key] = "1"
     print(f"  START {name} ({phase})", flush=True)
     if (directory / "graphify-out").is_symlink() or env.get("GRAPHIFY_OUT", "graphify-out") != "graphify-out":
         print(f"  FAIL {name} requires a checkout-local graphify-out directory")
@@ -175,6 +180,55 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
     return True
 
 
+def slots(requested: int) -> int:
+    """Opt-in parallelism, subject to affinity and available memory.
+    Fall back to serial extraction on hosts without a reliable memory estimate.
+    """
+    if requested <= 1:
+        return 1
+    try:
+        cpu_count = os.cpu_count() or 1
+        if hasattr(os, "sched_getaffinity"):
+            cpu_count = min(cpu_count, len(os.sched_getaffinity(0)))
+        cpu_quota = Path("/sys/fs/cgroup/cpu.max")
+        if cpu_quota.is_file():
+            quota, period = cpu_quota.read_text().split()
+            if quota != "max":
+                cpu_count = min(cpu_count, int(quota) // max(1, int(period)))
+        if cpu_count <= 1:
+            return 1
+        try:
+            import psutil
+            available = psutil.virtual_memory().available
+        except ImportError:
+            available = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        limit, used = (Path("/sys/fs/cgroup") / name for name in ("memory.max", "memory.current"))
+        if limit.is_file() and used.is_file() and limit.read_text().strip() != "max":
+            available = min(available, int(limit.read_text()) - int(used.read_text()))
+    except (AttributeError, ValueError, OSError):
+        return 1
+    return max(1, min(requested, cpu_count, available // (2 * 1024**3)))
+
+
+def run_targets(selected, run, jobs):
+    """Run overlapping targets in different passes to avoid concurrent graph writes."""
+    if jobs == 1:
+        return [name for name in selected if not run(name)]
+    pending = {name: directory.resolve() for name, directory in selected.items()}
+    failed = []
+    with ThreadPoolExecutor(jobs) as pool:
+        while pending:
+            wave = {}
+            for name, path in pending.items():
+                if all(not path.is_relative_to(p) and not p.is_relative_to(path) for p in wave.values()):
+                    wave[name] = path
+            for name, ok in zip(wave, pool.map(run, wave)):
+                del pending[name]
+                if not ok:
+                    failed.append(name)
+    return failed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", help="subset of targets (service names, 'common', 'overall')")
@@ -182,6 +236,8 @@ def main() -> int:
     parser.add_argument("--label", action="store_true", help="name communities with an LLM backend (implies --full)")
     parser.add_argument("--backend", default="claude-cli", help="LLM backend for --label (default: claude-cli)")
     parser.add_argument("--viewers", action="store_true", help="only regenerate optional exports from existing graphs")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=os.getenv("BROWNFIELD_GRAPH_JOBS", "1"),
+                        help="concurrent disjoint graph targets (default 1, bounded by host resources)")
     args = parser.parse_args()
     if args.viewers and (args.full or args.label):
         parser.error("--viewers uses current graphs and cannot rebuild or relabel them")
@@ -195,8 +251,13 @@ def main() -> int:
 
     graphify = _graphify()
     phase = "viewers" if args.viewers else "extract"
-    failed = [name for name, directory in selected.items()
-              if not build(graphify, name, directory, args.label, args.backend, args.full, phase=phase)]
+    jobs = 1 if args.label else slots(args.jobs)
+
+    def run(name):
+        return build(graphify, name, selected[name], args.label, args.backend, args.full, phase=phase,
+                     serial_native=jobs > 1)
+
+    failed = run_targets(selected, run, jobs)
     ready = [name for name in selected if name not in failed]
     if ready and not args.viewers:
         # enrich_graph.context() indexes the entire repository. Build it once for the batch.

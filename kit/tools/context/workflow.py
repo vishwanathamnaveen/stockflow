@@ -110,11 +110,123 @@ def advance(state, phase, binding, inputs, policy, *, finish=None, model=None, r
             "completed":[*state.get("completed", []), row], "repairs":state.get("repairs", 0)+int(phase=="repair")}
 
 
+# Read-only model handoff. This never changes routing, grants scope or records approvals.
+BUILD_ROLE = "context-builder-agent"
+HANDOFF_ROLES = (BUILD_ROLE, "change-agent", "goldfish-reviewer", "change-judge",
+                 "code-review-agent", "security-agent")
+
+
+def compact(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def handoff(m, role, policy, *, selected=None, prior=None, receipt=None, plan=None):
+    """Send all decisions, and only changed evidence to a builder retaining the confirmed prior."""
+    if role not in HANDOFF_ROLES:
+        raise ValueError("unknown handoff role")
+    review = role not in (BUILD_ROLE, "change-agent")
+    limits = policy.get("handoff", {})
+    size = limits.get("max_context_bytes", 131072)
+    cap = limits.get("max_output_tokens", 4096)
+    if any(type(n) is not int or n <= 0 for n in (size, cap)):
+        raise ValueError("invalid handoff budget")
+    packet = view(m, None)
+    # Retain full decision fields and required review leads even on the lite route.
+    evidence = packet.pop("evidence", {})
+    evidence.update({k: m[k] for k in ("evidence_review", "edit_evidence", "focus_review") if k in m})
+    packet.update(role=role, model=model_for(role, policy, selected), max_output_tokens=cap,
+                  manifest_sha256=digest(m), independent_review=review)
+    if plan is not None:
+        packet["plan_binding"] = digest([m, plan])
+    if prior is not None or receipt:
+        if (role != BUILD_ROLE or not isinstance(prior, dict) or not receipt or receipt != digest(prior)
+                or not m["task"].get("id") or prior["task"].get("id") != m["task"]["id"]):
+            raise ValueError("need a confirmed same-task builder snapshot")
+        # A prior lite view might not have contained a newly required standard section.
+        old = view(prior, None).get("evidence", {})
+        old.update({k: prior[k] for k in ("evidence_review", "edit_evidence", "focus_review") if k in prior})
+        packet["removed"] = sorted(old.keys() - evidence.keys())
+        packet["since"] = receipt
+        evidence = {k: v for k, v in evidence.items() if k not in old or old[k] != v}
+    packet["evidence"] = evidence
+    if len(compact(packet).encode()) + 1 > size:
+        raise ValueError("context budget exceeded, review scope or explicitly increase the cap")
+    return packet
+
+
+def check_receipt(packet, usage):
+    """The host applies the generation limit. Reject an overrun before using its result."""
+    if (usage["models"] != [packet["model"]] or usage["calls"] != 1
+            or usage["tokens"]["output"] > packet["max_output_tokens"]):
+        raise ValueError("model, call count or output budget mismatch")
+    return {"verified": True, "tokens": usage["tokens"]}
+
+
+def repair_plan(doc, m, delta, exists, known_symbol):
+    """Apply exact table row substitutions to a draft. Validate the whole reconstructed plan."""
+    from manifest import check_plan
+    if delta.get("plan_binding") != digest([m, doc]):
+        raise ValueError("stale plan or manifest")
+    if re.search(r"(?im)^## (?:Verification|Evaluation)\s*$|\bapproved by\b", doc):
+        raise ValueError("use the amendment and reapproval flow")
+    edits = delta.get("edits")
+    if not isinstance(edits, list) or not edits or set(delta) != {"plan_binding", "edits"}:
+        raise ValueError("supply changed rows only")
+    lines = doc.split("\n")
+    allowed = set()
+    current = section = ""
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            current, section = line.strip(), ""
+        if line.startswith("### "):
+            section = line[4:].split(" (")[0].strip()
+        if current == "## Change plan" and section in {"Steps", "Evidence review", "Consumers and compatibility"}:
+            if (line.startswith("|") and i and lines[i - 1].startswith("|")
+                    and not re.fullmatch(r"[|\s:-]+", line)):
+                allowed.add(i)
+    pending = {}
+    for entry in edits:
+        a, b = entry["from"], entry["to"]
+        if (not all(isinstance(s, str) and s.startswith("|") and s.endswith("|")
+                    and len(s.splitlines()) == 1 and "<!--" not in s for s in (a, b))
+                or a == b or lines.count(a) != 1 or lines.index(a) not in allowed
+                or lines.index(a) in pending or a.count("|") != b.count("|")
+                or a.split("|")[1] != b.split("|")[1]):
+            raise ValueError("invalid, repeated or ambiguous draft row")
+        pending[lines.index(a)] = b
+    for i, replacement in pending.items():
+        lines[i] = replacement
+    candidate = "\n".join(lines)
+    result = check_plan(candidate, m, exists, known_symbol)
+    if not result["ok"]:
+        raise ValueError("reconstructed plan failed full validation: " + "; ".join(result["problems"]))
+    return candidate
+
+
+def propose(folder, m, delta):
+    from manifest import _symbol_lookup
+    path = folder / "change.md"
+    if path.resolve() != path:
+        raise ValueError("linked plan")
+    doc = path.read_text(encoding="utf-8")
+    candidate = repair_plan(doc, m, delta, lambda p: (ROOT / p).exists(), _symbol_lookup(m))
+    # Never overwrite the decision, an approved plan, or the actual review record.
+    if (load_yaml(folder / "context-manifest.yaml") != m or path.read_text(encoding="utf-8") != doc):
+        raise ValueError("changed while checking the plan")
+    return {"validated": True, "plan_binding": digest([m, doc]), "candidate_sha256": digest(candidate),
+            "changed_rows": len(delta["edits"]), "requires_review": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--view", choices=("lite","standard","full"))
+    action.add_argument("--handoff", choices=HANDOFF_ROLES)
+    action.add_argument("--validate-repair", type=Path, metavar="DELTA_JSON")
+    parser.add_argument("--previous", type=Path)
+    parser.add_argument("--confirmed", help="digest from the builder's previous handoff")
+    parser.add_argument("--usage", type=Path, help="single provider call for this handoff")
     action.add_argument("--begin", choices=ROLES)
     action.add_argument("--finish", choices=ROLES)
     action.add_argument("--status", action="store_true")
@@ -134,7 +246,23 @@ def main():
         m = load_yaml(folder / "context-manifest.yaml")
         if m["task"]["id"] != args.task:
             raise ValueError("manifest mismatch")
-        if not (args.begin or args.finish):
+        if (args.previous or args.confirmed or args.usage) and not args.handoff:
+            parser.error("snapshot and receipt options require --handoff")
+        if args.handoff:
+            policy = load_yaml(ROOT / ".claude/config.yaml")["brownfield"].get("phase_policy", {})
+            doc = folder / "change.md"
+            packet = handoff(m, args.handoff, policy, selected=args.model,
+                             prior=load_yaml(args.previous) if args.previous else None, receipt=args.confirmed,
+                             plan=doc.read_text(encoding="utf-8") if doc.is_file() else None)
+            if args.usage:
+                from benchmark import read_usage
+                packet = check_receipt(packet, read_usage(args.usage))
+            print(compact(packet))
+            return 0
+        if args.validate_repair:
+            with refresh_lock():
+                data = propose(folder, m, load_json(args.validate_repair))
+        elif not (args.begin or args.finish):
             data = (load_json(journal) if journal.exists() else {}) if args.status else view(m,args.view)
         else:
             if (args.finish and (not args.token or args.spent is None or args.reserve or args.model)
@@ -159,7 +287,7 @@ def main():
                 write_atomic(journal, json.dumps(data))
         print(json.dumps(data, default=str, indent=2))
         return 4 if data.get("stopped") else 0
-    except (OSError, KeyError, ValueError, RefreshLocked) as exc:
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, RefreshLocked) as exc:
         parser.error(str(exc))
 
 

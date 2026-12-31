@@ -50,7 +50,7 @@ Your cost is what you read, re-sent on every later turn; keep it small:
   (rule 40.9; never `Clarify`); **Approval** row reads `Approved by <name> <YYYY-MM-DD>` for
   `plan-approve-execute` / `guarded`; **Owner sign-off** row names the owner of every impacted service (name + date)
   for `guarded`
-- Manifest `task.commit` still valid: `python tools/context/refresh.py --check` clean (every service)
+- Manifest `task.commit` still valid: `python tools/context/refresh.py --check --task <task-id>` clean for all artifacts and affected suites before editing
 - Manifest built with semantic search: `seeds.semantic_search.ran: true` (older manifests → `/build-context` again)
 
 ## Output checklist
@@ -58,7 +58,7 @@ Your cost is what you read, re-sent on every later turn; keep it small:
 - Updated contracts only when the plan says so (the repo's contract tool, checked by `brownfield.checks.contracts`), never silently
 - `artifacts/changes/<task-id>/change.md` → `## Verification` — tests-first evidence, check results, judge verdict,
   repair iterations (the `Scope check` block inside it is written by `manifest.py --verify-scope`; never edit it)
-- `decision-ledger.md` completed; episode appended; graphs refreshed (`/refresh-context`) and `refresh.py --check` clean
+- `decision-ledger.md` completed; episode appended; graphs refreshed (`/refresh-context`) and `refresh.py --check --task <id>` clean
 - Command audit: one row under `## Command audit` in `decision-ledger.md` (no separate audit file)
 
 ## Clarification protocol
@@ -76,8 +76,12 @@ Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate pass
    not enabled.
 2. **Freshness** — refuse if files in the manifest changed since `task.commit` (no git: since
    `artifacts/changes/<task-id>/baseline.json`), the manifest lacks
-   `seeds.semantic_search.ran: true`, or `refresh.py --check` reports a tool/config version mismatch (rule 40.14);
+   `seeds.semantic_search.ran: true`, or `refresh.py --check --task <task-id>` reports a tool/config version mismatch (rule 40.14);
    rebuild context first.
+   Before editing run `python tools/context/refresh.py --check --task <task-id>` to verify affected suite evidence.
+   If evidence is missing or stale, run `python tools/context/refresh.py --stale --tests --task <task-id>`,
+   recheck manifest freshness and reassess scope or risk changes. Stop on a failed affected test or missing
+   required report. Unrelated failures stay in the ledger and must be resolved before release.
    Before any test or source edit, reserve planned writes together with
    `python tools/context/manifest.py --reserve-files <id> --file <path> [--file <path> ...]`.
    Include both paths of each rename. Add newly approved paths separately before touching them.
@@ -91,7 +95,7 @@ Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate pass
    pytest, ...), and run with its `test_command`.
 4. **Implement** — plan steps in order, only manifest files; for multi-service change sets, one service at a time in
    `rollout` order, verifying each before the next (rule 40.10).
-5. **Refresh + scope check** — `/refresh-context <task-id> --tests`: `refresh.py --stale --tests` (exit 0 required;
+5. **Refresh + scope check** — `/refresh-context <task-id> --tests`: `refresh.py --stale --tests --task <task-id>` (exit 0 required;
    never claim success on 1, wait on 3), then `manifest.py --verify-scope <task-id>`. Exit 4 = the change reaches
    files, services, consumers or gates the manifest did not → scope-change request (Clarification protocol) before
    validating. Never edit graphs or index files by hand.
@@ -109,7 +113,7 @@ Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate pass
    then `needs_human` with the gap in the ledger. Every repair edit → step 5 again, then step 6 (the reviewers run
    again on the repaired change).
 8. **Close** — only after the reviewers' gates are met: decision-ledger-writer (role file, carried out by you) → `python tools/context/record_episode.py <task-id> --outcome … --lessons …` →
-   `python tools/context/refresh.py --check` must exit 0 (nothing changed since the refresh; exit 2 → step 5).
+   `python tools/context/refresh.py --check --task <task-id>` must exit 0 (nothing changed since the refresh; exit 2 → step 5).
 
 ## Check gates
 change-judge PASS · all required checks green · code-review-agent no blocking findings · security-agent PASS when guarded
@@ -121,7 +125,7 @@ change-judge PASS · all required checks green · code-review-agent no blocking 
 - [ ] All `required_checks` pass, including impacted services' suites (and e2e when cross-service)
 - [ ] Contracts regenerated and the contract check (`brownfield.checks.contracts`) clean if APIs changed
 - [ ] `## QA test cases` in `change.md` lists updates for the direct QA cases, new cases and the regression set (when configured)
-- [ ] Refreshed after the last edit; scope check within scope (or amended); `refresh.py --check` exit 0 at close
+- [ ] Refreshed after the last edit; scope check within scope (or amended); `refresh.py --check --task <task-id>` exit 0 at close
 - [ ] Ledger + episode written
 - [ ] Human diff review requested (all workflows); audit written
 

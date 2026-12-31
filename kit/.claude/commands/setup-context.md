@@ -10,7 +10,7 @@ Arguments: $ARGUMENTS
 ## Objective
 Take a repository that has never had the context engine to the state `/build-context` requires: every code graph,
 the service graph, the semantic index (and the knowledge base, when documents are given) built by the kit tools and
-reported fresh by `python tools/context/refresh.py --check`. Writes no product code.
+reported fresh by `python tools/context/refresh.py --check --analysis`. Writes no product code.
 
 ## When to use
 | Situation | Command |
@@ -64,15 +64,16 @@ preflight (read-only): kit files, python >= 3.12, tools venv, git (optional); al
  -> conventions.py: presets detected per service + routes / handlers / calls / tables found (0 routes in an HTTP
     service = unsupported framework: preset in config/conventions.yaml with the team); test_cases.py: cases loaded
  -> [docs=] copy into knowledge/ after confirmation
- -> first build, stop at first failure:
+ -> python scripts/run_tests.py --preflight           -> owner, shared_suite, reporter and test-source gaps
+ -> first build. Stop on a failed graph or index. Record suite failures as coverage gaps for analysis.
       a  python tools/context/service_graph.py          -> graphs/service-graph.json
       b  python scripts/run_tests.py                    -> var/quality/<svc>-coverage.json   (each test_command; unless skip-tests)
       c  python scripts/graphify_all.py [--label]       -> <target>/graphify-out/graph.json (graphify + enrichment +
                                                            community names)
       d  python tools/context/semantic_index.py build   -> graphs/semantic/  (FAISS + BM25; model downloads once)
       e  python tools/context/knowledge_base.py build   -> graphs/kb/        (only if knowledge/ has files)
-      f  python tools/context/refresh.py --stale        -> var/context/snapshot.json
- -> verify: refresh.py --check (exit 0), semantic search smoke, knowledge_base.py status,
+      f  python tools/context/refresh.py --check --analysis  -> artifact freshness and coverage gaps
+ -> verify: stage f exit 0, semantic search smoke, knowledge_base.py status,
             manifest.py --mode analyze smoke into a scratch dir (exit 0, semantic_search.ran: true)
  -> audit + report
 ```
@@ -93,8 +94,8 @@ preflight (read-only): kit files, python >= 3.12, tools venv, git (optional); al
 
 ## Definition of Done
 - [ ] Registry confirmed by a human; scaffolded files listed in the audit
-- [ ] Stages a–f exit 0 (or the failing stage reported verbatim, no workaround)
-- [ ] `refresh.py --check` exit 0 (only listed coverage gaps allowed)
+- [ ] All graph and index stages passed. Report failed or skipped suites and keep release blocked.
+- [ ] `refresh.py --check --analysis` exit 0 (only listed coverage gaps allowed)
 - [ ] Smoke search and smoke manifest passed
 - [ ] `artifacts/audit/<date>-setup-context.md` written; harness updated
 
@@ -105,7 +106,7 @@ Report to the user:
 - languages and convention presets per service; files no adapter could read
 - gaps: no OpenAPI (APIs derived from code), no business rules, failing or missing test suites, coverage without
   per-test data, frameworks without a preset, QA cases without a traceability field, services with no owner
-- snapshot digest + base commit
+- service graph source digest and base commit. Include the job snapshot only when a refresh produced one.
 
 ## Next command
 

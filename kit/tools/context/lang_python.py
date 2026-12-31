@@ -100,3 +100,42 @@ def imported_models(text, ranges):
             expr = expr.value
         if isinstance(expr, ast.Name) and expr.id in bindings:
             yield ".".join([bindings[expr.id], *reversed(names)]), node.lineno
+
+
+PACKAGE_ENTRIES = {"__init__"}
+
+
+def imported_calls(text, language=None):
+    """Yield top-level import bindings actually used as calls, excluding shadowed names."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    bindings = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.module and not stmt.level:
+            for part in stmt.names:
+                bindings[part.asname or part.name] = stmt.module + "." + part.name
+        elif isinstance(stmt, ast.Import):
+            for part in stmt.names:
+                root = part.name.split(".")[0]
+                bindings[part.asname or root] = part.name if part.asname else root
+    if not bindings:
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg):
+            bindings.pop(node.arg, None)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bindings.pop(node.id, None)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bindings.pop(node.name, None)
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        name = ast.unparse(call.func)
+        root, _, tail = name.partition(".")
+        if root in bindings:
+            resolved = ".".join(filter(None, [bindings[root], tail]))
+            module, _, member = resolved.rpartition(".")
+            if module and member.isidentifier():
+                yield module.replace(".", "/"), member, call.lineno

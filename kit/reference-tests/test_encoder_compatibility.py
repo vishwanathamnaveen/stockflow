@@ -64,3 +64,33 @@ def test_interrupted_build_recovers_when_only_one_artifact_is_damaged(index, fil
     assert repaired["reused"] == int(filename == "index.faiss")
     assert si.freshness()["state"] == "fresh"
     assert si._read_consistent()[0].ntotal == 1
+
+
+def test_live_encoder_reloads_same_path_after_weight_replacement(tmp_path, monkeypatch):
+    import sys
+    weights = tmp_path / "weights"
+    weights.write_bytes(b"alpha")
+    def load(*args, **kwargs):
+        return object()
+    monkeypatch.setattr(si, "encoder_runtime", lambda: {})
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=load))
+    si.model.cache_clear()
+    try:
+        old = si.model(str(tmp_path))
+        assert si.model(str(tmp_path)) is old
+        weights.write_bytes(b"different")
+        assert si.model(str(tmp_path)) is not old
+    finally:
+        si.model.cache_clear()
+
+
+def test_encoder_changed_during_build_cannot_publish(index, monkeypatch):
+    live = {"revision": "r1"}
+    monkeypatch.setattr(si, "encoder_profile", lambda _: dict(live))
+    def swapped(_):
+        live["revision"] = "r2"
+        return object()
+    monkeypatch.setattr(si, "model", swapped)
+    with pytest.raises(si.IndexInconsistent, match="model changed"):
+        si.build()
+    assert not (index / "meta.json").exists()

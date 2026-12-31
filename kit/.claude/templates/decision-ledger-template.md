@@ -20,7 +20,7 @@ separate `artifacts/audit/` file for these commands (rule 10). Append-only.
 
 | Date | Command | What and why | Validation (commands + exit codes) | Open items | Next command | By |
 |---|---|---|---|---|---|---|
-| {{YYYY-MM-DD}} | {{/build-context}} | {{what was produced and why}} | {{refresh.py --check 0; manifest.py 0}} | {{none}} | {{/implement-change <id>}} | {{agent}} |
+| {{YYYY-MM-DD}} | {{/build-context}} | {{what was produced and why}} | {{refresh.py --check --analysis 0, manifest.py 0}} | {{none}} | {{/implement-change <id>}} | {{agent}} |
 
 ## Lessons for the next change in these files
 

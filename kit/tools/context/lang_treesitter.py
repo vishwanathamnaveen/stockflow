@@ -573,5 +573,74 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+PACKAGE_ENTRIES = {"index"}
+
+
+def imported_calls(text, language):
+    """Yield module, imported member and line for literal, bound call expressions."""
+    # A grammar must supply a real import clause and call expression. Unknown
+    # constructs, dynamic members, comments and unused imports provide no hint.
+    if "import" not in text or "from" not in text:
+        return
+    src = text.encode()
+    try:
+        tree = parser(language).parse(src)
+    except Unsupported:
+        return
+    bindings = {}
+    for stmt in tree.root_node.named_children:
+        if stmt.type != "import_statement" or stmt.has_error:
+            continue
+        source = stmt.child_by_field_name("source")
+        clause = next((c for c in stmt.named_children if c.type == "import_clause"), None)
+        if not clause or not source or source.type != "string":
+            continue
+        module = _string_value(source, src)
+        if _text(stmt, src).strip().startswith("import type "):
+            continue
+        for item in clause.named_children:
+            if item.type in ("identifier", "namespace_import"):
+                key = item if item.type == "identifier" else item.named_children[-1]
+                bindings[_text(key, src)] = (module, "")
+            elif item.type == "named_imports":
+                for part in item.named_children:
+                    name = part.child_by_field_name("name")
+                    if not name or _text(part, src).strip().startswith("type "):
+                        continue
+                    local = part.child_by_field_name("alias") or name
+                    bindings[_text(local, src)] = (module, _text(name, src))
+    if not bindings:
+        return
+    pending = [tree.root_node]
+    calls, shadowed = [], set()
+    while pending:
+        node = pending.pop()
+        if node.type == "import_statement":
+            continue
+        pending.extend(reversed(node.named_children))
+        if node.type in ("required_parameter", "optional_parameter", "formal_parameters",
+                         "variable_declarator", "function_declaration", "arrow_function"):
+            item = (node.child_by_field_name("pattern") or node.child_by_field_name("parameter")
+                    or node.child_by_field_name("name"))
+            if item:
+                shadowed.add(_text(item, src))
+            if node.type == "formal_parameters":
+                shadowed.update(_text(n, src) for n in node.named_children if n.type == "identifier")
+        if node.type != "call_expression" or node.has_error:
+            continue
+        fn = node.child_by_field_name("function")
+        if not fn or fn.type not in ("identifier", "member_expression"):
+            continue
+        owner, _, member = _text(fn, src).partition(".")
+        if owner not in bindings:
+            continue
+        module, original = bindings[owner]
+        if member or original:
+            calls.append((owner, module, member or original, node.start_point[0]+1))
+    for owner, module, member, line in calls:
+        if owner not in shadowed:
+            yield module.removeprefix("@/"), member, line
+
+
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
