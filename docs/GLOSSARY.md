@@ -9,7 +9,7 @@ The terms the kit's guides, commands and files use, in the order you meet them.
 | Application folder | The folder the kit is installed into. It holds one repository, or several cloned side by side. |
 | Service | One buildable unit the kit tracks: a microservice, an application or a library. Listed in `config/services.yaml` with its path, owner and test command. |
 | Service registry | `config/services.yaml`. The installer writes it from what it finds, including each description (build file, OpenAPI file or README) and owner (`CODEOWNERS`). |
-| Owner | The team named for a service in the registry, read from a `CODEOWNERS` file. An empty owner blocks nothing: on a `guarded` change the approver names who signs for that service. |
+| Owner | The team named in the service registry. Discovery can suggest one from `CODEOWNERS`. Analysis permits gaps. Strict release checks require a named owner for every target. |
 | Convention preset | The patterns that tell the engine how a framework declares routes, events, tables and REST clients. Built in for common frameworks; add your own in `config/conventions.yaml`. |
 | Code graph | Per service: every symbol (class, function, field) and what references it. Built by `refresh.py`. |
 | Service graph | Across services: which service calls which API, publishes or consumes which event, owns which table. |

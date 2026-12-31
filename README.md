@@ -20,7 +20,7 @@ needed, and every change ends with a scorecard.
 | Claude Code | Opened at the application folder. |
 | git | Recommended. Without it, manifests carry no change history. |
 | Your services' own build tools | Maven, Gradle, dotnet, npm, go, pytest: whatever runs their tests. |
-| Internet once | For the packages and the embedding model. Behind a TLS-inspecting proxy, see [Corporate proxy](#corporate-proxy-windows-behind-zscaler). |
+| Package and model access | Use the approved mirror or [offline setup](docs/OPERATIONS.md#offline-setup). For a TLS-inspecting proxy, see [Corporate proxy](#corporate-proxy-windows-behind-zscaler). |
 
 ## 2. Make the folders and clone your code
 
@@ -37,28 +37,34 @@ needed, and every change ends with a scorecard.
 - One repo only? `<app>` is that repo's clone.
 - On Windows use a short root such as `C:\src`, not Documents or Downloads.
 
-## 3. Install (about 30 minutes, no AI needed)
+## 3. Install and check the application
 
-Run from `<root>`. The commands are the same on Windows, macOS and Linux apart from the two marked lines.
+Run from `<root>`. Substitute the application path and a new private backup directory outside it. Review the
+preview before applying. Initial indexing time depends on the repository, hardware and model cache.
 
 ```
-python brownfield-starter-kit/install.py <app>          # preview: nothing is written
-python brownfield-starter-kit/install.py <app> --apply  # install
+python brownfield-starter-kit/install.py <app> --backup <backup>
+python brownfield-starter-kit/install.py <app> --backup <backup> --apply
 cd <app>
 python scripts/setup_toolchain.py                       # packages + model
 source .venv-context/bin/activate                       # Windows: .venv-context\Scripts\activate
 python tools/context/discover.py --check                # read-only registry check
-python tools/context/refresh.py --stale --tests         # graphs + indexes (exit 0 = ready)
+python scripts/run_tests.py --preflight                 # inspect suite settings without executing them
+python tools/context/refresh.py --stale --tests         # after review, run the full baseline and build
+python tools/context/refresh.py --readiness             # inspect freshness, inventory and suite results
 ```
 
 1. Review the analysis targets and module groups against the application layout. Confirm deployment boundaries
    from the application's deployment configuration. After toolchain setup, run `python tools/context/discover.py --check`
    before building graphs. See [layout recipes](docs/LAYOUT-RECIPES.md) for registry checks and overrides.
-2. Open `<app>` in Claude Code (`claude --model opus`) and run `/build-context "<request>"`.
+2. Review the native commands and report paths before executing tests. Open `<app>` in Claude Code and run
+   `/build-context "<request>"`. For analysis with test gaps, use the [analysis path](docs/01-SETUP.md#3-build-the-graphs-and-indexes).
+   Use `refresh.py --check --task <id>` for an approved change and `refresh.py --check --strict` after the
+   [full release run](docs/01-SETUP.md#clean-checkout-and-ci).
 
 Each target’s description is taken from its build file, OpenAPI file or
-README, and its owner from a `CODEOWNERS` file when the repository has one; both are in `config/services.yaml` if
-you want to change them.
+README, and its owner from a `CODEOWNERS` file when available. Confirm both in `config/services.yaml`.
+An unknown owner permits analysis. Strict release checks require a named owner for every target, including shared code.
 
 If the preview's layout is wrong and you cannot fix it by moving folders, run `/setup-context` in Claude Code instead
 of the `refresh.py` line. It walks you through the layout and then does the same build.
@@ -68,8 +74,8 @@ of the `refresh.py` line. It walks you through the layout and then does the same
 | Problem | Fix |
 |---|---|
 | `0 services` | Repos are missing or elsewhere. Clone them into the application folder, run `python tools/context/discover.py --write`, then `refresh.py` again. |
-| Wrong services or test commands | Edit `config/services.yaml`, rerun `refresh.py`. |
-| A test suite fails | Rerun `refresh.py` without `--tests`. |
+| Wrong services or test commands | Correct `config/services.yaml`, repeat the registry check and preflight, then rerun the full baseline. |
+| A test suite fails | Record the failure. For analysis only, refresh stale artifacts and run `refresh.py --check --analysis`. Required test failures still block execution and release. |
 | Install fails on Python 3.13+ | Install 3.12, delete `.venv-context`, rerun `setup_toolchain.py` with the 3.12 interpreter (Windows: `py -3.12 scripts\setup_toolchain.py`). |
 | Anything else | [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md), or `/toolchain-doctor <app>` in Claude Code opened at the kit folder. |
 
@@ -148,8 +154,10 @@ impact are built from. Framework facts (routes, events, tables, REST clients) ne
 - **No preset for your framework** (Django, Rails, front-end frameworks, mobile and others): impact analysis still
   works on symbols, but the service graph has no routes, events or tables for that service until you add a preset
   in `config/conventions.yaml`.
-- **Not indexed as code:** SQL and stored procedures, shell, HTML and other templates, infrastructure files, and
-  languages not in the table.
+- **SQL evidence:** With the SQL grammar installed, Graphify extracts objects such as tables, views and routines
+  from repository `.sql` files. Static references can link code to these definitions. Check dynamic SQL,
+  external schemas and column-level impact independently.
+- **Outside the symbol adapters:** shell, HTML and other templates, infrastructure files and unlisted languages.
 - **Verified end to end** on Python and Spring Boot only. The other rows are covered by the kit's reference tests,
   not by a full pilot.
 - **Limits:** impact is name-based (favours recall); routes built at run time are not detected; confidence is

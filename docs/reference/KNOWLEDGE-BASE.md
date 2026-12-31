@@ -35,7 +35,7 @@ flowchart LR
 | `.md`, `.txt` | per heading section | `file.md#§2` |
 
 **2. Nothing else is needed.** The index updates by itself:
-- `/build-context` runs `refresh.py --check` first. A new, changed or removed document reports `knowledge-base: stale`, and the refresh rebuilds it.
+- `/build-context` runs `refresh.py --check --analysis` first. New, changed or removed documents make the knowledge base stale and trigger a refresh.
 - The rebuild is incremental: only the files that changed are re-read, and only the passages that changed are re-embedded.
 - To do it by hand: `python tools/context/refresh.py --stale`, or `python tools/context/knowledge_base.py build`.
 

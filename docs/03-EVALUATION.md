@@ -5,7 +5,7 @@ fourth is a human decision based on their numbers.
 
 | Level | When | How | Output |
 |---|---|---|---|
-| 1. Setup | after the first `refresh.py` build (or `/setup-context`) | `refresh.py --check`, smoke search, smoke manifest | setup audit |
+| 1. Setup | after the first `refresh.py` build (or `/setup-context`) | `refresh.py --check --analysis`, smoke search, smoke manifest | setup audit |
 | 2. Each change | the last step of `/implement-change`; for a closed `clarify` or an abandoned request, `/evaluate-change <id>` | `evaluate.py change <id> --write` | `## Evaluation` in `artifacts/changes/<id>/change.md` |
 | 3. The pilot | after ≥ 5 recorded changes, or at the end of the pilot window | `/evaluate-pilot` | `artifacts/evaluation/<date>-pilot-evaluation.md` + GO / EXTEND / STOP |
 | 4. The kit itself | after upgrading the kit or editing `tools/context/` | reference tests + sample repo smoke | test report |
@@ -14,10 +14,14 @@ fourth is a human decision based on their numbers.
 
 | Check | Pass |
 |---|---|
-| `python tools/context/refresh.py --check` | exit 0; only coverage gaps the setup report already lists |
+| `python tools/context/refresh.py --check --analysis` | Exit 0 for fresh artifacts. List missing coverage separately. |
 | `python tools/context/semantic_index.py search "<a service description in business words>" -k 3` | the right service in the top 3 |
 | smoke `manifest.py ... --mode analyze --out <scratch>` | exit 0, `seeds.semantic_search.ran: true` |
 | `knowledge_base.py status` (when documents exist) | `fresh`, excluded passages reported by location only |
+
+Use `python tools/context/refresh.py --readiness` to distinguish inventory and suite gaps from stale artifacts.
+Plain `--check` includes coverage presence. [Release validation](01-SETUP.md#clean-checkout-and-ci) requires
+the full suite and `--check --strict`, even when analysis and task checks pass.
 
 ## 2. Per-change scorecard: `evaluate.py change <id>`
 
@@ -115,7 +119,7 @@ one-document change layout and its older form), `test_plan_check.py` (the mechan
 publication, freshness, Q&A freshness, exclusion of generated output).
 
 ```bash
-python -m pytest tools/context/reference-tests -q    # every test passes; none is skipped
+python -m pytest tools/context/reference-tests -q -rs    # review any optional skips
 ```
 
 Integration tests that need one specific application's real graphs are kept with that application, never in the
@@ -137,11 +141,14 @@ python tools/context/evaluate.py replay --out var/replay-before.md
 the working copy the pilot is evaluated on. Smoke changes and episodes would be counted by `/evaluate-pilot`.
 
 ```bash
-python tools/context/refresh.py --check                                   # 0
+python tools/context/refresh.py --stale --tests                           # full baseline
+python tools/context/refresh.py --readiness                               # inspect registry, artifact and test gaps
 python tools/context/manifest.py --task "<small realistic change>" --id SMOKE-1 --seed <svc>:<module.function>
-# make the change + a test, then
-python tools/context/refresh.py --stale --tests
+python tools/context/refresh.py --check --task SMOKE-1
+# after review and required approval, add a test and implement the change
+python tools/context/refresh.py --stale --tests --task SMOKE-1
 python tools/context/manifest.py --verify-scope SMOKE-1                   # 0 within scope
+python tools/context/refresh.py --check --task SMOKE-1                    # must pass at close
 python tools/context/record_episode.py SMOKE-1 --outcome success
 python tools/context/evaluate.py change SMOKE-1                           # findings only for artifacts you skipped
 ```

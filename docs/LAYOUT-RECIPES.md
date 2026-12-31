@@ -84,21 +84,25 @@ services:
   <name>:
     path: <folder>              # default <services_root>/<name>; "." = the service is the repo root
     package: <source folder>    # Python package, src/main/java, src, ... (optional)
-    owner: <team>               # optional; discovered from CODEOWNERS
+    owner: <team>               # required in strict CI, optional for analysis
     description: <one business-language line, written by a human>
-    test_command: "<runs the tests with coverage>"   # omit for Python: pytest --cov runs by default
+    test_command: "<runs the suite and produces JUnit and coverage>"
+    junit: <JUnit XML pattern relative to the service>
     coverage: {format: jacoco|cobertura|lcov|go|istanbul|coverage-py, path: <report, relative to the service>}
     conventions: [auto]         # or preset names; custom presets in config/conventions.yaml
     aliases: []                 # other names callers use for it (URL hosts, Feign client names)
     exclude: []                 # globs (repo-relative) left out of its graph
 ```
 
-Check what the tools see after any change to these files:
+An external command must produce fresh JUnit XML with executed tests and coverage mapped to the target.
+Both patterns are relative to the service directory, even with a different `test_cwd`. Use an approved
+reporter for the project's native suite. The built-in Python fallback emits both reports automatically.
+Check what the tools see after any change to these files.
 
 ```bash
 python tools/context/conventions.py          # languages, presets, routes / handlers / calls / tables per service
 python tools/context/test_cases.py           # QA test cases loaded per source
-python scripts/run_tests.py <service>        # without test_command: prints a suggested one
+python scripts/run_tests.py --preflight <service>  # inspect settings before executing native commands
 ```
 
 ## A. Python services monorepo (the reference layout)
@@ -135,7 +139,8 @@ manifests; per-test coverage needs the tests inside the service folder (`src/tes
 shop:
   path: "."
   package: src/shop
-  test_command: "python -m pytest tests --cov=src/shop --cov-context=test --cov-report=json:coverage.json"
+  test_command: "python -m pytest tests --junitxml=junit.xml --cov=src/shop --cov-context=test --cov-report=json:coverage.json"
+  junit: junit.xml
   coverage: {format: coverage-py, path: coverage.json}
 ```
 
@@ -178,7 +183,7 @@ shared-lib/src/main/java/...
 ```yaml
 layout: {services_root: ".", common_root: shared-lib, common_package: src/main/java}
 services:
-  orders:  {path: orders-service,  package: src/main/java, test_command: "mvn -q -B test jacoco:report", coverage: {format: jacoco, path: target/site/jacoco/jacoco.xml}, ...}
+  orders:  {path: orders-service,  package: src/main/java, test_command: "mvn -q -B test jacoco:report", junit: "target/surefire-reports/TEST-*.xml", coverage: {format: jacoco, path: target/site/jacoco/jacoco.xml}, ...}
   billing: {path: billing-service, package: src/main/java, ...}
 ```
 
@@ -191,7 +196,8 @@ whose host is a service name or one of its `aliases`.
 ```yaml
 orders:
   path: src/Orders.Api
-  test_command: 'dotnet test ../../tests/Orders.Tests --collect:"XPlat Code Coverage" --results-directory TestResults'
+  test_command: "<project command that runs Orders.Tests with JUnit and coverage>"
+  junit: TestResults/junit.xml
   coverage: {format: cobertura, path: TestResults/*/coverage.cobertura.xml}
 ```
 
@@ -200,8 +206,8 @@ orders:
 ## H. Node / TypeScript (NestJS, Express) and Go
 
 ```yaml
-web:   {path: apps/web, package: src, test_command: "npx jest --coverage --coverageReporters=lcov", coverage: {format: lcov, path: coverage/lcov.info}}
-stock: {path: services/stock, test_command: "go test ./... -coverprofile=cover.out", coverage: {format: go, path: cover.out}}
+web:   {path: apps/web, package: src, test_command: "<web tests with JUnit and LCOV>", junit: junit.xml, coverage: {format: lcov, path: coverage/lcov.info}}
+stock: {path: services/stock, test_command: "<stock tests with JUnit and coverage>", junit: junit.xml, coverage: {format: go, path: cover.out}}
 ```
 
 NestJS decorators, Express / gin / echo / chi / net/http call-style routes (`router.get('/x', handler)`), kafkajs

@@ -31,7 +31,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-KIT_VERSION = "2.16.0-rc.2"
+KIT_VERSION = "2.16.0-rc.3"
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
 SKIP = {"__pycache__", ".pytest_cache"}
@@ -376,7 +376,7 @@ def main() -> int:
     ignore = (SCAFFOLD / "gitignore-snippet.txt").read_text(encoding="utf-8").splitlines()
     # Never hide a pre-existing hand-edited label file on migration.
     if any(target.rglob("graphify-out/.graphify_labels.json")):
-        ignore = [line for line in ignore if ".graphify_labels" not in line]
+        ignore = [line for line in ignore if not line.endswith(("/.graphify_labels.json", "/.graphify_labels.json.sig"))]
         plan.note("review labels", "keep curated names in config/communities.yaml before ignoring generated labels")
     plan.append_lines(".gitignore", ignore,
                       "# --- brownfield context engine (starter kit)")
@@ -423,10 +423,11 @@ def main() -> int:
                                           "`python tools/context/discover.py --write --force` replaces it)"))
         if args.backup:
             publish_backup(target, args.backup, staging, before)
-        print("\nInstalled. Next, in the application folder: `python scripts/setup_toolchain.py`, activate the "
-              "environment it names, `python tools/context/refresh.py --stale --tests`, "
-              "then open the folder in Claude Code and run /build-context. If the "
-              "layout above is wrong, run /setup-context in Claude Code instead of refresh.py (docs/01-SETUP.md).")
+        print("\nInstalled. Run `python scripts/setup_toolchain.py` in the application folder and activate the "
+              "environment it names. Review the layout and test commands. Run `python scripts/run_tests.py --preflight`. "
+              "For analysis only, run `python tools/context/refresh.py --stale` then "
+              "`python tools/context/refresh.py --check --analysis`. Report any gaps. "
+              "See docs/context-engine/starter-kit/01-SETUP.md for the full test baseline and strict release check.")
     return 0
 
 

@@ -21,7 +21,7 @@ What happens, and who does it:
 | # | Step | Done by | Result |
 |---|---|---|---|
 | 1 | Intake, safety scan, product questions before refresh | task-intake-classifier and `manifest.py --triage` | `change.md` and `clarifications.yaml` |
-| 2 | Freshness: `refresh.py --check` on every service | tool | stale graphs are refreshed first |
+| 2 | `refresh.py --check --analysis` on every service | tool | Refresh stale artifacts and list gaps in test coverage. |
 | 3 | Discovery run: lexical + semantic seeds, graph expansion | `manifest.py --discover` (tool) | a compact seed report with line numbers and up to five inspection leads |
 | 4 | Seed refinement: check the cited methods, resolve service disagreements and confirm the landing points (`--seed svc:symbol`), max 3 runs | context-manifest-builder | `context-manifest.yaml` + `change.md` blocks with `explicit_seeds`, written once |
 | 5 | Impact: direct, transitive, runtime, data, regression, plus the consumer effect per edge | impact-analyzer | `change.md` impact block + builder assessment |
@@ -76,12 +76,12 @@ consumer is always `guarded`: the builder escalates them (rule 40.3) on top of t
 The change-agent:
 
 1. **Refuses** if there is no manifest, the plan is not `Ready`, the approval is missing, any service that must
-   change is not enabled, or the manifest is stale.
+   change is not enabled, or the manifest is stale. Verify the [task checks](#keeping-context-fresh) before editing.
 2. Writes **tests first**: failing tests for each acceptance criterion, plus characterisation tests for touched code
    that has no coverage. A test that passes before the change proves nothing, so it gets strengthened.
 3. Implements the plan, editing only the manifest's `files` (+ `supporting_files` where the plan says) and their
    tests.
-4. Runs **`/refresh-context <id> --tests`**: rebuilds the graphs from the changed code, then
+4. Runs **`/refresh-context <id> --tests`** to test affected suites and refresh changed artifacts, then
    `manifest.py --verify-scope <id>`. Exit 4 means the change grew beyond the manifest (a new consumer, file or gate);
    the agent then files a scope change (`manifest.py --amend <id> --add-seed ... --reason ...`), which recomputes risk
    and may need a new approval.
@@ -92,7 +92,7 @@ The change-agent:
    does not pass it. Findings go back to the change-agent; at most 3 repair iterations, then `needs_human`.
 7. Records the episode: `record_episode.py <id> --outcome success --lessons "..."`. Future manifests that touch the
    same files show this lesson.
-8. Close gate: `refresh.py --check` exits 0.
+8. Close the change only when `refresh.py --check --task <id>` exits 0.
 9. Scorecard: `evaluate.py change <id> --write` writes `## Evaluation` in `change.md`, and the agent adds a cause,
    an owner and a fix for every finding.
 
@@ -108,7 +108,7 @@ evidence trail complete? scope recall/precision? fast-track incident?
 |---|---|---|
 | The record of the change | `artifacts/changes/<id>/change.md`, `context-manifest.yaml`, `decision-ledger.md`; one line in `artifacts/memory/episodes.jsonl` | Yes. Commit them with the code, in the same pull request |
 | A person's answers | `artifacts/changes/<id>/clarifications.yaml`, only when the change had questions for a person | Yes, with the record |
-| Working file | `artifacts/changes/<id>/baseline.json`, only in a folder with no git: the file contents before the change | Until the change is closed; it can be deleted afterwards |
+| Original baseline | `artifacts/changes/<id>/baseline.json` holds source hashes and dependencies for every task, including in Git checkouts | Preserve the original through scope review, amendments and protected release checks |
 | Rebuilt by the tools | `graphs/`, `**/graphify-out/`, `var/`, `artifacts/wiki/`, `artifacts/metrics/` | No. Never edit them; most are gitignored; `refresh.py` and `/build-wiki` rebuild them |
 
 Reviews, QA test-case proposals, the verification and the scorecard are sections of `change.md`, not files of their
@@ -125,9 +125,14 @@ Nothing refreshes on its own. Run `/refresh-context` (or `python tools/context/r
 
 - after pulling or switching branches
 - after editing code, `docs/business-rules.md`, `contracts/**`, `config/**` or `knowledge/**` outside `/implement-change`
-- whenever `refresh.py --check` exits 2
+- when `refresh.py --check --analysis` reports stale artifacts
 
-`/build-context` and `/implement-change` check freshness themselves and stop on stale graphs.
+For an approved task, keep the reviewed manifest and original baseline. Before editing and at close, run
+`python tools/context/refresh.py --check --task <id>`. This checks all artifacts and the affected suites.
+After edits or if evidence is missing, run `python tools/context/refresh.py --stale --tests --task <id>`
+and repeat the check. The selection includes dependents and widens to all suites for shared changes.
+Failed, missing or stale selected results block the task. Use `--readiness` to diagnose broader gaps.
+Only the [full CI run](01-SETUP.md#clean-checkout-and-ci) can supply the snapshot for `--check --strict`.
 
 ## Roles
 
@@ -141,13 +146,16 @@ Nothing refreshes on its own. Run `/refresh-context` (or `python tools/context/r
 ## CLI equivalents (no Claude Code, or debugging)
 
 ```bash
-python tools/context/refresh.py --check                                   # 0 fresh, 2 stale
-python tools/context/refresh.py --stale [--tests]                          # rebuild what changed
+python tools/context/refresh.py --check --analysis                        # 0 fresh for analysis, 2 stale
+python tools/context/refresh.py --stale                                   # rebuild stale artifacts
 python tools/context/semantic_index.py search "cancel an order" -k 5      # where does this live?
 python tools/context/manifest.py --task-file artifacts/changes/CR-1/change.md --id CR-1 --seed orders:domain.cancel_order
+python tools/context/refresh.py --check --task CR-1                       # before approved edits
+python tools/context/refresh.py --stale --tests --task CR-1               # after editing
 python tools/context/manifest.py --verify-scope CR-1                      # 0 within scope, 4 grew
 python tools/context/manifest.py --amend CR-1 --add-seed billing:invoice.void --reason "invoice must be voided"
 python tools/context/record_episode.py CR-1 --outcome success --lessons "..."
+python tools/context/refresh.py --check --task CR-1                       # at close
 python tools/context/evaluate.py change CR-1                              # 0 PASS, 1 ATTENTION, 2 FAIL
 graphify query "how is an order confirmed?" --graph <services_root>/orders/graphify-out/graph.json
 ```

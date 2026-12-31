@@ -1,20 +1,20 @@
-Brownfield Starter Kit | Release candidate 2.16.0-rc.2
-Local branch codex/brownfield-rc2. Previous candidate ccc8289. Published ancestor 314e72f.
-Sections 1 and 12 describe this release. Earlier P0 numbers identify historical work.
+Brownfield Starter Kit | Release candidate 2.16.0-rc.3
+Pilot branch codex/brownfield-pilot-rc3. Previous candidate 1f85007. Published ancestor 314e72f.
+Sections 1, 3, 12 and 13 describe this release. Earlier P0 numbers identify historical work.
 No model, checkout, native reports, credentials or private indexes ship with this candidate.
 
 1. Get the tested code
 
-  git clone --branch codex/brownfield-rc2 Brownfield-2.16.0-rc.2.bundle stockflow
+  git clone --branch codex/brownfield-pilot-rc3 https://github.com/vishwanathamnaveen/stockflow.git stockflow
   cd stockflow
   git status --short --branch
   git rev-parse HEAD
   git fsck --full
-  git diff --stat ccc8289 HEAD
+  git diff --stat 314e72f HEAD
 
-Compare HEAD and the bundle digest to the independently supplied release record.
-The branch in this bundle includes the evidence changes after 314e72f. Cloning
-the earlier incremental-retrieval branch alone will omit these changes.
+For offline transfer, use Brownfield-2.16.0-rc.3.bundle as the clone source
+in place of the URL. Verify the branch and commit against the release record.
+The earlier incremental-retrieval branch alone omits these candidate changes.
 Use a new checkout. Do not overlay the kit source tree onto an application.
 Use section 3 to install it and section 12 to qualify it.
 
@@ -92,13 +92,15 @@ Use a clean disposable checkout of the application. From the kit root,
 set APP to its absolute path. Review the dry run before applying.
 
   APP=/absolute/path/to/application
-  python install.py "$APP"
-  python install.py "$APP" --apply
+  BACKUP=/private/new-backup-directory
+  python install.py "$APP" --backup "$BACKUP"
+  python install.py "$APP" --backup "$BACKUP" --apply
 
 For an existing installation use this instead of a fresh apply, with a
 new private backup directory outside the target checkout:
 
-  python install.py "$APP" --apply --upgrade --backup "$HOME/brownfield-pre-p0"
+  python install.py "$APP" --upgrade --backup "$BACKUP"
+  python install.py "$APP" --apply --upgrade --backup "$BACKUP"
 
 Review reported configuration merges and detected services. In the target
 checkout run these commands, activating the environment printed by setup
@@ -106,6 +108,7 @@ before continuing. Initial setup needs model and dependency access.
 
   cd "$APP"
   python scripts/setup_toolchain.py
+  python tools/context/discover.py --check
   python scripts/run_tests.py --preflight
   python tools/context/refresh.py --stale
   python tools/context/refresh.py --check --analysis
@@ -461,9 +464,9 @@ checkouts at the same revision, the same model and comparable warm caches.
 Report focus, review scope and final edit predictions separately. Aggregate
 model usage across all measured calls and report embedding usage separately.
 
-12. Release qualification for 2.16.0-rc.2
+12. Release qualification for 2.16.0-rc.3
 
-Use disposable, independent copies. Compare ccc8289 with this bundle on
+Use disposable, independent copies. Compare 1f85007 with this candidate on
 the same hardware, revision, dependencies and approved model. Record the
 interpreter, OS, CPU, weights, loader, package versions, tool versions,
 configuration, run order and cache state. Keep the exact request and
@@ -475,7 +478,7 @@ packet hit with an uncached first query or a restore with a full cold build.
 From the kit root, activate the tested Python 3.12 environment. Enable Node
 and the optional descriptor in section 9 to cover both optional tests.
 Write reports to a separate private directory. Set OLD_KIT to a trusted
-checkout of 2.15.0 (4dfcefa) and repeat with ccc8289.
+checkout of 2.15.0 (4dfcefa) and repeat with 314e72f, ccc8289 and 1f85007.
 
   python -m pytest -q kit/reference-tests --junitxml="$REPORTS/source.xml"
   python -m pytest -q audit --junitxml="$REPORTS/audit.xml"
@@ -656,3 +659,56 @@ resolve conflicting edits separately and retry after an interrupted restore.
 
 Verify original file hashes and native tests. Run the platform matrix on
 each OS offered to teams. Linux checks alone do not qualify other platforms.
+
+13. Pilot checks for 2.16.0-rc.3
+
+K01. Review README.md and the installed docs/context-engine/starter-kit
+guides. Use --check --analysis for analysis, --check --task TASK for a
+reviewed change and --check --strict after a full build in the same job.
+Preflight inspects configuration. It neither runs suites nor clears gaps.
+An owner is optional during analysis and required for strict release.
+
+K02. Use the portability smoke in docs/03-EVALUATION.md on a new sample.
+Record an initial full refresh and strict check before a small real edit.
+Use the actual qualified symbol from the search or omit the seed. Stop if
+the manifest asks for clarification. Check the plan and reserve the files,
+add a failing boundary test, implement the fix and rerun the test. Run the
+targeted and full checks in 12.2, verify scope, and record the episode and
+evaluation. Inspect git status --porcelain -uall after incremental work.
+Generated Graphify build state and pending labels should stay local.
+Preserve hand-edited labels. Never use a synthetic smoke as pilot approval.
+
+K03. Run these checks on each candidate operating system. From a clean
+kit clone, use a new Python 3.12 environment and Git. The rollout tests
+use the standard library and pytest. No product runtime is required.
+
+  python -m pip install -c kit/scaffold/constraints-context.txt pytest
+  python -m pytest -q audit/test_rollout.py --junitxml=rollout.xml
+  git worktree add --detach ../prior-kit 314e72f
+  python audit/upgrade_check.py ../prior-kit
+
+Use a new worktree path for each trusted revision in 12.1. Record the OS,
+interpreter, commit and report for each run. Verify that a changed file
+blocks restore and that a clean restore reproduces the original hashes.
+Use section 12.6 for recovery. Linux evidence does not cover Windows or
+macOS. The workbook lists outstanding platform runs separately.
+
+K04. See audit/PILOT-INVENTORY.md for the offline dependency resolution
+test and license declarations. Verify the model revision and the complete
+platform wheelhouse before installation. Use an independent digest, an
+empty private model cache and the approved package and network policy.
+A failed digest check must create no environment. After installation run:
+
+  python scripts/setup_toolchain.py --check --diagnostics
+
+For optional SCIP testing, provision the separate descriptor and protobuf
+runtime in section 9. This release distributes no model or package cache.
+
+K05. See RELEASE-NOTES.md and audit/Brownfield-Test-Metrics.xlsx.
+Compare the source and installed results on the Pilot tab. The earlier
+tabs retain the prior version's retrieval and application benchmarks.
+To verify a published copy, compare the following remote head with the
+fresh clone from section 1. Never use another branch as a substitute.
+
+  git ls-remote --heads origin refs/heads/codex/brownfield-pilot-rc3
+  git rev-parse HEAD

@@ -485,15 +485,15 @@
 
   <h3>Freshness, safety and portability</h3>
   <div class="grid g2">
-    <div class="card"><h4>Freshness</h4><p>Inputs are fingerprinted by content. <code>refresh.py --check</code> reports
-      fresh / stale; <code>--stale</code> rebuilds only what changed, one writer at a time, with atomic replacement.</p></div>
+    <div class="card"><h4>Freshness</h4><p><code>refresh.py --check --analysis</code> reports stale artifacts separately from missing coverage.
+      Use <code>--stale</code> for changed inputs and <code>--readiness</code> to inspect inventory and test gaps.</p></div>
     <div class="card"><h4>Scope enforcement</h4><p>After the last edit, <code>--verify-scope</code> re-runs the approved
       seeds. Growth (new file, consumer, service or gate) is a scope change that recomputes risk and can void approvals.</p></div>
     <div class="card"><h4>Languages</h4><p>Python via <code>ast</code>; Java, Kotlin, Groovy, C#, TypeScript, JavaScript,
       Go, PHP, Ruby, Rust, Scala, Swift, C/C++ via tree-sitter. Framework presets are automatic; in-house ones go in
       <code>config/conventions.yaml</code>.</p></div>
-    <div class="card"><h4>Runtime footprint</h4><p>CPU only, about 2 GB, no service to host. Committed graph JSON lets CI
-      check freshness with <code>refresh.py --stale --tests</code> then <code>refresh.py --check --strict</code>.</p></div>
+    <div class="card"><h4>Release check</h4><p>In one clean, isolated CI job with a unique <code>BROWNFIELD_JOB_ID</code>,
+      run <code>refresh.py --stale --tests</code> then <code>refresh.py --check --strict</code>. Never use a task or analysis check for release.</p></div>
   </div>
   <p class="small">Deeper dive: <code>docs/reference/ENGINE.md</code>, <code>docs/reference/KNOWLEDGE-BASE.md</code>,
      <code>docs/reference/WIKI.md</code>.</p>
@@ -664,8 +664,7 @@ python tools/context/semantic_index.py search "&lt;request&gt;" --seeds   <span 
     <tr><td><code>invalid_contract</code></td><td>events touched and <code>contracts/events.yaml</code> doesn't parse</td><td><span class="tag t-red">guarded</span> + blocking unknown</td></tr>
   </table>
   <div class="callout"><b>Rule of thumb:</b> a contract, event payload, persistence or business-rule change is never fast-track.
-     A blocking finding of the goldfish review always sends the plan to a person. A service with no owner blocks nothing:
-     on a guarded change the approver names who signs for it.</div>
+     A blocking finding of the goldfish review always sends the plan to a person. Strict release checks require a named owner for every target.</div>
 </section>
 
 <section id="guardrails">
@@ -701,15 +700,14 @@ python tools/context/semantic_index.py search "&lt;request&gt;" --seeds   <span 
 <div class="tabpane" id="tab-setup">
 <section id="setup">
   <h2>Phase 1 · Setup (once per repository)</h2>
-  <p class="lede">Owner: tech lead. Installation is <b>manual</b>: four terminal commands, about 30 minutes, no AI
-     involved, the same on Windows, macOS and Linux.</p>
+  <p class="lede">The tech lead installs the kit manually. First-build time depends on repository size, model availability and hardware.</p>
 
   <h3>Day 0 · Decide before installing</h3>
   <div class="grid g2">
     <div class="card"><h4>Pick the pilot service</h4><p>Decent tests, an owner who will review, changes coming up.</p></div>
     <div class="card"><h4>Nothing to fill in</h4><p>The installer takes each service's description from its build file,
       OpenAPI file or README, and its owner from a <code>CODEOWNERS</code> file. Both are in
-      <code>config/services.yaml</code> if you want to correct them. An empty owner blocks nothing.</p></div>
+      <code>config/services.yaml</code> if you want to correct them. Analysis can proceed while an owner is missing.</p></div>
   </div>
 
   <h3>Step 0 · Company certificates (behind a TLS-inspecting proxy only; every laptop, once)</h3>
@@ -721,15 +719,19 @@ python tools/context/semantic_index.py search "&lt;request&gt;" --seeds   <span 
   <h3>Steps 1–4 · Manual installation</h3>
   <p>Python 3.12, Node.js for the token dashboard. Run from the folder that holds the kit and <code>&lt;app&gt;</code>
      (on Windows keep that path short).</p>
-  <pre>python brownfield-starter-kit/install.py &lt;app&gt; --apply   <span class="c"># 1. install the kit (omit --apply to preview)</span>
+  <pre>python brownfield-starter-kit/install.py &lt;app&gt; --backup &lt;backup&gt;   <span class="c"># 1. preview with a new private folder outside the checkout</span>
+python brownfield-starter-kit/install.py &lt;app&gt; --backup &lt;backup&gt; --apply
 cd &lt;app&gt;
 python scripts/setup_toolchain.py                        <span class="c"># 2. venv + packages + model</span>
 source .venv-context/bin/activate                        <span class="c"># 3. activate (Windows: .venv-context\Scripts\activate)</span>
-python tools/context/refresh.py --stale --tests          <span class="c"># 4. build graphs + indexes (exit 0 = ready)</span></pre>
+python tools/context/discover.py --check                 <span class="c"># 4. verify inventory</span>
+python scripts/run_tests.py --preflight                  <span class="c"># review suite settings before running tests</span>
+python tools/context/refresh.py --stale --tests          <span class="c"># full baseline</span>
+python tools/context/refresh.py --readiness</pre>
   <table>
     <tr><th style="width:34%">If something needs a look</th><th>Do this</th></tr>
     <tr><td>Wrong services or test commands</td><td>edit <code>config/services.yaml</code>, rerun step 4</td></tr>
-    <tr><td>A test suite fails in step 4</td><td>rerun step 4 without <code>--tests</code></td></tr>
+    <tr><td>A test suite fails in step 4</td><td>Record the failure. For analysis only, run <code>refresh.py --stale</code> if artifacts are stale, then <code>refresh.py --check --analysis</code>. Required suite failures still block the task and release.</td></tr>
     <tr><td>Layout needs help</td><td>run <code>/setup-context</code> in Claude Code</td></tr>
     <tr><td>Python 3.13+ install fails</td><td>install 3.12, delete <code>.venv-context</code>, rerun <code>setup_toolchain.py</code> with the 3.12 interpreter</td></tr>
   </table>
@@ -760,16 +762,15 @@ python tools/context/refresh.py --stale --tests          <span class="c"># 4. bu
   <h3>Gaps and what they cost</h3>
   <table>
     <tr><th>Gap</th><th>Effect if left</th><th>Fix</th></tr>
-    <tr><td>a service with no owner</td><td>nothing is blocked; on a guarded change the approver names who signs</td><td>add a <code>CODEOWNERS</code> file</td></tr>
+    <tr><td>a service with no owner</td><td>strict release checks fail</td><td>confirm the owner in <code>config/services.yaml</code></td></tr>
     <tr><td>empty <code>docs/business-rules.md</code></td><td>no rule links; rule changes look riskier</td><td>add human-confirmed rules</td></tr>
     <tr><td>failing / missing tests</td><td>low test evidence, no fast-track</td><td>fix through the change flow</td></tr>
     <tr><td>no OpenAPI contract</td><td>APIs from code routes only</td><td>export it from the framework</td></tr>
     <tr><td>unparsable <code>events.yaml</code></td><td>every event change is clarify</td><td>make it strict YAML (gated change)</td></tr>
     <tr><td>empty <code>knowledge/</code></td><td>no spec context in manifests</td><td>add specs without personal data</td></tr>
   </table>
-  <div class="callout"><b>Setup is done when:</b> <code>refresh.py --check</code> exits 0, a smoke manifest has
-     <code>semantic_search.ran: true</code>, owners and descriptions are human-written, the pilot is enabled, and the
-     setup audit exists.</div>
+  <div class="callout"><b>Analysis setup is complete</b> when <code>refresh.py --check --analysis</code> exits 0,
+     a smoke manifest has <code>semantic_search.ran: true</code>, the inventory is reviewed and coverage gaps are recorded.</div>
 </section>
 </div>
 
@@ -802,12 +803,12 @@ python tools/context/refresh.py --stale --tests          <span class="c"># 4. bu
   <div class="grid g2">
     <div class="card"><h4>The agent refuses if…</h4><ul style="margin:0;padding-left:20px">
       <li>no manifest, or the plan isn't <code>Ready</code></li><li>approval is missing</li>
-      <li>the service isn't enabled</li><li>graphs are stale</li></ul></div>
+      <li>the service isn't enabled</li><li><code>refresh.py --check --task &lt;id&gt;</code> fails for stale artifacts or missing, stale or failed required suites</li></ul></div>
     <div class="card"><h4>Then, in order</h4><ol style="margin:0;padding-left:20px">
       <li><b>Failing tests first</b>, per acceptance criterion</li><li>Code inside the blast radius</li>
       <li>Refresh + <b>scope check</b> (grew → amend, maybe re-approve)</li><li>All checks → <code>change.md</code> Verification</li>
       <li>Judge + review (+ security if guarded), each in a fresh context with the task id only; max 3 repairs</li><li>QA proposals → <code>## QA test cases</code> in <code>change.md</code></li>
-      <li>Episode with lessons; final freshness check</li></ol></div>
+      <li>Record the episode and repeat <code>refresh.py --check --task &lt;id&gt;</code> at close.</li></ol></div>
   </div>
   <p class="small">QA repositories outside the app are never edited; the QA owner applies the proposals.</p>
   <div class="callout"><b>Then you review the diff.</b> The agent never commits or pushes.</div>
@@ -867,9 +868,8 @@ python tools/context/refresh.py --stale --tests          <span class="c"># 4. bu
         <tr><td><code>context-manifest.yaml</code></td><td>the evidence (tool-built)</td></tr>
         <tr><td><code>change.md</code></td><td>the review document: status, approval, task, impact, plan, goldfish review, then verification (checks, scope check, reviewers' findings), QA test-case proposals and evaluation (scorecard)</td></tr>
         <tr><td><code>decision-ledger.md</code></td><td>every decision with its reason, and one audit row per command</td></tr>
-        <tr><td colspan="2">These three are the record: commit them with the code. Two more appear only when needed:
-          <code>clarifications.yaml</code> (a person's answers, keep) and <code>baseline.json</code> (no git; needed until the
-          change is closed). Everything under <code>graphs/</code>, <code>var/</code>, <code>artifacts/wiki/</code> and
+        <tr><td colspan="2">Keep the original <code>baseline.json</code> with every task for scope checks and release review.
+          Preserve <code>clarifications.yaml</code> when present. Everything under <code>graphs/</code>, <code>var/</code>, <code>artifacts/wiki/</code> and
           <code>artifacts/metrics/</code> is rebuilt by the tools.</td></tr>
       </table>
     </div>
@@ -909,8 +909,9 @@ python tools/context/refresh.py --stale --tests          <span class="c"># 4. bu
   </div>
   <details><summary>Command-line equivalents (debugging, CI)</summary>
 <pre>python scripts/setup_toolchain.py --check                          <span class="c"># toolchain ready? installs nothing</span>
-python tools/context/refresh.py --check                            <span class="c"># 0 fresh · 2 stale · 3 locked · 1 failed</span>
-python tools/context/refresh.py --stale [--tests]                  <span class="c"># rebuild what changed</span>
+python tools/context/refresh.py --check --analysis                 <span class="c"># 0 fresh for analysis · 2 stale · 3 locked</span>
+python tools/context/refresh.py --stale --tests --task CR-1        <span class="c"># development with an existing manifest and baseline</span>
+python tools/context/refresh.py --check --task CR-1                <span class="c"># current artifacts and affected suites</span>
 python tools/context/semantic_index.py search "cancel an order" -k 5
 python tools/context/manifest.py --verify-scope CR-1               <span class="c"># 0 within scope · 4 grew → amend</span>
 python tools/context/manifest.py --amend CR-1 --add-seed billing:invoice.void --reason "invoice must be voided"
@@ -985,8 +986,8 @@ python tools/context/wiki.py query "how is an order cancelled"     <span class="
         <li><label><input type="checkbox"> Knowledge documents checked for personal data</label></li>
         <li><label><input type="checkbox"> install.py dry run read, then --apply</label></li>
         <li><label><input type="checkbox"> setup_toolchain.py exits 0 (Python 3.12)</label></li>
-        <li><label><input type="checkbox"> refresh.py --stale --tests exits 0 (or /setup-context gate 1 confirmed)</label></li>
-        <li><label><input type="checkbox"> refresh.py --check exit 0; smoke manifest passes</label></li>
+        <li><label><input type="checkbox"> Run the full baseline or record test gaps for analysis only</label></li>
+        <li><label><input type="checkbox"> refresh.py --check --analysis exits 0 and smoke manifest passes</label></li>
         <li><label><input type="checkbox"> Pilot gaps closed (contract, rules, tests, events)</label></li>
         <li><label><input type="checkbox"> Optional: pilot limited to named services in enabled_services</label></li>
         <li><label><input type="checkbox"> /build-wiki run; team knows /ask-codebase</label></li>

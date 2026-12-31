@@ -95,6 +95,10 @@ def test_read_only_inventory_separates_custom_files_and_nested_roots(tmp_path):
     assert rows["graph.json"]["tracked"] and rows["graph.json"]["kind"] == "generated"
     assert rows["graph.html"]["status"] == "!!"
     assert rows["manual.md"]["kind"] == "review"
+    for name in (".graphify_build_state.json", ".graphify_labels.pending.json"):
+        assert git_inventory.category(f"service/graphify-out/{name}") == "generated"
+        assert git_inventory.category(f"service/{name}") is None
+    assert git_inventory.category("service/graphify-out/.graphify_labels.json") == "review"
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node dashboard optional")

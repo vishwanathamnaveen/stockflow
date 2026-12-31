@@ -4,7 +4,11 @@
 
 | Tool | 0 | 1 | 2 | 3 | 4 | 5 |
 |---|---|---|---|---|---|---|
-| `refresh.py --check` | fresh | | stale: run `--stale` | | | |
+| `refresh.py --check` | fresh, coverage present | | stale artifacts or missing coverage | locked | | |
+| `refresh.py --check --analysis` | fresh for analysis | | stale artifacts | locked | | |
+| `refresh.py --readiness` | no reported gaps | | inspect freshness, inventory and suite results | | | |
+| `refresh.py --check --task <id>` | current artifacts and selected suites | | review scope and rerun affected suites | locked | | |
+| `refresh.py --check --strict` | full job checks passed | | review blockers, then repeat [clean CI](01-SETUP.md#clean-checkout-and-ci) | | | |
 | `refresh.py --stale` | refreshed | a stage failed (see output) | | locked | | |
 | `manifest.py` | manifest written / within scope | | bad arguments or input (message says why) | | `--verify-scope`: scope grew, so `--amend` | semantic stack / index missing: nothing written |
 | `evaluate.py` | PASS | ATTENTION | FAIL | nothing to evaluate | | |
@@ -27,7 +31,7 @@ Never work around exit 5 (another interpreter, `--semantic off`) and never delet
 | `set brownfield.layout.common_package` | `common_root` has 0 or several packages | set `common_package`, or `common_root: null` |
 | graphify `FAIL ... extract` with `No such file or directory ... graphify-out\cache\...tmp` | Windows path over 260 characters | see below |
 | `pytest: error ... -c` | `pytest.ini` / `.coveragerc` missing under `tools/context/` (Python services) | rerun `install.py --apply` (it adds missing ones in Python repos) |
-| `skipped: no test_command for <svc>` | a non-Python service has no declared test command | add `test_command` + `coverage` to `config/services.yaml` (the message suggests one) |
+| Missing test command or reports | The runner lacks a command or mapped evidence. | Check `test_command`, `junit` and `coverage` in `config/services.yaml`. Run `python scripts/run_tests.py --preflight` before retrying. |
 | `no coverage report written by this run` | wrong `coverage.path`, the coverage plugin did not run, or the tests failed before the report | fix the path / command; a report from an earlier run is never reused |
 | coverage meta lists `unmatched` report paths | report paths do not end in the service's source paths | check `path` / `package`; exclude generated sources |
 | Maven / Gradle `PKIX path building failed`, npm `UNABLE_TO_GET_ISSUER_CERT` | TLS-inspecting corporate proxy: the toolchain lacks the company root CA | use the team's truststore (`MAVEN_OPTS=-Djavax.net.ssl.trustStore=<file>`, `NODE_EXTRA_CA_CERTS`) or the internal mirror; never disable certificate checks |

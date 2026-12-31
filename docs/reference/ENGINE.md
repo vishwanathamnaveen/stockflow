@@ -130,7 +130,7 @@ constant the seeds read (`MAX_LINES_PER_ORDER`) brings the file that defines it 
 | # | Step | Done by | Result |
 |---|---|---|---|
 | 1 | Intake: safety scan, type, id | task-intake-classifier | `change.md` (task text + intake) |
-| 2 | Freshness: `refresh.py --check` on every service | tool | stale graphs refreshed first |
+| 2 | `refresh.py --check --analysis` on every service | tool | refresh stale graphs and record coverage gaps separately |
 | 3 | Discovery: lexical + semantic seeds, graph expansion | `manifest.py` | first `context-manifest.yaml` |
 | 4 | Seed refinement: read the code, confirm landing points with `--seed <service>:<symbol>` (max 3 runs) | context-manifest-builder | refined manifest with `explicit_seeds` |
 | 5 | Impact: direct, transitive, cross-service, runtime, data, regression, consumer effect per edge | impact-analyzer | `change.md` impact block + builder assessment |
@@ -191,9 +191,10 @@ fails), index files replaced atomically. Without git, artifacts record a content
 
 | Trigger | What runs |
 |---|---|
-| before every `/build-context` | `refresh.py --check`; `--stale` when exit 2 |
+| before every `/build-context` | `refresh.py --check --analysis`, refresh stale artifacts and check again |
+| before editing an approved task | `refresh.py --check --task <id>` for artifact freshness and current affected suites |
 | after the last edit of `/implement-change` | `/refresh-context <id> --tests` + `manifest.py --verify-scope` |
-| close of `/implement-change` | `refresh.py --check` must exit 0 |
+| close of `/implement-change` | `refresh.py --check --task <id>` must exit 0 |
 | after pulls / branch switches outside the agents | `/refresh-context` (or a git hook, a team decision) |
 | CI on push / PR | clean checkout, `refresh.py --stale --tests`, then `refresh.py --check --strict` |
 

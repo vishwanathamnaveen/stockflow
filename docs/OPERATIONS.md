@@ -2,7 +2,7 @@
 
 ## Release candidate and recovery
 
-The candidate version is 2.16.0-rc.2. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
+The candidate version is 2.16.0-rc.3. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
 
 ```sh
 python install.py APP --upgrade

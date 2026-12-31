@@ -29,6 +29,8 @@ artifacts/metrics/
 **/graphify-out/GRAPH_REPORT.md
 **/graphify-out/.graphify_analysis.json
 **/graphify-out/.graphify_build.json
+**/graphify-out/.graphify_build_state.json
+**/graphify-out/.graphify_labels.pending.json
 **/graphify-out/.graphify_partition_cache.json
 /graphs/service-graph.json
 /graphs/SERVICE_GRAPH.md

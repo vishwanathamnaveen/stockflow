@@ -805,7 +805,7 @@ def services_yaml(p: dict) -> str:
             lines.append(f"{indent}junit: {_q(s['junit'])}")
     lines = [f"# Service registry drafted by tools/context/discover.py on {date.today().isoformat()} from the folder",
              "# layout and build files. Each `description` (it feeds the semantic search) is taken from the repository,",
-             "# each `owner` from a CODEOWNERS file; an empty owner blocks nothing. Change either when you know better.",
+             "# each `owner` from CODEOWNERS. Analysis permits gaps. Strict release checks require a named owner.",
              "services:"]
     for s in p["services"]:
         lines.append(f"  {s['name']}:")

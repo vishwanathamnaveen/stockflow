@@ -52,7 +52,7 @@ can be launched.
 
 ## Execution order
 ```
-preflight (read-only): kit files, python >= 3.12, tools venv, git (optional); already fresh -> report and stop
+preflight (read-only): kit files, Python 3.12, tools venv, Git (optional). If fresh, report gaps and verify smoke checks without rebuilding.
  -> discovery draft (written by install.py; `python tools/context/discover.py` shows it): services, shared library,
     source folders, test commands, coverage, QA test-case folders, business-rule files
  -> layout plan: languages + build tools, services (path, package), test_command + coverage format per service,
@@ -95,7 +95,7 @@ preflight (read-only): kit files, python >= 3.12, tools venv, git (optional); al
 ## Definition of Done
 - [ ] Registry confirmed by a human; scaffolded files listed in the audit
 - [ ] All graph and index stages passed. Report failed or skipped suites and keep release blocked.
-- [ ] `refresh.py --check --analysis` exit 0 (only listed coverage gaps allowed)
+- [ ] `refresh.py --check --analysis` exits 0 and all coverage gaps are recorded
 - [ ] Smoke search and smoke manifest passed
 - [ ] `artifacts/audit/<date>-setup-context.md` written; harness updated
 

@@ -76,6 +76,10 @@ def test_onboarding_layouts_preserve_native_files(tmp_path, layout, monkeypatch)
         monkeypatch.setattr(shutil,"which",lambda _: None)
     for name in ["requirements.txt","pytest.ini",".coveragerc"]:
         (app/name).write_text("# keep custom config")
+    if layout == "monorepo":
+        labels = app / "core/graphify-out/.graphify_labels.json"
+        labels.parent.mkdir()
+        labels.write_text('{"1":"Reviewed name"}')
     before = snapshot(app)
     backup = tmp_path/"recovery"
     argv = ["install",str(app),"--backup",str(backup)]
@@ -88,17 +92,31 @@ def test_onboarding_layouts_preserve_native_files(tmp_path, layout, monkeypatch)
         assert not (app/".claude/settings.json").exists()
     if layout == "worktree":
         assert not (tmp_path/"app/.claude").exists()
+    if layout == "monorepo":
+        for name in (".graphify_build_state.json", ".graphify_labels.pending.json"):
+            git(app, "check-ignore", f"core/graphify-out/{name}")
+        assert ".graphify_labels.json" not in (app / ".gitignore").read_text()
     assert set(before.items()) <= set(snapshot(app).items())
     kit.restore(app,backup,True)
     assert snapshot(app) == before
 
 
-def test_guide_names_current_version_and_installed_commands(tmp_path, monkeypatch):
+def test_guide_names_current_version_and_installed_commands(tmp_path, monkeypatch, capsys):
     guide = (kit.HERE / "P0-CHANGES-AND-TESTING.txt").read_text(encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["install", str(tmp_path), "--apply", "--no-dashboard"])
     assert kit.main() == 0
     stamp = json.loads((tmp_path/".claude/brownfield-kit.json").read_text())
     assert stamp["version"] in guide and stamp["version"] == kit.KIT_VERSION
+    output = capsys.readouterr().out
+    assert "run_tests.py --preflight" in output and "refresh.py --check --analysis" in output
+    installed = tmp_path / "docs/context-engine/starter-kit"
+    assert "docs/context-engine/starter-kit/01-SETUP.md" in output
+    for path in (kit.HERE / "README.md", installed / "01-SETUP.md", installed / "03-EVALUATION.md"):
+        text = path.read_text(encoding="utf-8")
+        assert "--check --analysis" in text, path
+        assert "only listed coverage gaps" not in text and "only coverage gaps the setup report" not in text
+    for flag in ("--check --analysis", "--check --task", "--check --strict"):
+        assert flag in guide
     for name in ("refresh", "harness", "index_baseline", "workflow", "manifest"):
         entry = f"tools/context/{name}.py"
         assert entry in guide

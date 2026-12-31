@@ -10,20 +10,20 @@ Owner: tech lead. Time: about half a day, including the human decisions. Do it o
 | Node.js | the token status line and dashboard; without it the installer skips both | `node --version` |
 | Python 3.12 (the locked versions need ≥ 3.12; 3.13+ may lack wheels) | every tool (the code itself can be Java, C#, TypeScript, Go, ... see [LAYOUT-RECIPES.md](LAYOUT-RECIPES.md)) | `python --version` |
 | the service's own build tool (Maven, Gradle, dotnet, npm, go, pytest) | tests + coverage (`test_command`) | it runs from the same shell |
-| git (recommended before the pilot) | change history and commit stamps in manifests, and the record of what each change touched. Without it freshness still works (content hashes), but every change folder carries a content snapshot (`baseline.json`) to find the files it touched | `git rev-parse HEAD` |
+| Git (recommended before the pilot) | Adds commit history to manifests. Content-based freshness works without Git. | `git rev-parse HEAD` |
 | Claude Code, opened at the **repo root** | `.claude/commands` load only from the folder you open | `/build-context` appears in the command list |
 | ~2 GB disk, CPU only | torch (CPU), sentence-transformers, FAISS | no GPU needed |
-| Internet once (or a proxy / pre-seeded HF cache) | the embedding model `BAAI/bge-small-en-v1.5` downloads on the first index build | after that nothing leaves the machine |
+| Approved package and model source | Fetch the pinned packages and `BAAI/bge-small-en-v1.5` or use [offline setup](OPERATIONS.md#offline-setup) | `python scripts/setup_toolchain.py --check` |
 | Windows: a short repo path, or long paths enabled | graphify cache paths can exceed 260 characters | see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#windows-path-too-long) |
 
 Decide up front: **which service is the pilot** (one service with decent tests and an owner who will review), and
-**who owns each service** (the owner gate forces `guarded` for services without an owner).
+**who owns each service**. Analysis can proceed with missing owners. Strict release checks require all owners.
 
 ## 1. Install the kit
 
 ```bash
-python brownfield-starter-kit/install.py /path/to/application            # dry run: discovered layout + file list
-python brownfield-starter-kit/install.py /path/to/application --apply
+python brownfield-starter-kit/install.py /path/to/application --backup /private/new-backup
+python brownfield-starter-kit/install.py /path/to/application --backup /private/new-backup --apply
 ```
 
 The path is the application folder: one service, a monorepo, or a folder holding several service folders, a shared
@@ -47,12 +47,11 @@ What it does:
 | append a section | `CLAUDE.md` (the brownfield flow, so every session knows it) |
 | stamp | `.claude/brownfield-kit.json` (kit version) |
 
-It reports the languages and build tools it finds. It never overwrites an existing file. Kit files that already exist with other content are listed as
-`keep (differs)`; review them, or rerun with `--upgrade` to take the kit's version. `.claude/config.yaml` is never
-overwritten: if yours has no `brownfield:` block, copy it from `kit/.claude/config.yaml` (or let `/setup-context` do
-it). The installer does not run git; a repository is optional, but put the application under git (`git init`, one
-commit) before the pilot starts: git history then records what each change touched, and change folders stay at three
-files with no `baseline.json` snapshot.
+Choose a new private backup directory outside the checkout. Review the preview before applying, including
+any appended configuration and `keep (differs)` entries. Follow [upgrade and recovery](OPERATIONS.md#release-candidate-and-recovery)
+for existing installations. If your existing `.claude/config.yaml` lacks a `brownfield:` block, copy it from
+`kit/.claude/config.yaml` or let `/setup-context` add it. Every task needs the original `baseline.json` for
+suite selection and scope verification, including in Git checkouts.
 
 ## 2. Toolchain
 
@@ -63,7 +62,7 @@ python scripts/setup_toolchain.py                 # Windows with several Pythons
 python scripts/setup_toolchain.py --check         # any time later: verify only, installs nothing
 ```
 
-The script creates `.venv-context` (Python repos: `--venv <the repo's .venv>`), installs torch from the CPU index,
+The script creates `.venv-context` (or a separate environment selected with `--venv`), installs torch from the CPU index,
 then `tools/context/requirements.txt` with `tools/context/constraints.txt`, the exact version of every transitive
 package verified together. That lock is what stops the usual breakage: a bare `pip install -r requirements.txt`
 resolves new `transformers`, `huggingface_hub`, `tokenizers` or `numpy` releases on every machine. It then downloads
@@ -126,15 +125,26 @@ must work from the same shell; behind a TLS-inspecting proxy the JDK / npm / NuG
 ## 3. Build the graphs and indexes
 
 ```
-python tools/context/refresh.py --stale --tests      # exit 0 = ready; continue at step 4
+python tools/context/discover.py --check            # verify the reviewed inventory
+python scripts/run_tests.py --preflight             # inspect commands and reports without running suites
+python tools/context/refresh.py --stale --tests      # run reviewed suites and build the full baseline
+python tools/context/refresh.py --readiness          # inspect freshness, inventory and test evidence
 ```
 
-This builds everything from the layout the installer discovered. It is the setup path for almost every repository.
+Review native commands before execution. Resolve preflight gaps or use the analysis path below. A nonzero
+readiness result identifies stale inputs, inventory gaps or incomplete suite evidence. A full baseline can
+expose unrelated failures. Keep those visible when checking affected suites during development.
+
+**Analysis only.** If tests are unavailable or fail, record the gaps. Build missing or stale artifacts with
+`python tools/context/refresh.py --stale`, then run `python tools/context/refresh.py --check --analysis`.
+Exit 0 allows analysis with missing coverage. Plain `--check` also checks coverage presence. Rebuilding fresh
+graphs cannot supply missing reports. For development use the [task checks](02-CHANGE-FLOW.md#keeping-context-fresh).
+Release requires [strict CI](#clean-checkout-and-ci).
 
 **Only when the installer's layout is wrong** (services missing or merged, wrong test commands you cannot fix in
 `config/services.yaml`): run `/setup-context` instead. It adds a layout plan you confirm (gate 1), the smoke checks,
 the gap report and an audit file, then does the same build. The rest of this section describes it. Running it
-after a successful `refresh.py` build reports "already set up" and stops.
+after a successful build reuses current artifacts and verifies the smoke checks.
 
 Open the repo root in Claude Code, from the shell where the toolchain is activated, and run the command below. Steps 1
 and 2 must be done by hand first: `/setup-context` checks them (`setup_toolchain.py --check`) and stops with the
@@ -156,7 +166,7 @@ The context-bootstrap-agent does the following:
    README); correct one here if it is wrong, and never let the agent guess one. Owners come from `CODEOWNERS`; a
    missing or placeholder owner blocks strict CI. Configure the actual service owner before release.
 4. **Scaffold** missing inputs only, and set `brownfield.layout` in `.claude/config.yaml`.
-5. **First build**, stopping at the first failure:
+5. **First build**. Stop on graph or index failure. For analysis, record any test gaps separately.
 
    | Stage | Command | Output |
    |---|---|---|
@@ -165,11 +175,11 @@ The context-bootstrap-agent does the following:
    | c | `python scripts/graphify_all.py` | `<svc>/graphify-out/graph.json` (+ shared library, overall), communities named from their code (`config/communities.yaml` renames one) |
    | d | `python tools/context/semantic_index.py build` | `graphs/semantic/` (FAISS + BM25) |
    | e | `python tools/context/knowledge_base.py build` | `graphs/kb/` (only if `knowledge/` has files) |
-   | f | `python tools/context/refresh.py --stale` | `var/context/snapshot.json` |
+   | f | `python tools/context/refresh.py --check --analysis` | Freshness and coverage gaps. Refresh stale inputs and repeat this check if needed. |
 
    Failing test suites are **not fixed** by the agent. They are listed, and their services get
    `coverage: missing`, which lowers test-evidence confidence.
-6. **Verify**: `refresh.py --check` exits 0, a smoke semantic search, and a smoke manifest in a scratch directory
+6. **Verify** the stage f result, a smoke semantic search, and a smoke manifest in a scratch directory
    with `semantic_search.ran: true`.
 7. **Audit**: `artifacts/audit/<date>-setup-context.md`.
 
@@ -188,11 +198,11 @@ Each gap lowers manifest confidence for the affected services. Close the ones on
 | QA test cases without a `Covers` field | linked only through endpoints in their steps | add traceability (endpoints, `Class.method`) in the test-management tool |
 | empty `docs/business-rules.md` | manifests cannot link code to rules; rule-touching changes look riskier | add rules **a human confirms**, `\| BR-nnn \| rule \| <svc> \`symbol\` \|` |
 | failing / missing test suites | `test_evidence` low, so no fast-track | fix the tests as normal work (through the change flow) |
-| a service with no owner | nothing is blocked; on a `guarded` change the approver names who signs for it | add a `CODEOWNERS` file, or write the owner in `config/services.yaml` |
+| a service with no owner | strict release checks fail | confirm the owner in `config/services.yaml`, including `shared_suite` when present |
 | unparsable `contracts/events.yaml` | every event-touching change is `clarify` | make it strict YAML (as a gated contract change) |
 | no `knowledge/` documents | manifests carry no requirement / spec context | add specs with no personal data (see [reference/KNOWLEDGE-BASE.md](reference/KNOWLEDGE-BASE.md)) |
 
-After filling gaps, run `/refresh-context` (or `python tools/context/refresh.py --stale`).
+Refresh changed sources with `/refresh-context`. After fixing test gaps, repeat the full baseline and readiness checks.
 
 ## 5. Optional settings before the first change
 
@@ -206,7 +216,7 @@ After filling gaps, run `/refresh-context` (or `python tools/context/refresh.py 
   ```
 
   A change that must touch a service outside the list then gets the `analyze-only` workflow. Split it, or add
-  that service.
+  that service after review. For protected qualification, explicitly enable each service the task must change.
 - Use a repository-relative export in `brownfield.external_catalog` for external consumers. Follow the
   [registry and readiness example](OPERATIONS.md#registry-and-readiness). An incomplete inventory leaves
   consumers unknown. Remote URLs are never fetched.
@@ -215,7 +225,7 @@ After filling gaps, run `/refresh-context` (or `python tools/context/refresh.py 
 
 Track source, tests, the reviewed registry, contracts, tooling, human narratives and configuration. Rebuild generated graphs locally. Keep reviewed community names in `config/communities.yaml`. After a successful refresh, run `python scripts/graphify_all.py --viewers` only when the extra HTML and Graphify wiki exports are needed.
 
-Run each branch in its own checkout. Use an ephemeral, unprivileged runner with no deployment credentials. Registry commands and build scripts execute application code. Review changes to them and to CI independently before allowing any privileged job. The runner policy and protected merge checks must be maintained outside the change being tested. Use a clean checkout without restored generated outputs, with the approved tool environment and local model already available.
+Run each branch in its own checkout. Use an ephemeral, unprivileged runner with no deployment credentials. Registry commands and build scripts execute application code. Review changes to them and to CI independently before allowing any privileged job. The runner policy and protected merge checks must be maintained outside the change being tested. Use a clean checkout without restored generated outputs, with the approved tool environment and local model already available. Set a unique `BROWNFIELD_JOB_ID` for the whole job and run both refresh commands in that job.
 
 ```sh
 python tools/context/discover.py --check
@@ -247,9 +257,9 @@ Continue with [02-CHANGE-FLOW.md](02-CHANGE-FLOW.md). For a first run, choose a 
 service, so the team sees the whole loop (manifest, fast-track, tests first, scope check, evaluation) before
 anything risky.
 
-## Setup is done when
+## Analysis setup is done when
 
-- [ ] `python tools/context/refresh.py --check` exits 0 (only listed coverage gaps)
+- [ ] `python tools/context/refresh.py --check --analysis` exits 0 and any coverage gaps are recorded
 - [ ] smoke manifest exit 0 with `seeds.semantic_search.ran: true` (run the smoke line of
       [03-EVALUATION.md](03-EVALUATION.md) section 1 yourself)
 - [ ] registry confirmed (services, paths, test commands)

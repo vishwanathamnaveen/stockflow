@@ -6,7 +6,8 @@ import subprocess
 from pathlib import Path
 
 OUTPUTS = {"graph.json", "graph.html", "GRAPH_REPORT.md", "GRAPH_TREE.html", "manifest.json",
-           ".graphify_root", ".graphify_analysis.json", ".graphify_partition_cache.json", ".graphify_build.json"}
+           ".graphify_root", ".graphify_analysis.json", ".graphify_partition_cache.json", ".graphify_build.json",
+           ".graphify_build_state.json", ".graphify_labels.pending.json"}
 
 
 def category(path):

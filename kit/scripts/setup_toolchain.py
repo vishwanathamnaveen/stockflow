@@ -661,7 +661,8 @@ def main() -> int:
     activate = (f'& "{venv / "Scripts" / "Activate.ps1"}"   (cmd.exe: "{venv / "Scripts" / "activate.bat"}")'
                 if os.name == "nt" else f'. "{venv / "bin" / "activate"}"')
     print(f"\nToolchain ready. Activate it in every shell that runs the tools: {activate}\n"
-          "Agents and commands must use this same python. Next: /setup-context (docs/01-SETUP.md).")
+          "Agents and commands must use this same python. Next, run /setup-context "
+          "(docs/context-engine/starter-kit/01-SETUP.md).")
     return 0
 
 
