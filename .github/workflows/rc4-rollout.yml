@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       PYTHONUTF8: '1'
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
@@ -34,44 +34,6 @@ jobs:
           git --version
           node --version
           python -c "import platform, sys; print(platform.platform(), platform.machine(), sys.version)"
-          python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt pytest PyYAML
-      - name: Check installation, upgrades, recovery and report handling
-        run: >-
-          python -m pytest -v --tb=short --junitxml=rollout.xml
-          audit/test_rollout.py audit/test_upgrades.py
-          kit/reference-tests/test_release_controls.py
-          kit/reference-tests/test_toolchain_portability.py
-      - name: Record native counts and reject incomplete runs
-        if: always()
-        shell: python
-        run: |
-          import os, platform, sys, xml.etree.ElementTree as ET
-          suites = ET.parse("rollout.xml").findall("testsuite")
-          total, skipped, failed, errors = [
-              sum(int(s.attrib[key]) for s in suites)
-              for key in ("tests", "skipped", "failures", "errors")
-          ]
-          print(f"{total} tests, {skipped} skipped, {failed} failures, {errors} errors")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
-              print(platform.system(), platform.machine(), platform.python_version(), os.environ["GITHUB_SHA"], file=report)
-              print(f"\n{total} tests, {skipped} skipped, {failed} failures, {errors} errors", file=report)
-          sys.exit(1 if not total or skipped or failed or errors else 0)
-      - name: Install the locked toolchain and verify offline startup
-        shell: python
-        env:
-          PIP_ONLY_BINARY: ':all:'
-        run: |
-          import os, pathlib, subprocess, sys, tempfile
-          installer = pathlib.Path("install.py").resolve()
-          with tempfile.TemporaryDirectory(prefix="bf-") as folder:
-              base = pathlib.Path(folder).resolve()
-              app = base / "app with spaces"
-              app.mkdir()
-              subprocess.run([sys.executable, installer, app, "--apply", "--no-dashboard"],
-                             check=True, stdout=subprocess.DEVNULL)
-              cmd = [sys.executable, "scripts/setup_toolchain.py", "--installer", "pip",
-                     "--venv", base / "env"]
-              env = dict(os.environ, HF_HOME=str(base / "hub"))
-              subprocess.run(cmd + ["--diagnostics"], cwd=app, env=env, check=True)
-              env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PIP_NO_INDEX="1")
-              subprocess.run(cmd + ["--check"], cwd=app, env=env, check=True)
+          python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt PyYAML
+      - name: Full source, audit, installed, Node and offline checks
+        run: python audit/full_matrix.py
