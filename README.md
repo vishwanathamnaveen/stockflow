@@ -11,11 +11,12 @@ needed, and every change ends with a scorecard.
                              + fresh review    (none on fast-track: the run goes straight on)
 ```
 
-**[Development history and reasons for each change](CHANGELOG.md)** covers the original kit through RC5, with links to code, tests and commit diffs.
+**[Development history and reasons for each change](CHANGELOG.md)** covers the original kit through RC4, with links to code, tests and commit diffs.
 
-For **2.16.0-rc.5**, see the [release notes](RELEASE-NOTES.md) and
+For **2.16.0-rc.4**, see the [release notes](RELEASE-NOTES.md) and
 [testing guide](P0-CHANGES-AND-TESTING.txt). Section 13 covers Windows, macOS and Linux rollout checks.
-Check the **RC5** sheet in [the results workbook](audit/Brownfield-Test-Metrics.xlsx) for the platforms tested.
+Use [codex/brownfield-pilot-rc4](https://github.com/vishwanathamnaveen/stockflow/tree/codex/brownfield-pilot-rc4) for installation.
+Check the **RC4** sheet in [the results workbook](audit/Brownfield-Test-Metrics.xlsx) for the platforms tested.
 
 ## 1. What you need
 

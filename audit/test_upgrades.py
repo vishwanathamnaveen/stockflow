@@ -16,7 +16,7 @@ PREDECESSORS = (
     "ab17ec9b3ed4ab500d8dc72ae69854eb12f1bf4b",  # RC1
     "3cd4ac9788f532c87b5f2282304db2c9866f89eb",  # RC2
     "89250352a4cf29a13397dd3bf2a5db11dd40059b",  # RC3
-    "4699103e813b846ba38e83062e0488ccba87ff02",  # RC4
+    "4699103e813b846ba38e83062e0488ccba87ff02",  # Initial RC4 baseline
 )
 
 

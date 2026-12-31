@@ -2,7 +2,7 @@
 
 ## Release candidate and recovery
 
-The candidate version is 2.16.0-rc.5. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
+Install from `codex/brownfield-pilot-rc4`. The candidate version is `2.16.0-rc.4`. Record the commit and the kit digest in `.claude/brownfield-kit.json` when comparing installations with the same version. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
 
 ```sh
 python install.py APP --upgrade

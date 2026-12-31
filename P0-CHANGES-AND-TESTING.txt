@@ -1,20 +1,24 @@
-Brownfield Starter Kit | Release candidate 2.16.0-rc.5
-Pilot branch codex/brownfield-pilot-rc5. Previous release 4699103. Published ancestor 314e72f.
+Brownfield Starter Kit | Release candidate 2.16.0-rc.4
+Pilot branch codex/brownfield-pilot-rc4. Initial RC4 baseline 4699103. Published ancestor 314e72f.
 Sections 1, 3, 12 and 13 describe this release. Earlier P0 numbers identify historical work.
 See CHANGELOG.md for the development history, rationale, code and tests by release.
 No model, checkout, native reports, credentials or private indexes ship with this candidate.
 
 1. Get the tested code
 
-  git clone --branch codex/brownfield-pilot-rc5 https://github.com/vishwanathamnaveen/stockflow.git stockflow
+  git clone --branch codex/brownfield-pilot-rc4 https://github.com/vishwanathamnaveen/stockflow.git stockflow
   cd stockflow
   git status --short --branch
   git rev-parse HEAD
   git fsck --full
   git diff --stat 4699103 HEAD
 
+The original pilot and this build both use 2.16.0-rc.4. Record the Git
+commit alongside the installed version. For an existing installation,
+use section 3 for the upgrade and section 12.6 for recovery.
+
 For offline transfer, create a bundle from a verified full clone with
-git bundle create ../Brownfield-2.16.0-rc.5.bundle refs/heads/codex/brownfield-pilot-rc5
+git bundle create ../Brownfield-2.16.0-rc.4.bundle refs/heads/codex/brownfield-pilot-rc4
 and use its path in place of the URL. Verify the commit against the release record.
 The earlier incremental-retrieval branch alone omits these candidate changes.
 Use a new checkout. Do not overlay the kit source tree onto an application.
@@ -471,7 +475,7 @@ checkouts at the same revision, the same model and comparable warm caches.
 Report focus, review scope and final edit predictions separately. Aggregate
 model usage across all measured calls and report embedding usage separately.
 
-12. Release qualification for 2.16.0-rc.5
+12. Release qualification for 2.16.0-rc.4
 
 Use disposable, independent copies. Compare 4699103 with this candidate on
 the same hardware, revision, dependencies and approved model. Record the
@@ -486,7 +490,7 @@ From the kit root, activate the tested Python 3.12 environment. Enable Node
 and the optional descriptor in section 9 to cover both optional tests.
 Write reports to a separate private directory. Use the published revisions
 for 2.15.0 (4dfcefa), incremental retrieval (314e72f), RC1 (ab17ec9),
-RC2 (3cd4ac9), RC3 (8925035) and RC4 (4699103). The audit suite runs all six
+RC2 (3cd4ac9), RC3 (8925035) and the original RC4 pilot (4699103). The audit suite runs all six
 upgrade and restore drills using temporary detached worktrees. Run it in a
 disposable clone. The drills execute only pinned ancestor installers.
 Use a full clone for the history check. From the kit root in a POSIX shell,
@@ -672,7 +676,7 @@ resolve conflicting edits separately and retry after an interrupted restore.
 Verify original file hashes and native tests. Run the platform matrix on
 each OS offered to teams. Linux checks alone do not qualify other platforms.
 
-13. Pilot checks for 2.16.0-rc.5
+13. Pilot checks for 2.16.0-rc.4
 
 Use the exact source revision recorded with the results. Section 12.1 runs
 the complete Linux suite. The smaller K03 matrix below records native rollout
@@ -715,7 +719,9 @@ Python version and tested source SHA before accepting a result. These checks
 use synthetic apps, local test reports and the existing installer. They need
 no application credentials, product data, external services or model cache.
 
-The RC5 GitHub Actions run has a separate toolchain step after the rollout
+The workflow in .github/workflows/rc4-rollout.yml runs only on pushes to
+codex/brownfield-pilot-rc4. A workbook-only results commit does not trigger
+a second run. The workflow has a separate toolchain step after the rollout
 tests. It installs the locked packages and the default BGE model in a fresh
 temporary workspace. It then repeats the model, FAISS and Graphify startup
 checks with package and model downloads disabled. No credentials, customer
@@ -729,7 +735,7 @@ installation and upgrade, then verify drafts in a clean application.
 Check all six upgrade results in the JUnit report. Verify that a changed file
 blocks restore and that a clean restore reproduces the original hashes.
 Use section 12.6 for recovery. Linux evidence does not cover Windows or
-macOS. See the RC5 worksheet for evidence and limits.
+macOS. See the RC4 worksheet for evidence and limits.
 
 K04. See audit/PILOT-INVENTORY.md for the offline dependency resolution
 test and license declarations. Verify the model revision and the complete
@@ -745,15 +751,16 @@ For optional SCIP testing, provision the separate descriptor and protobuf
 runtime in section 9. This release distributes no model or package cache.
 
 K05. See RELEASE-NOTES.md and audit/Brownfield-Test-Metrics.xlsx.
-The RC5 tab covers this release. Pilot retains the RC4 results. Earlier tabs retain
+The RC4 tab covers this release. Pilot retains the earlier Linux results from
+4699103. Earlier tabs retain
 the RC2 measurements. The Method tab uses the published source equivalents.
 In the full clone from section 1, match the branch tip to HEAD. The final
 commit adds the test workbook to its tested parent. Verify that only
 the workbook changed. The guide history test checks that
 the short revisions above resolve to unique ancestors.
 
-  git ls-remote --heads origin refs/heads/codex/brownfield-pilot-rc5
+  git ls-remote --heads origin refs/heads/codex/brownfield-pilot-rc4
   git rev-parse HEAD
   git rev-parse HEAD^
   git diff --name-only HEAD^ HEAD
-  python -m pytest -q audit/test_rollout.py -k guide_revisions
+  python -m pytest -q audit/test_rollout.py -k "guide_revisions or release_identity"

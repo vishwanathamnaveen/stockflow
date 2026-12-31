@@ -1,8 +1,8 @@
-name: Brownfield RC5 rollout
+name: Brownfield RC4 rollout
 
 on:
   push:
-    branches: [codex/brownfield-pilot-rc5]
+    branches: [codex/brownfield-pilot-rc4]
     paths-ignore:
       - audit/Brownfield-Test-Metrics.xlsx
 

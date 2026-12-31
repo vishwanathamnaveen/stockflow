@@ -31,7 +31,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-KIT_VERSION = "2.16.0-rc.5"
+KIT_VERSION = "2.16.0-rc.4"
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
 SKIP = {"__pycache__", ".pytest_cache"}

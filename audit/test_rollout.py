@@ -8,12 +8,40 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 
 import pytest
 
 spec = importlib.util.spec_from_file_location("kit_install", Path(__file__).resolve().parents[1] / "install.py")
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
+
+
+def test_release_identity():
+    """Keep the published entry points aligned with the installed candidate."""
+    import yaml
+
+    number = kit.KIT_VERSION.split("-rc.")[1]
+    label = "RC" + number
+    branch = "codex/brownfield-pilot-" + label.lower()
+    workflow = kit.HERE / ".github" / "workflows" / f"{label.lower()}-rollout.yml"
+    actions = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    assert actions["name"] == f"Brownfield {label} rollout"
+    assert list(actions["on"]) == ["push"]
+    assert actions["on"]["push"]["branches"] == [branch]
+    for name in ("README.md", "RELEASE-NOTES.md", "P0-CHANGES-AND-TESTING.txt",
+                 "CHANGELOG.md", "docs/OPERATIONS.md"):
+        text = (kit.HERE / name).read_text(encoding="utf-8")
+        assert kit.KIT_VERSION in text, name
+        assert set(re.findall(r"codex/brownfield-pilot-rc\d+", text)) == {branch}, name
+    with zipfile.ZipFile(kit.HERE / "audit/Brownfield-Test-Metrics.xlsx") as book:
+        sheets = ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")
+        assert [s.get("name") for s in sheets if re.fullmatch(r"RC\d+", s.get("name"))] == [label]
+        cells = b" ".join(book.read(p) for p in book.namelist()
+                          if p.startswith("xl/worksheets/") or p == "xl/sharedStrings.xml")
+        assert kit.KIT_VERSION.encode() in cells
+        assert set(re.findall(rb"codex/brownfield-pilot-rc\d+", cells)) == {branch.encode()}
 
 
 def test_guide_revisions_resolve_in_release_history():

@@ -1,6 +1,8 @@
 # Brownfield kit implementation review
 
-**Recommendation for 2.16.0-rc.1** — Continue a supervised pilot. Keep production approval pending. The [live register](Stockflow-Review-Register.csv) contains 48 entries, including W07. There are 31 partial items and 17 with fixture evidence only. All 48 still have acceptance work. The review is self-assessed. The original acceptance language and independent decision fields are preserved. [Previous assessment](implementation.md) and older archives describe earlier revisions.
+This is the archived assessment. For the current RC4 rollout, see the [release notes](../RELEASE-NOTES.md) and the **RC4** sheet in the [workbook](Brownfield-Test-Metrics.xlsx).
+
+**Historical recommendation for 2.16.0-rc.1** — Continue a supervised pilot. Keep production approval pending. The [assessment register](Stockflow-Review-Register.csv) contains 48 entries, including W07. There are 31 partial items and 17 with fixture evidence only. All 48 still have acceptance work. The review is self-assessed. The original acceptance language and independent decision fields are preserved. [Previous assessment](implementation.md) and older archives describe earlier revisions.
 
 ## Highest priority findings
 

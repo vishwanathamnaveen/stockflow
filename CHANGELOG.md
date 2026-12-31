@@ -1,12 +1,14 @@
 # Brownfield Starter Kit change history
 
-**2.15.0 through 2.16.0-rc.5 · 1 January 2027**
+**2.15.0 through 2.16.0-rc.4 · 1 January 2027**
 
-Start with [RC5](#rc5) for the current fixes or [the upgrade guide](#upgrading) if a team already uses the kit. The [earlier milestones](#earlier-milestones) explain the retrieval and release changes. The [commit index](#commit-index) links each change to its full diff, including tests, configuration, documentation and audit evidence.
+Start with [RC4](#rc4) for the current fixes or [the upgrade guide](#upgrading) if a team already uses the kit. The [earlier milestones](#earlier-milestones) explain the retrieval and release changes. The [commit index](#commit-index) links each change to its full diff, including tests, configuration, documentation and audit evidence.
 
-This history follows the Brownfield branch back to its original 2.15.0 commit. The repository's separate `main` history is outside this release. Each row explains the reason for the change. The [results workbook](audit/Brownfield-Test-Metrics.xlsx) records what was actually tested. Use the **RC5** worksheet for this release, **Pilot** for RC4 and the earlier sheets for the historical comparison.
+This history follows the Brownfield branch back to its original 2.15.0 commit. The repository's separate `main` history is outside this release. Each row explains the reason for the change. The [results workbook](audit/Brownfield-Test-Metrics.xlsx) records what was actually tested. Use the **RC4** worksheet for this release, **Pilot** for the initial RC4 baseline at `4699103` and the earlier sheets for the historical comparison.
 
-## RC5
+## RC4
+
+The kit and rollout workflow now use `codex/brownfield-pilot-rc4` and the installer writes `2.16.0-rc.4`. Use the commit ID to distinguish this release from the earlier RC4 pilot. A release test checks the installer version, team guides, workbook and workflow together.
 
 The release addresses failures seen when the same kit runs on machines with different filesystems, shell conventions and character encodings. The fixes use the existing installer, test runner and model setup. They introduce no new application language requirement or graph service.
 
@@ -39,9 +41,9 @@ The release addresses failures seen when the same kit runs on machines with diff
 
 ### Release checks
 
-Earlier releases used a POSIX shell loop for upgrades. RC5 runs the existing recovery drill through pytest on temporary detached worktrees. The six inputs are 2.15.0, incremental retrieval and RC1 through RC4. This checks the same upgrade behavior on Windows, macOS and Linux without moving the source branches.
+Earlier releases used a POSIX shell loop for upgrades. RC4 runs the existing recovery drill through pytest on temporary detached worktrees. The six inputs are 2.15.0, incremental retrieval and RC1 through the initial RC4 baseline. This checks the same upgrade behavior on Windows, macOS and Linux without moving the source branches.
 
-The [GitHub Actions workflow](.github/workflows/rc5-rollout.yml) runs on pushes to the RC5 branch. Missing or skipped rollout tests prevent a successful result. A separate step installs the locked toolchain in a disposable directory and repeats startup with model and package downloads disabled. Review the [native rollout and toolchain logs](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53029325632) for the tested code. See [section 13 of the testing guide](P0-CHANGES-AND-TESTING.txt) for the local commands. An application team still needs to check its own proxy, approved packages, native tests and service ownership.
+The [GitHub Actions workflow](.github/workflows/rc4-rollout.yml) runs on pushes to `codex/brownfield-pilot-rc4` only. A workbook-only results commit does not start a second run. Missing or skipped rollout tests prevent a successful result. A separate step installs the locked toolchain in a disposable directory and repeats startup with model and package downloads disabled. Review the [native rollout and toolchain logs](https://github.com/vishwanathamnaveen/stockflow/actions?query=branch%3Acodex%2Fbrownfield-pilot-rc4) for the tested code. See [section 13 of the testing guide](P0-CHANGES-AND-TESTING.txt) for the local commands. An application team still needs to check its own proxy, approved packages, native tests and service ownership.
 
 ## Upgrading
 
@@ -54,7 +56,7 @@ The [GitHub Actions workflow](.github/workflows/rc5-rollout.yml) runs on pushes 
 
 | Milestone | Why it changed | What teams received |
 |---|---|---|
-| **RC4** | Installation could alter client configuration. Rebuilding Graphify could lose a reviewed name. Some upgrade examples referenced unpublished commits. | Preview and apply share one plan. Existing configuration survives. [Community names](kit/tools/context/community_names.py) follow verified membership, explicit overrides win and changed groups require review. The guide and workbook use published history. |
+| **Initial RC4** (`4699103`) | Installation could alter client configuration. Rebuilding Graphify could lose a reviewed name. Some upgrade examples referenced unpublished commits. | Preview and apply share one plan. Existing configuration survives. [Community names](kit/tools/context/community_names.py) follow verified membership, explicit overrides win and changed groups require review. The guide and workbook use published history. |
 | **RC3** | Setup advice conflicted across guides, generated Graphify files appeared as edits and an offline installation needed an unlisted Torch dependency. | Consistent analysis, task and strict checks. Generated-file rules preserve hand edits. The lock includes the missing setuptools pin. The [dependency inventory](audit/PILOT-INVENTORY.md) records the Linux evidence. |
 | **RC2** | Routine refreshes repeated expensive graph and embedding work. Partial evidence could be mistaken for release evidence. | [Refresh](kit/tools/context/refresh.py) separates analysis, task and strict checks. [Corpus updates](kit/tools/context/semantic_corpus.py), [batch checkpoints](kit/tools/context/embedding_batches.py) and [verified baseline transfer](kit/tools/context/index_baseline.py) reuse valid work. Handoffs carry explicit limits. Recovery records precede writes. |
 | **RC1 baseline** | A retrieved dependency could disappear from the proposed plan, and graph expansion could produce more leads than an agent could verify. | [Evidence review](kit/tools/context/evidence_review.py) reconciles source-backed leads with the plan. [Provider lookups](kit/tools/context/providers.py) are bounded and conditional, with source and provenance checks on persisted indexes. |
@@ -72,7 +74,7 @@ The [GitHub Actions workflow](.github/workflows/rc5-rollout.yml) runs on pushes 
 
 ## Commit index
 
-The following 84 commits run from the initial kit through the RC5 toolchain update. The change history and results workbook document that work. Expand a group to see the reason for each change. Select a revision to open its exact code and file diff. Review notes and benchmark-only commits are included so that evidence updates are easy to distinguish from behavior changes.
+The following 86 commits cover the original kit through the rollout evidence merged into RC4. The change history and results workbook document that work. Expand a group to see the reason for each change. Select a revision to open its exact code and file diff. Review notes and benchmark-only commits are included so that evidence updates are easy to distinguish from behavior changes.
 
 <details>
 <summary>Initial kit, discovery and review</summary>
@@ -193,8 +195,10 @@ The following 84 commits run from the initial kit through the RC5 toolchain upda
 | [8925035](https://github.com/vishwanathamnaveen/stockflow/commit/89250352a4cf29a13397dd3bf2a5db11dd40059b) | Recorded RC3 pilot checks in the workbook while preserving the historical comparison. |
 | [2d4606f](https://github.com/vishwanathamnaveen/stockflow/commit/2d4606feeab64b131197a4a0a42199ab703365e4) | Preserved client configuration and verified graph labels and replaced unpublished upgrade references for RC4. |
 | [4699103](https://github.com/vishwanathamnaveen/stockflow/commit/4699103e813b846ba38e83062e0488ccba87ff02) | Attached the RC4 measurements to their tested source revision so the release could be independently reproduced. |
-| [78b303a](https://github.com/vishwanathamnaveen/stockflow/commit/78b303a219b0743486e9cea16a82a006db1a9bf4) | Fixed installer, toolchain and report portability issues and automated six historical upgrades on the RC5 runner matrix. |
+| [78b303a](https://github.com/vishwanathamnaveen/stockflow/commit/78b303a219b0743486e9cea16a82a006db1a9bf4) | Fixed installer, toolchain and report portability issues and automated six historical upgrades on the native runner matrix. |
 | [7e0aa76](https://github.com/vishwanathamnaveen/stockflow/commit/7e0aa766fa35b27befc30c259128229cd17e14d8) | Selected a macOS 15 runner and added a live locked installation and offline startup check because passing installer tests alone does not exercise native libraries. |
+| [6010653](https://github.com/vishwanathamnaveen/stockflow/commit/60106537a6a7f079b59d5884051b968aba5d75fc) | Linked the release history, rationale and test locations so teams could trace each change. |
+| [69dd555](https://github.com/vishwanathamnaveen/stockflow/commit/69dd5555d127fff960cd72a6c814a71a1904f830) | Recorded the portability checks and regression comparison before consolidating the release under RC4. |
 
 </details>
 
