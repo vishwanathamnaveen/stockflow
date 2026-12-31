@@ -62,6 +62,10 @@ python tools/context/refresh.py --readiness             # inspect freshness, inv
    Use `refresh.py --check --task <id>` for an approved change and `refresh.py --check --strict` after the
    [full release run](docs/01-SETUP.md#clean-checkout-and-ci).
 
+The installer preserves existing `config/services.yaml` and `.claude/config.yaml` files during installation
+and upgrade. Review any `keep (yours)` entries and merge missing layout settings before building graphs.
+See the [setup guide](docs/01-SETUP.md#clean-checkout-and-ci) for preserving edited community names.
+
 Each target’s description is taken from its build file, OpenAPI file or
 README, and its owner from a `CODEOWNERS` file when available. Confirm both in `config/services.yaml`.
 An unknown owner permits analysis. Strict release checks require a named owner for every target, including shared code.

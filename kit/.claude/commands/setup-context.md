@@ -53,13 +53,13 @@ can be launched.
 ## Execution order
 ```
 preflight (read-only): kit files, Python 3.12, tools venv, Git (optional). If fresh, report gaps and verify smoke checks without rebuilding.
- -> discovery draft (written by install.py; `python tools/context/discover.py` shows it): services, shared library,
+ -> discovery draft (compare `python tools/context/discover.py` with the preserved configuration): services, shared library,
     source folders, test commands, coverage, QA test-case folders, business-rule files
  -> layout plan: languages + build tools, services (path, package), test_command + coverage format per service,
     business-rule files, QA test-case sources; draft config/services.yaml
  -> GATE 1 (human): confirm registry, test commands, scaffold list
  -> scaffold missing inputs only (empty-but-valid), .gitignore, .graphifyignore, .claude/config.yaml brownfield block
- -> python scripts/setup_toolchain.py --check   (verify only; exit 1 -> STOP with the FAILED line and the manual
+ -> python scripts/setup_toolchain.py --check   (repeat --venv PATH for a custom environment. Exit 1 -> STOP with the FAILED line and the manual
     command for the human: `py -3.12 scripts\setup_toolchain.py`, then rerun /setup-context)
  -> conventions.py: presets detected per service + routes / handlers / calls / tables found (0 routes in an HTTP
     service = unsupported framework: preset in config/conventions.yaml with the team); test_cases.py: cases loaded

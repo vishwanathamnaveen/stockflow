@@ -1,19 +1,20 @@
-Brownfield Starter Kit | Release candidate 2.16.0-rc.3
-Pilot branch codex/brownfield-pilot-rc3. Previous candidate 1f85007. Published ancestor 314e72f.
+Brownfield Starter Kit | Release candidate 2.16.0-rc.4
+Pilot branch codex/brownfield-pilot-rc4. Previous release 8925035. Published ancestor 314e72f.
 Sections 1, 3, 12 and 13 describe this release. Earlier P0 numbers identify historical work.
 No model, checkout, native reports, credentials or private indexes ship with this candidate.
 
 1. Get the tested code
 
-  git clone --branch codex/brownfield-pilot-rc3 https://github.com/vishwanathamnaveen/stockflow.git stockflow
+  git clone --branch codex/brownfield-pilot-rc4 https://github.com/vishwanathamnaveen/stockflow.git stockflow
   cd stockflow
   git status --short --branch
   git rev-parse HEAD
   git fsck --full
-  git diff --stat 314e72f HEAD
+  git diff --stat 8925035 HEAD
 
-For offline transfer, use Brownfield-2.16.0-rc.3.bundle as the clone source
-in place of the URL. Verify the branch and commit against the release record.
+For offline transfer, create a bundle from a verified full clone with
+git bundle create ../Brownfield-2.16.0-rc.4.bundle refs/heads/codex/brownfield-pilot-rc4
+and use its path in place of the URL. Verify the commit against the release record.
 The earlier incremental-retrieval branch alone omits these candidate changes.
 Use a new checkout. Do not overlay the kit source tree onto an application.
 Use section 3 to install it and section 12 to qualify it.
@@ -102,7 +103,12 @@ new private backup directory outside the target checkout:
   python install.py "$APP" --upgrade --backup "$BACKUP"
   python install.py "$APP" --apply --upgrade --backup "$BACKUP"
 
-Review reported configuration merges and detected services. In the target
+The installer drafts missing layout files. It leaves existing config/services.yaml
+and .claude/config.yaml intact, including placeholders and unrelated settings.
+Review the proposed layout and merge missing entries by hand. If the application
+already uses a path for another purpose, resolve the conflict before setup.
+Do not run discovery with --write --force to resolve a file ownership conflict.
+Review detected services and suite commands. In the target
 checkout run these commands, activating the environment printed by setup
 before continuing. Initial setup needs model and dependency access.
 
@@ -464,9 +470,9 @@ checkouts at the same revision, the same model and comparable warm caches.
 Report focus, review scope and final edit predictions separately. Aggregate
 model usage across all measured calls and report embedding usage separately.
 
-12. Release qualification for 2.16.0-rc.3
+12. Release qualification for 2.16.0-rc.4
 
-Use disposable, independent copies. Compare 1f85007 with this candidate on
+Use disposable, independent copies. Compare 8925035 with this candidate on
 the same hardware, revision, dependencies and approved model. Record the
 interpreter, OS, CPU, weights, loader, package versions, tool versions,
 configuration, run order and cache state. Keep the exact request and
@@ -477,16 +483,26 @@ packet hit with an uncached first query or a restore with a full cold build.
 
 From the kit root, activate the tested Python 3.12 environment. Enable Node
 and the optional descriptor in section 9 to cover both optional tests.
-Write reports to a separate private directory. Set OLD_KIT to a trusted
-checkout of 2.15.0 (4dfcefa) and repeat with 314e72f, ccc8289 and 1f85007.
+Write reports to a separate private directory. Use the published revisions
+for 2.15.0 (4dfcefa), incremental retrieval (314e72f), RC1 (ab17ec9),
+RC2 (3cd4ac9) and RC3 (8925035). The RC3 source commit is d0bb6a3.
+Use a full clone for the history check. From the kit root in a POSIX shell,
+set REPORTS to a new absolute path outside both the kit and application.
 
+  mkdir -p "$REPORTS"
   python -m pytest -q kit/reference-tests --junitxml="$REPORTS/source.xml"
   python -m pytest -q audit --junitxml="$REPORTS/audit.xml"
   node audit/immediate/meter.test.mjs
   node audit/lifecycle.test.cjs
   node audit/pilot.test.cjs
   python audit/qualification/check.py
-  python audit/upgrade_check.py "$OLD_KIT"
+  for rev in 4dfcefa 314e72f ab17ec9 3cd4ac9 8925035
+  do
+    git merge-base --is-ancestor "$rev" HEAD || exit 1
+    git worktree add --detach "$REPORTS/prior-$rev" "$rev" || exit 1
+    python audit/upgrade_check.py "$REPORTS/prior-$rev" || exit 1
+    git worktree remove "$REPORTS/prior-$rev" || exit 1
+  done
 
 The qualification script above checks archived records. Reproduce on the
 target repository separately. Audit tests exercise temporary local Git
@@ -660,7 +676,12 @@ resolve conflicting edits separately and retry after an interrupted restore.
 Verify original file hashes and native tests. Run the platform matrix on
 each OS offered to teams. Linux checks alone do not qualify other platforms.
 
-13. Pilot checks for 2.16.0-rc.3
+13. Pilot checks for 2.16.0-rc.4
+
+Linux x86-64, CPython 3.12.16, 1 January 2027. The source and both installed
+copies each passed 445 of 445 tests. The audit passed 23 of 23, including
+16 rollout tests. The three Node scripts, archived replay and five upgrade
+and restore runs passed. The Pilot tab contains the measured times.
 
 K01. Review README.md and the installed docs/context-engine/starter-kit
 guides. Use --check --analysis for analysis, --check --task TASK for a
@@ -676,7 +697,13 @@ add a failing boundary test, implement the fix and rerun the test. Run the
 targeted and full checks in 12.2, verify scope, and record the episode and
 evaluation. Inspect git status --porcelain -uall after incremental work.
 Generated Graphify build state and pending labels should stay local.
-Preserve hand-edited labels. Never use a synthetic smoke as pilot approval.
+In a disposable copy, edit one name in graphify-out/.graphify_labels.json.
+Run python scripts/graphify_all.py for that target twice, first normally and
+then with --full. Verify the same members retain the name even if their group
+number changes. Test an explicit config/communities.yaml override. Change
+membership and verify a different group cannot inherit the edited label.
+Keep shared names in config/communities.yaml. Never use a synthetic smoke as
+pilot approval.
 
 K03. Run these checks on each candidate operating system. From a clean
 kit clone, use a new Python 3.12 environment and Git. The rollout tests
@@ -684,10 +711,13 @@ use the standard library and pytest. No product runtime is required.
 
   python -m pip install -c kit/scaffold/constraints-context.txt pytest
   python -m pytest -q audit/test_rollout.py --junitxml=rollout.xml
-  git worktree add --detach ../prior-kit 314e72f
-  python audit/upgrade_check.py ../prior-kit
+  python -m pytest -q audit/test_rollout.py -k "layout_preview or guide_revisions"
 
-Use a new worktree path for each trusted revision in 12.1. Record the OS,
+Test with a pre-existing registry containing an application host and an empty
+services map. Also try an unrelated mapping and a customized .claude/config.yaml.
+Compare the preview with the applied files. Check their original bytes after
+installation and upgrade, then verify drafts in a clean application.
+Run the upgrade loop in 12.1. Record the OS,
 interpreter, commit and report for each run. Verify that a changed file
 blocks restore and that a clean restore reproduces the original hashes.
 Use section 12.6 for recovery. Linux evidence does not cover Windows or
@@ -699,16 +729,23 @@ platform wheelhouse before installation. Use an independent digest, an
 empty private model cache and the approved package and network policy.
 A failed digest check must create no environment. After installation run:
 
-  python scripts/setup_toolchain.py --check --diagnostics
+  python scripts/setup_toolchain.py --check --diagnostics --venv "$NEW_ENV"
+
+Use the environment path from installation. Omit --venv for the default path.
 
 For optional SCIP testing, provision the separate descriptor and protobuf
 runtime in section 9. This release distributes no model or package cache.
 
 K05. See RELEASE-NOTES.md and audit/Brownfield-Test-Metrics.xlsx.
-Compare the source and installed results on the Pilot tab. The earlier
-tabs retain the prior version's retrieval and application benchmarks.
-To verify a published copy, compare the following remote head with the
-fresh clone from section 1. Never use another branch as a substitute.
+The Pilot tab records the RC4 results. The original benchmark tabs retain
+the RC2 measurements. The Method tab uses the published source equivalents.
+In the full clone from section 1, match the branch tip to HEAD. The final
+commit adds the test workbook to its tested parent. Verify the parent and
+confirm that only the workbook changed. The guide history test checks that
+the short revisions above resolve to unique ancestors.
 
-  git ls-remote --heads origin refs/heads/codex/brownfield-pilot-rc3
+  git ls-remote --heads origin refs/heads/codex/brownfield-pilot-rc4
   git rev-parse HEAD
+  git rev-parse HEAD^
+  git diff --name-only HEAD^ HEAD
+  python -m pytest -q audit/test_rollout.py -k guide_revisions

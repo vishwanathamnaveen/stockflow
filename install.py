@@ -14,7 +14,7 @@ PHP, Rust, Scala, Swift, Groovy, C/C++ or Python. The installer reports the lang
 
 The target is just the application folder: a repository or not (git is optional), one service or a folder of
 many (services, shared library, QA test cases side by side). The layout is discovered from build files and folders
-(tools/context/discover.py) and written as config/services.yaml + the brownfield layout, with each service's
+(tools/context/discover.py) and used to draft new configuration files only, with each service's
 description (build file, OpenAPI file, README) and owner (CODEOWNERS). After installing: scripts/setup_toolchain.py, then tools/context/refresh.py (docs/01-SETUP.md).
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-KIT_VERSION = "2.16.0-rc.3"
+KIT_VERSION = "2.16.0-rc.4"
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit"
 SKIP = {"__pycache__", ".pytest_cache"}
@@ -44,7 +44,7 @@ OWNED = [
     (KIT / "reference-tests", "tools/context/reference-tests"),
     (HERE / "docs", "docs/context-engine/starter-kit"),
 ]
-NEVER_OVERWRITE = {".claude/config.yaml"}          # repo-specific once filled in: merged by a human / /setup-context
+NEVER_OVERWRITE = {".claude/config.yaml", "config/services.yaml"}  # merge by hand after review
 # kit-owned files earlier kit versions installed and this one no longer ships: --upgrade removes them, so an
 # application never keeps a template or prompt the current commands do not use
 RETIRED = [".claude/templates/change-plan-template.md"]
@@ -110,26 +110,30 @@ class Plan:
     def note(self, action: str, path: str) -> None:
         self.rows.append((action, path))
 
-    def copy(self, src: Path, rel: str, owned: bool) -> None:
+    def copy(self, src: Path, rel: str, owned: bool, *, draft: str | None = None) -> None:
         dst = self.target / rel
         if not dst.exists():
-            self.note("copy", rel)
+            self.note("draft" if draft is not None else "copy", rel)
+        elif rel in NEVER_OVERWRITE:
+            self.note("keep (yours)", rel)
+            return
         elif filecmp.cmp(src, dst, shallow=False):
             return
-        elif owned and self.upgrade and rel not in NEVER_OVERWRITE:
+        elif owned and self.upgrade:
             self.note("upgrade", rel)
             if self.apply:
                 print(f"Replacing kit-owned file {rel}", flush=True)
-        elif rel in NEVER_OVERWRITE:
-            # repo-specific once installed (the layout is written into it): --upgrade does not replace it either
-            self.note("keep (yours)", rel)
-            return
         else:
             self.note("keep (differs)" if owned else "keep (exists)", rel)
             return
         if self.apply:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            if rel in NEVER_OVERWRITE:
+                # Exclusive creation also protects a config added during a direct install.
+                with dst.open("xb") as out:
+                    out.write(draft.encode("utf-8") if draft is not None else src.read_bytes())
+            else:
+                shutil.copy2(src, dst)
 
     def append_lines(self, rel: str, lines: list[str], header: str) -> None:
         """Append the lines the file does not already contain (exact match, ignoring surrounding spaces)."""
@@ -357,9 +361,19 @@ def main() -> int:
             raise SystemExit("backup verification failed")
         shutil.copytree(files, staging)
     plan = Plan(staging, args.apply, args.upgrade)
+    # Render only fresh templates. The explicit discover.py --write workflow can
+    # update an existing registry, so never invoke it after planning an install.
+    drafts = {}
+    if not args.no_discover and before["config/services.yaml"] is None:
+        if layout["services"]:
+            drafts["config/services.yaml"] = discover.services_yaml(layout)
+        if before[".claude/config.yaml"] is None:
+            template = (KIT / ".claude/config.yaml").read_text(encoding="utf-8")
+            drafts[".claude/config.yaml"] = discover.patch_config(template, layout)
     for src_root, dst_root in OWNED:
         for path in files_under(src_root):
-            plan.copy(path, f"{dst_root}/{path.relative_to(src_root).as_posix()}", owned=True)
+            rel_path = f"{dst_root}/{path.relative_to(src_root).as_posix()}"
+            plan.copy(path, rel_path, owned=True, draft=drafts.get(rel_path))
     for rel_path in RETIRED:
         if (staging / rel_path).is_file():
             if not args.upgrade:
@@ -372,7 +386,7 @@ def main() -> int:
         rel_path = path.relative_to(SCAFFOLD).as_posix()
         if path.name in SCAFFOLD_SPECIAL or rel_path in PYTHON_ONLY:
             continue
-        plan.copy(path, rel_path, owned=False)
+        plan.copy(path, rel_path, owned=False, draft=drafts.get(rel_path))
     ignore = (SCAFFOLD / "gitignore-snippet.txt").read_text(encoding="utf-8").splitlines()
     # Never hide a pre-existing hand-edited label file on migration.
     if any(target.rglob("graphify-out/.graphify_labels.json")):
@@ -400,8 +414,10 @@ def main() -> int:
     if differs:
         print(f"\n{len(differs)} kit file(s) already exist with other content and were kept. Review them, or rerun "
               "with --upgrade to take this kit's version.")
-    if (target / ".claude" / "config.yaml").exists() and "brownfield:" not in (
-            target / ".claude" / "config.yaml").read_text(encoding="utf-8"):
+    if any(before[path] is not None for path in NEVER_OVERWRITE):
+        print("\nExisting layout files are preserved. Review the proposed layout and merge changes by hand.")
+    if before[".claude/config.yaml"] is not None and "brownfield:" not in (
+            target / ".claude" / "config.yaml").read_text(encoding="utf-8", errors="replace"):
         print("\n.claude/config.yaml exists without a `brownfield:` block: copy the block from "
               f"{(KIT / '.claude' / 'config.yaml').as_posix()} (or let /setup-context do it).")
     print("\nlanguages: " + (", ".join(f"{k} ({v} files)" for k, v in languages.items()) or "none found")
@@ -414,13 +430,8 @@ def main() -> int:
               "fetches the model; the tools need Python 3.12, the code can stay in any language)")
     print("\n" + discover.report(layout))
     if not args.apply:
-        print("\nDry run. Rerun with --apply to install (the layout above is written to config/services.yaml and "
-              ".claude/config.yaml).")
+        print("\nDry run. Review the file actions above. Rerun with --apply to install.")
     else:
-        if not args.no_discover:
-            written = discover.write(staging, layout)
-            print("\nlayout written: " + (", ".join(written) or "nothing (config/services.yaml already lists services; "
-                                          "`python tools/context/discover.py --write --force` replaces it)"))
         if args.backup:
             publish_backup(target, args.backup, staging, before)
         print("\nInstalled. Run `python scripts/setup_toolchain.py` in the application folder and activate the "

@@ -210,3 +210,58 @@ def test_g9_code_naming_sql_objects_links_to_procedures_and_tables(monkeypatch):
 def test_absent_registered_folder_fails_without_launching_graphify(tmp_path, capsys):
     assert not graphify_all.build("unused", "removed", tmp_path / "absent", False, "unused", False)
     assert "missing target" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_rebuild_retains_reviewed_names_by_membership_only(tmp_path, monkeypatch, full):
+    import community_names as cn
+    import subprocess
+
+    monkeypatch.setattr(common, "LOCAL_STATE", tmp_path / "var/context")
+    monkeypatch.setattr(cn, "OVERRIDES", tmp_path / "communities.yaml")
+    out = tmp_path / "graphify-out"
+    stamp_graph(tmp_path, common.CONTEXT_ENGINE_VERSION)
+    graph = json.loads((out / "graph.json").read_text())
+    graph["nodes"] = [{"id": i, "community": i, "kind": "symbol", "label": label}
+                      for i, label in enumerate(["Amount", "Limit", "Price"])]
+    (out / "graph.json").write_text(json.dumps(graph))
+    (out / "GRAPH_REPORT.md").write_text("## Communities")
+    cn.apply(tmp_path)
+    labels = out / cn.LABELS
+    labels.write_text(json.dumps({"0": "Reviewed amount", "1": "Reviewed limit", "2": "Price"}))
+    launched = []
+
+    def extract(cmd, **kwargs):
+        # Recluster before the naming pass. A different node now occupies group 1.
+        launched.append(cmd[1])
+        graph["nodes"][0]["community"] = 3
+        graph["nodes"][1]["id"] = 7
+        graph["nodes"][2]["label"] = "Total"
+        (out / "graph.json").write_text(json.dumps(graph))
+        labels.write_text("{}")
+        (out / (cn.LABELS + ".sig")).unlink(missing_ok=True)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(graphify_all.subprocess, "run", extract)
+    assert graphify_all.build("graphify", "unit", tmp_path, False, "", full, phase="extract")
+    assert launched == (["extract", "cluster-only"] if full else ["update"])
+    result = cn.apply(tmp_path)
+    assert result["names"] == {3: "Reviewed amount", 1: "Limit", 2: "Total"}
+    assert result["warnings"] and "review" in result["warnings"][0].lower()
+    assert any("Reviewed limit" in p.read_text() for p in common.LOCAL_STATE.rglob("*.json"))
+    assert cn.apply(tmp_path)["names"] == result["names"]
+
+
+def test_unbound_labels_abort_before_graphify(tmp_path, monkeypatch, capsys):
+    import community_names as cn
+
+    monkeypatch.setattr(common, "LOCAL_STATE", tmp_path / "var/context")
+    out = tmp_path / "graphify-out"
+    out.mkdir()
+    path = out / cn.LABELS
+    original = '{"5":"Keep my reviewed label"}'
+    path.write_text(original)
+    monkeypatch.setattr(graphify_all.subprocess, "run", lambda *a, **kw: pytest.fail("extraction started"))
+    assert not graphify_all.build("graphify", "unit", tmp_path, False, "", True, phase="extract")
+    assert "config/communities.yaml" in capsys.readouterr().out
+    assert path.read_text() == original

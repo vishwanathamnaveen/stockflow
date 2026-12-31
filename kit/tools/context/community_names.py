@@ -39,6 +39,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common  # noqa: E402
 from common import COMMON, ROOT, code_targets, load_json, load_yaml, rel, service_dir, write_atomic  # noqa: E402
 
 OVERRIDES = ROOT / "config" / "communities.yaml"
@@ -250,10 +251,49 @@ def rename_in_report(text: str, names: dict[int, str], previous: dict[int, str])
 def _saved_labels(path: Path) -> dict[int, str]:
     if not path.exists():
         return {}
-    try:
-        return {int(k): v for k, v in load_json(path).items() if isinstance(v, str)}
-    except (ValueError, AttributeError):
-        return {}
+    data = load_json(path)
+    if not isinstance(data, dict) or any(not k.isdecimal() or str(int(k)) != k or not isinstance(v, str)
+                                         for k, v in data.items()):
+        raise ValueError(f"invalid label data in {path}")
+    return {int(k): v for k, v in data.items()}
+
+
+def _review_file(directory: Path) -> Path:
+    # Keep this outside graphify-out: extraction can replace the entire directory.
+    key = hashlib.sha256(rel(directory).encode()).hexdigest()
+    return common.LOCAL_STATE / "community-labels" / f"{key}.json"
+
+
+def _reviewed(directory: Path, graph: dict, previous: dict[int, str]) -> dict[str, str]:
+    """Retain edits and saved names by member signature. Generated names remain disposable."""
+    path = _review_file(directory)
+    reviewed = load_json(path) if path.exists() else {}
+    if not isinstance(reviewed, dict) or any(not isinstance(v, str) for v in reviewed.values()):
+        raise ValueError(f"invalid label recovery file {path}")
+    if not previous:
+        return reviewed
+    provenance = ((graph.get("graph") or {}).get("community_names") or {}).get("named_by", {})
+    printed = {int(n["community"]): n.get("community_name") for n in graph.get("nodes", [])
+               if n.get("community") is not None}
+    edits = {k: v for k, v in previous.items() if v and v != f"Community {k}"
+             and (v != printed.get(k) or provenance.get(str(k)) not in ("derived", "override"))}
+    if edits:
+        signed = _saved_labels(directory / "graphify-out" / (LABELS + ".sig"))
+        members = member_signatures(graph) if graph else {}
+        for k, name in edits.items():
+            if k not in members or signed.get(k) != members[k]:
+                raise ValueError(f"cannot verify membership for label {k}")
+            reviewed[members[k]] = name
+    return reviewed
+
+
+def protect_labels(directory: Path, graph: dict) -> None:
+    """Capture edits before either Graphify extraction path can replace the labels."""
+    labels = directory / "graphify-out" / LABELS
+    if labels.exists():
+        reviewed = _reviewed(directory, graph, _saved_labels(labels))
+        if reviewed:
+            write_atomic(_review_file(directory), json.dumps(reviewed, ensure_ascii=False))
 
 
 def apply(graph_dir: Path, *, keep_labels: bool = False, write: bool = True) -> dict:
@@ -261,7 +301,20 @@ def apply(graph_dir: Path, *, keep_labels: bool = False, write: bool = True) -> 
     graph_path, labels_path = out_dir / "graph.json", out_dir / LABELS
     graph = load_json(graph_path)
     previous = _saved_labels(labels_path)
-    names, source, warnings = name_communities(graph, load_overrides(), previous if keep_labels else None)
+    # A fresh Graphify output has no kit naming stamp. Its labels are generated,
+    # while the reviewed names were captured before reclustering.
+    stamped = (graph.get("graph") or {}).get("community_names")
+    reviewed = _reviewed(graph_dir, graph, previous if stamped else {})
+    signatures = member_signatures(graph)
+    saved = previous.copy() if keep_labels else {}
+    for cid, signature in signatures.items():
+        if signature in reviewed:
+            saved[cid] = reviewed.pop(signature)
+    names, source, warnings = name_communities(graph, load_overrides(), saved)
+    path = _review_file(graph_dir)
+    if reviewed:
+        warnings.append(f"Membership changed. Review {len(reviewed)} saved name(s) in {path} "
+                        "and migrate them to config/communities.yaml.")
     result = {"names": names, "source": source, "warnings": warnings}
     if not write:
         return result
@@ -274,7 +327,11 @@ def apply(graph_dir: Path, *, keep_labels: bool = False, write: bool = True) -> 
         "named_by": {str(cid): how for cid, how in source.items()}}
     write_atomic(graph_path, json.dumps(graph, separators=(",", ":")))
     write_atomic(labels_path, json.dumps({str(cid): name for cid, name in names.items()}, ensure_ascii=False, indent=2))
-    write_atomic(out_dir / f"{LABELS}.sig", json.dumps({str(k): v for k, v in member_signatures(graph).items()}))
+    write_atomic(out_dir / f"{LABELS}.sig", json.dumps(signatures))
+    if reviewed:
+        write_atomic(path, json.dumps(reviewed, ensure_ascii=False))
+    elif path.exists():
+        path.unlink()
     report = out_dir / "GRAPH_REPORT.md"
     if report.exists():
         fallback = {cid: f"Community {cid}" for cid in names}

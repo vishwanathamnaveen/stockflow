@@ -1,29 +1,27 @@
-# Brownfield starter kit 2.16.0-rc.3
+# Brownfield starter kit 2.16.0-rc.4
 
 **Scope** · Supervised pilot on Linux x86-64 with Python 3.12. This is a source release. The application keeps its own build system, test runner, service ownership and approval process.
 
 [Testing guide](P0-CHANGES-AND-TESTING.txt) · [Test results](audit/Brownfield-Test-Metrics.xlsx) · [Dependency inventory](audit/PILOT-INVENTORY.md)
 
-## Changes since rc.2
+## Changes since RC3
 
-- Aligned onboarding, installed prompts and evaluation guidance with the existing analysis, targeted development and strict validation paths. A missing test report remains visible during analysis and still blocks required verification.
-- Added one missing dependency pin to the existing toolchain constraints. The previous offline wheel list could omit a transitive requirement of the CPU runtime.
-- Kept Graphify build state and pending labels out of new Git changes. Existing curated labels remain reviewable. Upgrading never untracks previously committed files automatically.
-- Extended the existing installation and inventory tests to cover these cases. No application-specific retrieval rule, additional graph provider or mandatory service was introduced.
+- **K03 — Application configuration.** The installer uses one plan for preview and apply. It drafts fresh layout files and preserves existing `config/services.yaml` and `.claude/config.yaml` byte for byte, including during upgrades. Review the draft before merging changes into an existing configuration.
+- **K02 — Community names.** Graph builds retain hand-edited names by group membership. Explicit names in `config/communities.yaml` take priority. A changed group triggers a review warning and keeps the old name in local recovery storage. If the kit cannot verify a hand edit, it stops before extraction. Follow the [recovery instructions](docs/01-SETUP.md#clean-checkout-and-ci) before retrying.
+- **K05 — Reproducible upgrade checks.** The guide and workbook use the published revisions. The rollout suite checks that each abbreviated kit revision in the guide identifies a unique commit in the checkout's history. Use a full clone.
 
-The pilot also includes the local retrieval work after the published incremental branch at `314e72f`. It reuses unchanged semantic groups, provides bounded evidence handoffs and supports conditional SCIP. Existing Graphify and BGE hybrid retrieval remain the default.
+## Verification on Linux
 
-## Evidence and limits
-
-| Check | Observed result |
+| Check | Result |
 |---|---|
-| Independent application smoke | 26 expected outcomes, including a failing boundary test before the fix. Baseline 4/4, targeted 3/3, final 5/5. Both strict checks passed. |
-| Incremental refresh | One of two service graphs refreshed. One of four documents was embedded. The next full run reused all four. No unexpected product files were changed. |
-| Installation and rollback | Linux covered seven layouts, interrupted recovery, guide consistency and upgrades from four revisions. Windows and macOS need native runs before support is advertised. |
-| Offline installation | The clean Linux environment loaded the local model, added two vectors to FAISS and started Graphify. The wrong inventory digest was rejected. |
-| Distribution | Model weights, wheel files, application checkouts, transcripts, private indexes and signed approvals are excluded. Each organisation must approve its own artifacts, mirrors and execution controls. |
+| Source, clean install and explicit local model | 445 of 445 reference tests passed in each run with Node and the optional SCIP descriptor. |
+| Python audit | 23 of 23 passed, including 16 rollout cases. |
+| Node and historical replay | All three Node checks and the archived qualification replay passed. |
+| Upgrades | All five upgrades from 2.15.0, incremental retrieval and RC1 through RC3 passed. Each rejected a conflicting restore and recovered the original files after reconciliation. |
+| Graphify | The same manual label survived an incremental build, a full rebuild and another incremental build. |
+| Offline installation | A new environment passed the dependency and import checks. BGE produced two 384-dimensional vectors for FAISS. Graphify started, and the installer rejected an incorrect digest before creating the environment. |
 
-The smoke used an explicitly identified symbol in a synthetic two-service repository. It does not establish accuracy on unseen stories or savings per accepted change. Earlier DolphinScheduler measurements in the workbook only describe that application.
+The Pilot tab records the RC4 measurements. Earlier DolphinScheduler data describes that application only. The synthetic checks do not establish productivity or authorize deployment. Windows and macOS require native runs before a support claim. Model files, dependency caches, application checkouts and private evidence remain outside the release.
 
 ## Installation and recovery
 

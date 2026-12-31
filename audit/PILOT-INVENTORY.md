@@ -1,10 +1,10 @@
-# Pilot dependency inventory · 2.16.0-rc.3
+# Pilot dependency inventory · 2.16.0-rc.4
 
 This record covers the Linux x86-64 CPU test on CPython 3.12.16. The source branch ships the [requirements](../kit/scaffold/requirements-context.txt), [constraints](../kit/scaffold/constraints-context.txt) and the [Mermaid notice](../kit/tools/context/wiki_assets/MERMAID-LICENSE) for the embedded viewer. The test wheelhouse, model and application data stay outside the repository.
 
-## What changed
+## Reproducing the RC3 fix on RC4
 
-An offline mirror containing the previous 80 pins failed to resolve the CPU wheel for Torch 2.14.0. Its metadata requires `setuptools>=77.0.3`. An online resolver could already choose that dependency, but the previous offline inventory rejected the extra, unpinned wheel. Adding `setuptools==84.2.1` to the existing lock resolved both failures. The 12 direct requirements stayed the same.
+RC4 keeps the RC3 lock unchanged. Before RC3, an offline mirror containing 80 pins failed to resolve the CPU wheel for Torch 2.14.0. Its metadata requires `setuptools>=77.0.3`. An online resolver could already choose that dependency, but the previous offline inventory rejected the extra, unpinned wheel. Adding `setuptools==84.2.1` to the existing lock resolved both failures. The 12 direct requirements stayed the same.
 
 | Check | Observed result |
 |---|---|

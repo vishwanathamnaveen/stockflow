@@ -29,8 +29,11 @@ python brownfield-starter-kit/install.py /path/to/application --backup /private/
 The path is the application folder: one service, a monorepo, or a folder holding several service folders, a shared
 library and a QA test-case folder side by side. The installer discovers the layout from build files and folders
 (`tools/context/discover.py`: Maven / Gradle modules, npm workspaces, .NET projects and their test projects, Go
-modules, Python packages, shared libraries, QA folders, business-rule tables) and writes `config/services.yaml` and the
-`brownfield:` layout. Each service's `description` is taken from its build file, OpenAPI file or README, and its
+modules, Python packages, shared libraries, QA folders, business-rule tables). On a fresh install the preview
+marks new layout files as `draft`. It marks existing `config/services.yaml` and `.claude/config.yaml` as
+`keep (yours)`. Installation and upgrade preserve those files byte for byte. If a registry already exists,
+review the proposed layout and merge needed fields yourself. A newly copied configuration in this case
+uses the template defaults. Each service's `description` comes from its build file, OpenAPI file or README, and its
 `owner` from a `CODEOWNERS` file when there is one. Use `python tools/context/discover.py` for a preview.
 After setup, run `python tools/context/discover.py --check` before building graphs and after a module moves.
 Resolve blocking differences against the reviewed inventory. Use `--write --force` only to replace the registry
@@ -40,8 +43,8 @@ What it does:
 
 | Action | Files |
 |---|---|
-| copy (kit-owned) | `.claude/**`, `tools/context/**`, `scripts/{_paths,graphify_all,run_tests,intake-safety-scan}.py`, `tools/context/reference-tests/`, `docs/context-engine/starter-kit/` (these guides; excluded from the knowledge index) |
-| copy only if missing | `config/services.yaml`, `config/conventions.yaml`, `contracts/events.yaml`, `docs/business-rules.md`, `.graphifyignore`, `knowledge/` |
+| copy (kit-owned) | Kit commands, agents and hooks under `.claude/`, `tools/context/**`, `scripts/{_paths,graphify_all,run_tests,intake-safety-scan}.py`, `tools/context/reference-tests/`, `docs/context-engine/starter-kit/` |
+| create only if missing | `.claude/config.yaml`, `config/services.yaml`, `config/conventions.yaml`, `contracts/events.yaml`, `docs/business-rules.md`, `.graphifyignore`, `knowledge/` |
 | copy (toolchain) | `tools/context/requirements.txt`, `tools/context/constraints.txt` (the lock), `scripts/setup_toolchain.py` |
 | append missing lines | `.gitignore` (generated artifacts) |
 | append a section | `CLAUDE.md` (the brownfield flow, so every session knows it) |
@@ -224,6 +227,14 @@ Refresh changed sources with `/refresh-context`. After fixing test gaps, repeat 
 ### Clean checkout and CI
 
 Track source, tests, the reviewed registry, contracts, tooling, human narratives and configuration. Rebuild generated graphs locally. Keep reviewed community names in `config/communities.yaml`. After a successful refresh, run `python scripts/graphify_all.py --viewers` only when the extra HTML and Graphify wiki exports are needed.
+
+Before a full or incremental graph build the kit saves hand edits from `.graphify_labels.json` using the
+prior membership signatures. It restores a name only to a group with the same members, even if its number
+changes. Explicit names in `config/communities.yaml` take precedence. If the members change, check the
+warning for the recovery file under `var/context/community-labels/`. Review the new grouping and move
+the name to the appropriate symbol in `config/communities.yaml`. Keep the recovery file private.
+If the old graph or its signatures cannot verify an edit, the build stops before extraction. Back up the
+labels, migrate the reviewed names and remove the obsolete label file only after verifying the migration.
 
 Run each branch in its own checkout. Use an ephemeral, unprivileged runner with no deployment credentials. Registry commands and build scripts execute application code. Review changes to them and to CI independently before allowing any privileged job. The runner policy and protected merge checks must be maintained outside the change being tested. Use a clean checkout without restored generated outputs, with the approved tool environment and local model already available. Set a unique `BROWNFIELD_JOB_ID` for the whole job and run both refresh commands in that job.
 

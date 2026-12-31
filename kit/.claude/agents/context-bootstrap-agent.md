@@ -78,8 +78,9 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
    `refresh.py --check --analysis` exits 0, report the existing map and coverage gaps. Verify the smoke checks without rebuilding.
 2. **Layout plan**: start from discovery, which the installer already ran on the application folder:
    `python tools/context/discover.py` prints the services (path, language, source folder, test command, coverage),
-   the shared library, QA test-case folders and business-rule files it found; `config/services.yaml` and the
-   `brownfield:` layout hold that draft. Check it against the repo (below), correct it with the human, and re-run
+   the shared library, QA test-case folders and business-rule files it found. The installer keeps existing
+   `config/services.yaml` and `.claude/config.yaml` files intact. Compare the draft with both files, resolve
+   unrelated uses of those paths with the owner and merge needed fields after review. Run
    `discover.py --write --force` only when the human wants the draft regenerated. Then fill the contract table:
    present / missing / will scaffold / needs a human.
    - Each registry row is an analysis target. Review module groups together. Keep distinct build paths, owners,

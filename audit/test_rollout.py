@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,24 @@ import pytest
 spec = importlib.util.spec_from_file_location("kit_install", Path(__file__).resolve().parents[1] / "install.py")
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
+
+
+def test_guide_revisions_resolve_in_release_history():
+    """A fresh clone must contain every kit revision used in the upgrade instructions."""
+    if not (kit.HERE / ".git").exists() or not shutil.which("git"):
+        pytest.skip("release history requires a Git checkout")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=kit.HERE, text=True).strip()
+
+    if git("rev-parse", "--is-shallow-repository") == "true":
+        pytest.skip("check the upgrade history in a full release clone")
+    guide = (kit.HERE / "P0-CHANGES-AND-TESTING.txt").read_text(encoding="utf-8")
+    revisions = set(re.findall(r"\b[0-9a-f]{7,12}\b", guide))
+    assert revisions, "missing upgrade revisions"
+    history = git("rev-list", "HEAD").splitlines()
+    invalid = [rev for rev in sorted(revisions) if sum(h.startswith(rev) for h in history) != 1]
+    assert not invalid, f"Unknown or ambiguous guide revisions: {invalid}"
 
 
 def snapshot(folder):
@@ -99,6 +118,57 @@ def test_onboarding_layouts_preserve_native_files(tmp_path, layout, monkeypatch)
     assert set(before.items()) <= set(snapshot(app).items())
     kit.restore(app,backup,True)
     assert snapshot(app) == before
+
+
+@pytest.mark.parametrize("registry,config,flags", [
+    ("host: app.example.invalid\nservices: {}\n", None, ["--backup"]),
+    ("tenants:\n  pricing:\n    description: ''\n", None, []),
+    (None, "project:\n  nested:\n    services_root: keep\nbrownfield:\n  layout:\n    common_root: shared\n",
+     ["--upgrade", "--backup"]),
+    ("services:\n  pricing:\n    path: pricing\n    owner: TBD\n    description: TBD\n", "", ["--upgrade"]),
+    (None, None, ["--backup"]),
+    (None, None, ["--no-discover"]),
+], ids=["custom-host", "unrelated-section", "existing-layout", "both-existing", "fresh", "no-discover"])
+def test_layout_preview_matches_install(tmp_path, monkeypatch, capsys, registry, config, flags):
+    app, backup = tmp_path / "app", tmp_path / "backup"
+    unit = app / "pricing"
+    unit.mkdir(parents=True)
+    (unit / "pyproject.toml").write_text('[project]\nname = "pricing"\n')
+    (unit / "quote.py").write_text("def quote(value): return value\n")
+    files = {"config/services.yaml": registry, ".claude/config.yaml": config}
+    for name, content in files.items():
+        if content is not None:
+            (app / name).parent.mkdir(exist_ok=True)
+            (app / name).write_bytes(content.encode())
+    before = snapshot(app)
+    argv = ["install", str(app), *flags]
+    if "--backup" in flags:
+        argv.append(str(backup))
+    monkeypatch.setattr(sys, "argv", argv)
+    assert kit.main() == 0
+    preview = capsys.readouterr().out
+    assert snapshot(app) == before and not backup.exists()
+    argv.append("--apply")
+    assert kit.main() == 0
+    applied = capsys.readouterr().out
+    assert before.items() <= snapshot(app).items()
+    auto = registry is None and "--no-discover" not in flags
+    for name, content in files.items():
+        action = "keep (yours)" if content is not None else ("draft" if auto else "copy")
+        for output in (preview, applied):
+            assert [line.strip().removesuffix(name).strip() for line in output.splitlines()
+                    if line.endswith("  " + name)] == [action]
+    if auto:
+        assert "    path: pricing" in (app / "config/services.yaml").read_text()
+        if config is None:
+            assert 'services_root: "."' in (app / ".claude/config.yaml").read_text()
+    elif config is None:
+        assert (app / ".claude/config.yaml").read_bytes() == (kit.KIT / ".claude/config.yaml").read_bytes()
+        if registry is None:
+            assert (app / "config/services.yaml").read_bytes() == (kit.SCAFFOLD / "config/services.yaml").read_bytes()
+    if "--backup" in flags:
+        kit.restore(app, backup, True)
+        assert snapshot(app) == before
 
 
 def test_guide_names_current_version_and_installed_commands(tmp_path, monkeypatch, capsys):

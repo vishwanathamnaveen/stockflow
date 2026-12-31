@@ -2,7 +2,7 @@
 
 ## Release candidate and recovery
 
-The candidate version is 2.16.0-rc.3. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
+The candidate version is 2.16.0-rc.4. The installer records manifest schema 2, workflow policy 2, adapter schema 1 and embedding format 2. Run the dry preview first. Place a private backup outside the client checkout. A backup may include local settings, hooks and client-specific data. Retain and remove it under the same access rules as the source.
 
 ```sh
 python install.py APP --upgrade
@@ -41,7 +41,7 @@ Use `python tools/context/wiki_store.py` to see generation ages and sizes. `--qu
 
 Prepare one read-only wheelhouse per approved OS and Python 3.12 architecture through the internal package mirror. Include the entire locked dependency closure as wheels, one `model.zip` from `--export-model` containing the pinned refs/main revision and snapshot, and `licenses.json` mapping normalized distribution names and the exact model ID to reviewed licenses. Review the binary sources, model license, notices and inventory independently. Generate the inventory with `python scripts/setup_toolchain.py --bundle DIR --inventory`. Publish its digest through the protected release channel. Never derive the approval from an untrusted download.
 
-Set `HF_HOME` to a new private cache. Use the same setting in subsequent shells. With outbound access disabled, run `python scripts/setup_toolchain.py --bundle DIR --bundle-digest APPROVED_SHA256 --venv NEW_ENV --diagnostics`. This path requires a fresh environment and wheelhouse. It does not contact a package index. Recreate a failed installation in a new directory. Use `--check --diagnostics` on the same environment for separate Torch-first, semantic and knowledge import checks. These checks cannot certify the platform or a supplier signature.
+Set `HF_HOME` to a new private cache. Use the same setting in subsequent shells. With outbound access disabled, run `python scripts/setup_toolchain.py --bundle DIR --bundle-digest APPROVED_SHA256 --venv NEW_ENV --diagnostics`. This path requires a fresh environment and wheelhouse. It does not contact a package index. Recreate a failed installation in a new directory. Use `python scripts/setup_toolchain.py --check --venv NEW_ENV --diagnostics` with the same path for separate Torch-first, semantic and knowledge import checks. These checks cannot certify the platform or a supplier signature.
 
 ## Registry and readiness
 

@@ -44,6 +44,7 @@ import yaml
 
 from _paths import COMMON, ROOT, has_common, registry, service_dir
 from common import CONTEXT_ENGINE_VERSION, SKIP_PARTS, graph_root_matches
+from community_names import protect_labels
 
 PROJECT = (yaml.safe_load((ROOT / ".claude" / "config.yaml").read_text(encoding="utf-8")) or {}).get("project", {}).get(
     "name", ROOT.name) if (ROOT / ".claude" / "config.yaml").exists() else ROOT.name
@@ -67,21 +68,23 @@ def _graphify() -> str:
     return exe
 
 
-def built_version(directory: Path) -> int | None:
-    """The context-engine version stamped into the target's graph by enrich_graph.py (None: no graph or unreadable)."""
+def _prior_graph(directory: Path) -> dict:
     path = directory / "graphify-out" / "graph.json"
     try:
-        graph = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    return ((graph.get("graph") or {}).get("context_enrichment") or {}).get("version")
+        return {}
 
 
-def incremental(directory: Path, full: bool) -> bool:
+def incremental(directory: Path, full: bool, graph: dict | None = None) -> bool:
     """`graphify update` is enough when this engine version built the graph: it re-parses only changed files and
     yields the same nodes and edges as a full extraction. A first build or an engine upgrade (new extractors, such as
     the [sql] grammar, must see unchanged files too) runs the full extraction."""
-    return not full and graph_root_matches(directory) and built_version(directory) == CONTEXT_ENGINE_VERSION
+    if full or not graph_root_matches(directory):
+        return False
+    if graph is None:
+        graph = _prior_graph(directory)
+    return ((graph.get("graph") or {}).get("context_enrichment") or {}).get("version") == CONTEXT_ENGINE_VERSION
 
 
 def sql_files_without_grammar(directory: Path) -> int:
@@ -146,7 +149,17 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
     if (directory / "graphify-out").is_symlink() or env.get("GRAPHIFY_OUT", "graphify-out") != "graphify-out":
         print(f"  FAIL {name} requires a checkout-local graphify-out directory")
         return False
-    update = incremental(directory, full or label)
+    update = False
+    if phase != "viewers":
+        graph = _prior_graph(directory)
+        try:
+            protect_labels(directory, graph)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"  FAIL {name}: {exc}. Back up the labels and migrate reviewed names to "
+                  "config/communities.yaml before removing the old labels and retrying.")
+            return False
+        update = incremental(directory, full or label, graph)
+        del graph
     skipped_sql = sql_files_without_grammar(directory)
     if skipped_sql:
         print(f"  warn  {name:<13} {skipped_sql} .sql file(s) left out of the graph: tree-sitter-sql is not installed "

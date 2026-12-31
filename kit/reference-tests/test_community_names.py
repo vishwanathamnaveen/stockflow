@@ -147,3 +147,23 @@ def test_print_mode_writes_nothing(tmp_path, monkeypatch):
     (out / "graph.json").write_text(json.dumps(graph()), encoding="utf-8")
     cn.apply(tmp_path, write=False)
     assert sorted(p.name for p in out.iterdir()) == ["graph.json"]
+
+
+def test_edited_label_survives_direct_rename_until_overridden(tmp_path, monkeypatch):
+    import common
+
+    monkeypatch.setattr(common, "LOCAL_STATE", tmp_path / "var/context")
+    monkeypatch.setattr(cn, "OVERRIDES", tmp_path / "communities.yaml")
+    out = tmp_path / "graphify-out"
+    out.mkdir()
+    (out / "graph.json").write_text(json.dumps(graph()))
+    cn.apply(tmp_path)
+    labels = out / cn.LABELS
+    saved = json.loads(labels.read_text())
+    saved["0"] = "Reviewed shipment"
+    labels.write_text(json.dumps(saved))
+    assert cn.apply(tmp_path, write=False)["names"][0] == "Reviewed shipment"
+    assert cn.apply(tmp_path)["names"][0] == "Reviewed shipment"
+    cn.OVERRIDES.write_text("communities:\n  names:\n    ShipmentController: Approved shipment\n")
+    assert cn.apply(tmp_path)["names"][0] == "Approved shipment"
+    assert json.loads(labels.read_text())["0"] == "Approved shipment"
