@@ -72,6 +72,15 @@
 | 1 | {{tests file}} | characterisation / failing test for AC-1 | tests.uncovered_symbols / AC-1 |
 | 2 | {{file}} | {{change}} | dependencies.direct[...] |
 
+### Evidence review
+
+<!-- For a manifest with evidence_review, account for every required file. Use the AC numbers
+     from the refined story. Add sources for uncovered criteria. A review lead never grants scope. -->
+
+| Source | Decision | AC | Reason |
+|---|---|---|---|
+| {{repository/path:line}} | {{edit / review / excluded / unresolved}} | {{AC-1, AC-2}} | {{what the cited code establishes}} |
+
 ### Consumers and compatibility
 
 | Service | Channel | Effect | Action |

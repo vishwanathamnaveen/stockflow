@@ -53,6 +53,14 @@ supporting_files: [contracts/openapi/<service-a>.json, contracts/events.yaml, do
 edit_candidates: [<path/to/entity-file>, contracts/openapi/<service-a>.json]   # files of the direct symbols + supporting
                                            # files: what is expected to be edited. `files` stays the review fence
                                            # (--verify-scope); evaluate.py scores precision here, recall on the fence
+# Refined stories with focused evidence only. Candidate paths may be outside scope.
+# Record decisions in the change plan. The generated evidence itself never grants edit authority.
+evidence_review:
+  criteria: {AC-1: "<confirmed acceptance criterion>"}
+  candidates:
+    - {file: <path/to/entity-file>, line: 12, sha256: "<source-digest>", in_scope: true,
+       required: true, evidence: [direct, semantic]}
+  services: {<service-a>: [<path/to/entity-file>]}
 # no top-level symbols list: the affected symbols are those of dependencies.direct, .transitive and
 # must_change_services[].direct
 # ui_callers: browser code in the same service (fetch / axios / HttpClient with a relative URL) that calls the API;

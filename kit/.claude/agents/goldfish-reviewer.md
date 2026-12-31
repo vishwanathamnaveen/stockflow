@@ -72,6 +72,9 @@ all three.
    - Nothing the code makes necessary is missing: every place that must change for the stated behaviour to work is
      in the plan (a new enum value and every `switch` over that enum; a new field and every mapper, validator and
      schema that lists the fields; a renamed symbol and its callers).
+   - When Evidence review is present, verify that the cited implementations actually support the
+     acceptance criteria, including dependencies across service boundaries. Challenge unsupported
+     exclusions. A mechanical coverage check only verifies the citations and decisions.
    - For `change.md`: every file a plan step edits is in the manifest's `files` or `supporting_files`.
    - For a document written before any code exists (BRD, architecture proposal, sprint plan): the same check against
      its sources. Every requirement, decision or backlog item cites where it comes from, and the cited document or

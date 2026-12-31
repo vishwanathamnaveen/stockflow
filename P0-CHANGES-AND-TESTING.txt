@@ -406,3 +406,46 @@ paths, the shortlists contained 10, compared with 5 in the earlier replay.
 These are known-story retrieval measurements. They do not measure agent
 time, implementation accuracy or LLM savings. Independent semantic discovery
 was separately exercised on a two-document FAISS fixture with the local model.
+
+11. Evidence retention and conditional providers
+
+Install the complete kit with section 3. Both configurations use the same
+local graph and hybrid index. For a conditional run, add this property to
+the individual provider mapping in section 9 alongside kind and path.
+
+    activation: conditional
+
+Omitting activation keeps a configured import eager. With no providers,
+the kit uses only its local graph and search index. Conditional retrieval
+checks the local ranking for multiple definitions of a leading symbol or
+missing dependency evidence. A query with no anchors cannot follow a link.
+Inspect activation and providers in --focus-details. At most three new
+reference leads can supplement the existing shortlist. References remain
+advisory. The model and lexical pass run once for the base packet.
+
+Provider data lives inside the disposable local retrieval SQLite database.
+For an unchanged import, verify cached=true and revalidated_symbols=0.
+The binary and descriptor digests are still checked on activation. An
+index, schema, toolchain or provenance change requires a new import.
+Source edits revalidate the symbols touching modified endpoints, including
+both directions on deletion and restoration. Invalid imports fall back to
+local evidence. Keep indexes private. They contain symbol names.
+
+For a refined story, run focus, discovery and final seed confirmation
+with matching task ID, answers and semantic mode. Check evidence_review
+in context-manifest.yaml and the required paths in change.md. Outside
+leads do not authorize edits. Use a verified explicit seed to bring a
+missing implementation into scope. In the plan, cite current source lines
+and classify each required lead as edit, review, excluded or unresolved.
+Check each acceptance criterion and seeded service against implementation
+evidence. Run python tools/context/manifest.py --check-plan TASK-ID.
+A missing decision, uncovered criterion, uncovered service, stale citation,
+unresolved lead or inconsistent edit returns exit 4. Verify the cited
+behavior independently and retain existing review and human approval gates.
+
+Run the reference suite from section 9, including test_conditional.py,
+test_evidence_review.py and test_provider_cache.py. For paired experiments
+freeze tickets and expected paths outside agent workspaces. Use separate
+checkouts at the same revision, the same model and comparable warm caches.
+Report focus, review scope and final edit predictions separately. Aggregate
+model usage across all measured calls and report embedding usage separately.

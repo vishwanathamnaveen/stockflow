@@ -38,6 +38,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import enrich_graph  # noqa: E402
+import evidence_review  # noqa: E402
 import mybatis  # noqa: E402
 import story  # noqa: E402
 import service_graph as sg  # noqa: E402
@@ -3089,6 +3090,8 @@ def discovery_report(m: dict) -> str:
         more = f" (+{len(scores) - len(top)} in manifest intake.service_scores)" if len(scores) > len(top) else ""
         out.append(f"service scores: {top}{more}")
     out += ["", f"Seeds (source {m['seeds']['source']}):"] + seed_lines(m, files=True)
+    if m.get("evidence_review"):
+        out += evidence_review.summary(m["evidence_review"])
     serious = [u for u in m["unknowns"] if u.get("severity") in ("blocking", "major")]
     if serious:
         out += ["", "Unknowns (blocking / major):"] + [f"- {u['id']} {u['severity']}: {u['text']}" for u in serious]
@@ -3126,7 +3129,9 @@ def render_impact(m: dict) -> str:
     out += [f"- `{a['id']}` via `{a['via']}` (response `{a['response_schema']}`)"
             + (f"; called from UI code {', '.join(f'`{c}`' for c in a['ui_callers'])}" if a.get("ui_callers") else "")
             for a in m["apis"]] or ["- none"]
-    if m.get("focus_review"):
+    if m.get("evidence_review"):
+        out += evidence_review.summary(m["evidence_review"])
+    elif m.get("focus_review"):
         out += ["", "Previously located source within scope (advisory):"]
         for row in m["focus_review"]["locations"]:
             out.append(f"- `{row['file']}:{row['line']}`")
@@ -3580,8 +3585,7 @@ def _looks_like_symbol(span: str) -> bool:
 
 
 def check_plan(doc: str, manifest: dict, exists, known_symbol) -> dict:
-    """Pure check over change.md text and the manifest; `exists(path)` and `known_symbol(name)` answer from the
-    repository. Returns the result the block and the exit code are made from."""
+    """Check plan structure, scope and any evidence citations against the current checkout."""
     plan = section_body(doc, "Change plan") or ""
     steps = _table_rows(_subsection(plan, "Steps"))
     steps = [r for r in steps if r and re.match(r"^\d+[a-z]?$", r[0].strip("* "))]
@@ -3601,7 +3605,8 @@ def check_plan(doc: str, manifest: dict, exists, known_symbol) -> dict:
         # columns: # | File | Change | Cites; the Cites column holds manifest keys, not code
         step, file_cell = row[0].strip("* "), row[1] if len(row) > 1 else ""
         rest = " | ".join(row[2:-1] if len(row) >= 4 else row[2:])
-        paths = list(dict.fromkeys(m.group(1) for m in _PATH.finditer(file_cell)))
+        exact = re.sub(r":\d+(?:-\d+)?$", "", file_cell.strip("`"))
+        paths = [exact] if exact in scope else list(dict.fromkeys(m.group(1) for m in _PATH.finditer(file_cell)))
         if not paths and re.fullmatch(r"[\s—–\-]*|(?i:none|n/a)", file_cell):
             pass                                        # a step that edits no file (a run, a check)
         elif not paths:
@@ -3642,7 +3647,12 @@ def check_plan(doc: str, manifest: dict, exists, known_symbol) -> dict:
     for ac in acs:
         if not re.search(rf"\b{re.escape(ac)}\b", carried):
             problems.append(f"{ac} is carried by no step or required check")
-    return {"steps": len(steps), "files": len(checked_files), "symbols": len(checked_symbols),
+    evidence = {}
+    if manifest.get("evidence_review"):
+        rows = _table_rows(_subsection(plan, "Evidence review"))
+        evidence = evidence_review.validate(ROOT, manifest["evidence_review"], rows, acs, scope, checked_files)
+        problems.extend(evidence.pop("problems"))
+    return {**evidence, "steps": len(steps), "files": len(checked_files), "symbols": len(checked_symbols),
             "acceptance_criteria": len(acs), "problems": problems, "new_files": new_files,
             "symbols_not_in_code": new_symbols, "ok": not problems}
 
@@ -3682,6 +3692,10 @@ def write_plan_check(out: Path, result: dict) -> str:
               f"No mechanical problem — {counts}: every named file exists (or is new, as listed) and is in the "
               "manifest's scope, and every acceptance criterion is carried by a step.")]
     lines += [f"- {p}" for p in result["problems"]]
+    if "coverage" in result:
+        lines.append(f"- Evidence decisions checked for {len(result['decisions'])} files. Verify behavior independently.")
+        for ac, sources in result["coverage"].items():
+            lines.append(f"- {ac} — " + (", ".join(f"`{s}`" for s in sources) or "missing implementation evidence"))
     if result["new_files"]:
         lines.append("- New files: " + ", ".join(result["new_files"]))
     if result["symbols_not_in_code"]:
@@ -3866,10 +3880,14 @@ def main() -> int:
                                                        functional["query"], args.source_budget, ledger, args.source_offset)
                     elif args.focus_details:
                         result = dict(advisory=True, functional=functional, search=reason, reused=reused,
+                                      activation=packet.get("activation", "configured" if snap.provider.coverage else "off"),
                                       vectors=getattr(snap,"vector_stats",{}), providers=snap.provider.coverage, epoch=snap.epoch, reindexed=len(snap.changed), review=ranked,
                                       prior=focus.packet(prior, [], 8))
                     else:
-                        result = focus.compact(focus.packet(prior, ranked, 8)["review"], snap.docs, reason, ledger)
+                        # Keep conditional supplements visible even when all
+                        # ordinary shortlist slots or prior pointers are used.
+                        limit = max(8, len(ranked)) + min(8, len(prior.get("edit_evidence") or []))
+                        result = focus.compact(focus.packet(prior, ranked, limit)["review"], snap.docs, reason, ledger)
                 print(retrieval.render(result))
                 return 0
             else:
@@ -3936,10 +3954,12 @@ def _build(args, parser) -> int:
 
     hashes = None if args.discover else source_state_files()
     revision, scope_changes = 0, []
+    previous = {}
     if args.amend:
         task_id = args.amend
         out = args.out or CHANGES / task_id
         prior = yaml.safe_load((out / "context-manifest.yaml").read_text(encoding="utf-8"))
+        previous = prior
         task = prior["task"]["objective"]
         service = prior["services"]["primary"]
         kind, mode = prior["task"].get("type"), prior["task"].get("mode", "execute")
@@ -3978,17 +3998,21 @@ def _build(args, parser) -> int:
                            answers=load_answers(out), input_hashes=hashes, story_query=args.query_text)
         if args.story_query:
             manifest["intake"]["story_query_mode"] = args.story_query
-        # Reuse verified pointers only after independent analysis. They cannot
-        # select seeds, enlarge the blast radius, or affect policy decisions.
-        if (LOCAL_STATE / "retrieval/index.sqlite").is_file():
-            functional, missing = story.functional_scope(args.original_task, load_answers(out))
-            if not missing:
-                import retrieval
-                with retrieval.checkout(ROOT, strict=args.strict_index) as snap:
-                    packet, _ = retrieval.evidence(snap, task_id, functional, args.semantic,
-                                                   brownfield_config(), lookup=True)
-                    if packet:
-                        manifest["focus_review"] = retrieval.review(packet, manifest["files"])
+    # Reconcile only after independent analysis. Never turn a suggestion into
+    # scope, seed, approval or a verified call. Recompute a missing/stale packet
+    # on a refined story instead of silently dropping its review obligations.
+    answers = load_answers(out)
+    if previous.get("evidence_review") or answers or (LOCAL_STATE / "retrieval/index.sqlite").is_file():
+        title = story.lexical_parts(task, answers)[0] if args.amend else args.original_task
+        functional, missing = story.functional_scope(title, answers)
+        if previous.get("evidence_review") and missing:
+            parser.error("restore the refined story answers before rebuilding its evidence review")
+        if not missing:
+            import retrieval
+            with retrieval.checkout(ROOT, strict=args.strict_index) as snap:
+                packet, _ = retrieval.evidence(snap, task_id, functional, args.semantic, brownfield_config())
+                manifest["focus_review"] = retrieval.review(packet, manifest["files"])
+                manifest["evidence_review"] = evidence_review.retain(manifest, packet, functional, snap.hashes)
     if args.discover:      # the analysis of a full run, reported instead of written: no folder, baseline or documents
         print(discovery_report(manifest))
         return 0

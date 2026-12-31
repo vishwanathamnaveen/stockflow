@@ -320,6 +320,12 @@ class _Definitions:
     def __contains__(self, key):
         return bool(self[key])
 
+    def ambiguous(self, key):
+        locations = self.db.execute(
+            "SELECT DISTINCT path,line FROM definitions WHERE name=? LIMIT 2", (key,)
+        )
+        return len(locations.fetchall()) > 1
+
 
 @contextmanager
 def snapshot(root, sources, graphs=(), *, paths=None, revision="", strict=False):
@@ -483,18 +489,65 @@ def checkout(root, *, strict=False):
     else:
         names = product_paths()
     with snapshot(root, (), graphs, paths=names, revision=rev, strict=strict) as snap:
-        import providers
-
-        providers.attach(
-            snap, root, brownfield_config().get("retrieval", {}).get("providers", [])
-        )
+        configs = (brownfield_config().get("retrieval") or {}).get("providers", [])
+        configure(snap, root, configs)
         yield snap
         if head_commit() != rev or (has_git() and inventory() != listing):
             raise RuntimeError("revision changed during retrieval; retry")
 
 
+def configure(snap, root, configs):
+    """Leave conditional indexes completely unopened until there is a concrete gap."""
+    import providers
+    entries = configs if isinstance(configs, list) else [None]
+    snap.deferred = [c for c in entries if isinstance(c, dict)
+                     and c.get("activation") == "conditional"]
+    snap.eager = [c for c in entries if c not in snap.deferred]
+    snap.provider_root = root
+    providers.attach(snap, root, snap.eager)
+    snap.local_provider = snap.provider
+
+
+def _gap(snap, rows):
+    """A reference can disambiguate a named anchor or supply a missing link."""
+    if not rows:
+        return None  # No source anchor from which to resolve a symbol.
+    for row in rows[:4]:
+        symbol = row.get("via")
+        if symbol and (snap.definitions.ambiguous(symbol) if hasattr(snap.definitions, "ambiguous")
+                       else len(snap.definitions[symbol]) > 1):
+            return "ambiguous definition"
+    for row in rows:
+        if any(e.startswith(("graph:", "endpoint:", "shared:")) for e in row.get("evidence", [])):
+            return None
+    return "missing dependency evidence"
+
+
 def evidence(snap, task_id, functional, mode, config, *, lookup=False):
     """Advisory results only. Mandatory semantic checks always run independently."""
+    if not getattr(snap, "deferred", None):
+        return _packet(snap, task_id, functional, mode, config, lookup)
+    import providers
+    # Multiple tasks may reuse one open snapshot. Never use an earlier task's
+    # optional graph to decide whether the next task needs that graph.
+    snap.provider = snap.edges = snap.local_provider
+    snap.epoch = snap.local_provider.revision
+    base, hit = _packet(snap, task_id, functional, mode, config, lookup)
+    if base is None:
+        return None, False
+    reason = _gap(snap, base["rows"])
+    if not reason:
+        return dict(base, activation="skipped"), hit
+    providers.attach(snap, snap.provider_root, [*snap.eager, *snap.deferred])
+    if not (set(snap.provider.indexes) - set(snap.local_provider.indexes)):
+        snap.epoch = snap.local_provider.revision
+        snap.provider.revision = snap.epoch
+        return dict(base, activation="unavailable"), hit
+    enriched, reused = _packet(snap, task_id, functional, mode, config, lookup, base)
+    return (dict(enriched, activation=reason) if enriched else None), reused
+
+
+def _packet(snap, task_id, functional, mode, config, lookup, base=None):
     import focus_runtime as runtime
 
     snap.encoder_key = runtime.identity() if mode != "off" else None
@@ -502,7 +555,8 @@ def evidence(snap, task_id, functional, mode, config, *, lookup=False):
     runtime.refresh(snap.encoder_key, index)
     key = _key(
         [
-            "focus-v3",
+            "focus-v4",
+            base["digest"] if base else None,
             snap.epoch,
             task_id,
             functional,
@@ -525,7 +579,13 @@ def evidence(snap, task_id, functional, mode, config, *, lookup=False):
         snap.db.execute("DELETE FROM packets WHERE id=?", (key,))
     if lookup:
         return None, False
-    rows, reason = focus.shortlist(snap, functional, mode)
+    if base is None:
+        rows, reason = focus.shortlist(snap, functional, mode)
+    else:
+        # Keep the verified local ranking and vector results. Resolve only
+        # missing links, without a second lexical scan or embedding pass.
+        rows = focus.extend_references(snap, functional, base["rows"])
+        reason = base["search"]
     data = dict(
         epoch=snap.epoch, rows=rows, search=reason, digest=_key([key, rows, reason])
     )
@@ -585,7 +645,7 @@ def source_view(snap, rows, query, budget, ledger=None, offset=0):
     # from a plain identifier match.
     for row in rows:
         origin = row["file"]
-        for line, label, peer, n, symbol, relation in snap.edges[origin]:
+        for line, label, peer, n, symbol, relation in focus.nearby(snap, origin, row["line"], 6):
             if (
                 abs(line - row["line"]) <= 6
                 and peer in snap.docs

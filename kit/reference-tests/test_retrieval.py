@@ -33,7 +33,8 @@ def test_traverse_only_named_bounded_links(tmp_path):
     file.write_text(json.dumps(graph))
     with retrieval.snapshot(tmp_path, docs.items(), [("",file)]) as snap:
         seeds = [{"file":"front","line":1}]
-        assert {p for p,*_ in focus.trace(snap,seeds,{"order"})} == {"contract","front","handler"}
+        # The inverse edge to the original seed cannot corroborate itself.
+        assert {p for p,*_ in focus.trace(snap,seeds,{"order"})} == {"contract","handler"}
         assert not list(focus.trace(snap,seeds,{"shipping"}))
         assert set(snap.definitions["placeOrder"]) == set(docs)
     file.write_text("{}")

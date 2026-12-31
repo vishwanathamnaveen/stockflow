@@ -213,28 +213,90 @@ def architecture_scope(sources, functional, encoder=None, limit=12, *, rankings=
     return [evidence[p] for p in order() if p in chosen]
 
 
-def trace(snapshot, seeds, terms, depth=2):
-    """Bound graph traversal to corroborated symbols near the selected lines."""
-    from collections import deque
+def nearby(snapshot, path, line, radius=12, budget=64):
+    """Select located, diverse neighbors before reading any destination source."""
     edges = getattr(snapshot, "edges", {})
-    queue = deque((row["file"], row["line"], 0, "") for row in seeds)
-    seen = set()
-    while queue and len(seen) < 64:
-        path, n, step, origin = queue.popleft()
-        if step >= depth or (path, n) in seen:
+    if hasattr(edges, "neighbors"):
+        return edges.neighbors(path, line=line, radius=radius, budget=budget)
+    # Standalone snapshots can expose just a mapping or the local postings.
+    from itertools import islice
+    return list(islice((e for e in edges[path] if abs(e[0] - line) <= radius), budget)) if path in edges else []
+
+
+def trace(snapshot, seeds, terms, depth=2, *, max_files=32, max_edges=512):
+    """Bound both work and results. An immediate return is not new evidence."""
+    from collections import deque
+    queue = deque((row["file"], row["line"], 0, "", None, ()) for row in seeds[:64])
+    seen, delivered, visited_files = set(), set(), set()
+    while queue and len(seen) < 64 and max_edges > 0 and max_files > 0:
+        path, n, step, origin, identity, ancestors = queue.popleft()
+        state = path, n, origin, identity
+        if step >= depth or state in seen:
             continue
-        seen.add((path, n))
-        for line, symbol, peer, target, name, kind in edges[path] if path in edges else ():
-            if peer not in snapshot.docs or abs(line-n) > 12:
+        seen.add(state)
+        for edge in nearby(snapshot, path, n, budget=min(64, max_edges)):
+            max_edges -= 1
+            line, symbol, peer, target, name, kind = edge
+            if peer == path or peer in ancestors or peer not in snapshot.docs:
+                continue
+            other = getattr(edge, "identity", None)
+            if origin and (origin != symbol or (other and identity and identity != other)):
+                continue
+            # Crossing from an exact reference to a typed edge (or back)
+            # requires the same source location, not just a nearby namesake.
+            if origin and not (identity and other) and line != n:
                 continue
             hits = terms.intersection(words(symbol))
-            if not hits or (origin and origin != symbol):
+            # A resolved call can change vocabulary. Allow a continuation
+            # only at its actual target, never via an unrelated reference.
+            if not hits and not (origin and line == n and not kind.endswith("_reference")):
+                continue
+            key = (path, symbol, peer, name, kind, other)
+            if key in delivered or (peer not in visited_files and len(visited_files) >= max_files):
                 continue
             lines = snapshot.docs[peer].splitlines()
             if not 1 <= target <= len(lines) or name not in lines[target-1]:
                 continue
-            yield peer, target, name, min(3, len(hits))/(step+1), kind
-            queue.append((peer, target, step+1, name))
+            delivered.add(key)
+            visited_files.add(peer)
+            yield peer, target, name, max(1, min(3, len(hits)))/(step+1), kind
+            if step + 1 < depth and len(queue) + len(seen) < 64:
+                queue.append((peer, target, step+1, name, other, (*ancestors, path)))
+
+
+def extend_references(snapshot, functional, rows, extra=3):
+    """Corroborate located leads without displacing local evidence or repeating search."""
+    terms = set(words(functional["intent"] + " " + functional["surface"]))
+    known = {r["file"]: {**r, "evidence": list(r.get("evidence", []))} for r in rows}
+    found = {}
+    kinds = [k + "_reference" for k in snapshot.provider.indexes]
+    for row in rows:
+        origin = row["file"]
+        for edge in snapshot.provider.neighbors(origin, kinds=kinds, line=row["line"], radius=6, budget=24):
+            line, label, peer, n, symbol, relation = edge
+            overlap = terms.intersection(words(label))
+            exact = label == row.get("via")
+            if peer == origin or not (exact or (overlap and abs(line - row["line"]) <= 2)):
+                continue
+            key = (peer, edge.identity)
+            score = (1 + len(overlap) + int(exact)) / (1 + abs(line - row["line"]))
+            item = found.setdefault(key, dict(file=peer, line=n, via=symbol, score=0, links=set()))
+            item["links"].add((origin, relation))
+            if score > item["score"]:
+                item.update(score=score, line=n)
+    # Independent origins matter more than repeated mentions in the same file.
+    ranked = sorted(found.values(), key=lambda r: (-len({p for p, _ in r["links"]}),
+                    -r["score"], r["file"], r["line"], r["via"]))
+    for r in ranked:
+        if r["file"] not in known:
+            if len(known) >= len(rows) + extra:
+                continue
+            known[r["file"]] = dict(file=r["file"], line=r["line"], via=r["via"],
+                                    score=round(r["score"], 3), evidence=[])
+        dest = known[r["file"]]
+        dest["evidence"] = sorted(set(dest["evidence"]) |
+                                  {"reference:" + r["via"] + ":" + k for _, k in r["links"]})
+    return list(known.values())
 
 
 def shortlist(snapshot, functional, semantic="auto", encoder_factory=None, limit=8):

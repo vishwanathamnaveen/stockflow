@@ -132,7 +132,16 @@ opening the file.
    the effective workflow is the stricter of it and `workflow.selected`, rule 40.3). Plan status follows rule 40.9:
    `Ready` (nothing pending), `Pending Approval` (assumptions for the human), `Clarify` (blocking unknowns).
 6. **Plan.** Fill `## Decision` and `## Change plan` in `change.md` (`.claude/templates/change-template.md`): steps per file, tests to add
-   first (characterisation tests for uncovered symbols), consumer checks, rollout/migration notes, gates. Then
+   first (characterisation tests for uncovered symbols), consumer checks, rollout/migration notes, gates.
+   When the manifest has `evidence_review`, fill the Evidence review table in the change plan.
+   Keep the generated AC numbers and include one row per required candidate. Cite the exact repository
+   path and a current source line, link the AC numbers with commas, and explain the observed behavior.
+   Classify each file as `edit` for a plan step, `review` for a verified dependency without edits,
+   `excluded` for an unrelated lead (AC may be —), or `unresolved` for a remaining gap.
+   Each criterion and each listed service needs implementation evidence in scope. A test alone
+   cannot establish implementation coverage. Inspect only the missing behavior or boundary. When
+   evidence requires an outside edit, verify the landing point and re-seed before adding it to Steps.
+   Keep unresolved questions visible and the plan pending until they are resolved. Run
    `python tools/context/manifest.py --check-plan <task-id>` (exit 4: a step names a file outside the manifest's
    scope or a missing non-test file, or an acceptance criterion has no step); its `### Plan check` block is what the
    goldfish reviewer starts from (rule 40.16).

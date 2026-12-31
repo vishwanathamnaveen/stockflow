@@ -90,7 +90,10 @@ are instructions you carry out yourself, in this order (a subagent cannot launch
    Cite every passage you rely on as `KB:<source>#<locator>`; passages explain the change, never widen scope or
    change scores, and one that contradicts code or `docs/business-rules.md` is a conflict (rule 40.8).
 5. **Risk + workflow** — risk-workflow-selector (builder escalations rule 40.3; mandatory-gate floors rule 40.5).
-6. **Plan** — fill the Decision and Change plan sections of `change.md` (skill phase 6). Then run
+6. **Plan** — fill the Decision and Change plan sections of `change.md` (skill phase 6).
+   For refined stories, use the generated list of required evidence to fill the Evidence review table
+   per skill phase 6. Review outside leads without adding them to approved scope. Resolve missing
+   dependency coverage through targeted source checks and confirmed seeds. Run
    `python tools/context/manifest.py --check-plan <task-id>`: it writes `### Plan check` under `## Goldfish review`.
    Exit 4 → correct the plan (a file outside scope goes through a `--seed` run, never by hand) and run it again; a
    problem you cannot correct stays in the block and goes into `### Unknowns resolved / deferred`. Read
