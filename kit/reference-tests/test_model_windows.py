@@ -44,3 +44,41 @@ def test_license_boilerplate_stays_out_of_summary():
     assert not enrich_graph.summary_doc("Licensed to the Apache Software Foundation (ASF) under one or more")
     assert enrich_graph.summary_doc("Copyright 2024\n\nRead pending orders") == "Read pending orders"
     assert enrich_graph.summary_doc("License renewal checks") == "License renewal checks"
+
+
+@pytest.mark.parametrize("available,requested,active", [(8, None, 4), (2, None, 2), (8, 6, 6)])
+def test_cpu_build_threads_restore_after_failure(monkeypatch, available, requested, active):
+    import sys
+    from types import SimpleNamespace
+    from embedding_batches import build_threads
+    changes = [available]
+    runtime = SimpleNamespace(get_num_threads=lambda: changes[-1], set_num_threads=changes.append)
+    monkeypatch.setitem(sys.modules, "torch", runtime)
+    with pytest.raises(InterruptedError):
+        with build_threads("cpu", requested) as threads:
+            assert changes[-1] == active == threads
+            raise InterruptedError()
+    assert changes[-1] == available
+    with build_threads("accelerator", requested) as threads:
+        assert threads is None and changes[-1] == available
+
+
+@pytest.mark.parametrize("value", [0, True, 257, 1.5, "4"])
+def test_invalid_thread_limit(value):
+    from embedding_batches import build_threads
+    with pytest.raises(ValueError, match="cpu_threads"):
+        with build_threads("cpu", value):
+            pytest.fail("invalid value accepted")
+
+
+def test_window_progress_counts_unique_and_resumed(tmp_path, capsys):
+    from embedding_batches import Batches
+    for resumed in (0, 3):
+        batches = Batches(tmp_path, "profile", 2, resume=True)
+        batches.progress = True
+        vectors, count = si.encode_texts(Encoder(), ["a", "b", "!", "a"], batches=batches)
+        log = capsys.readouterr().err
+        assert len(vectors) == count == 4
+        assert "3 unique windows, duplicates 1" in log
+        assert f"Semantic windows 3/3 ({resumed} resumed" in log
+        assert batches.encoded == 3 - resumed

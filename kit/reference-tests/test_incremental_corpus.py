@@ -348,3 +348,13 @@ def test_owner_change_only_updates_service_profile(synthetic, monkeypatch):
     result = si.build()
     assert result["groups_regenerated"] == result["embedded_now"] == 1
     assert "Owner reviewer" in (si.INDEX_DIR / "docs.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("field", ["dim", "documents"])
+def test_damaged_shape_is_repaired_without_reembedding(synthetic, field):
+    original = si.build()
+    (si.INDEX_DIR / "meta.json").write_text(json.dumps({**original, field: original[field] + 1}))
+    assert si.freshness() == {"state": "stale", "damaged": "meta.json"}
+    repaired = si.build()
+    assert repaired[field] == original[field] and repaired["embedded_now"] == 0
+    assert si.freshness()["state"] == "fresh"

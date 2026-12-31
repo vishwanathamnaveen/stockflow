@@ -522,6 +522,20 @@ def _cache_trusted(meta: dict, docs_bytes: bytes, vec_bytes: bytes) -> bool:
     return meta.get("docs_sha") == _sha(docs_bytes) and meta.get("vectors_sha") == _sha(vec_bytes)
 
 
+def _shape_matches(meta, stream):
+    """Read only the header of the two-dimensional float32 array written by build."""
+    from numpy.lib import format as npy
+    try:
+        if npy.read_magic(stream) != (1, 0):
+            return False
+        shape, _, dtype = npy.read_array_header_1_0(stream)
+        expected = meta.get("documents"), meta.get("dim")
+        return (shape == expected and all(type(n) is int and n > 0 for n in expected)
+                and dtype == "float32")
+    except (ValueError, EOFError, OSError):
+        return False
+
+
 def freshness() -> dict:
     """Compare the corpus that would be built now with the indexed one (ids + text hashes, and separately the
     metadata hashes: a symbol that moved keeps its text but not its file/line); no model needed."""
@@ -533,6 +547,9 @@ def freshness() -> dict:
         return {"state": "stale", "damaged": "meta.json"}
     if damage := cache_damage(meta, INDEX_DIR, "docs.jsonl", "docs_sha"):
         return {"state": "stale", "damaged": damage}
+    with (INDEX_DIR / "vectors.npy").open("rb") as stream:
+        if not _shape_matches(meta, stream):
+            return {"state": "stale", "damaged": "meta.json"}
     docs = corpus()
     prior = docs.records(meta.get("docs_sha")) if isinstance(docs, Corpus) else None
     if prior is None:
@@ -560,13 +577,15 @@ def freshness() -> dict:
     return out
 
 
-def build(full: bool = False) -> dict:
+def build(full: bool = False, *, progress=False) -> dict:
     """Incremental: vectors of documents whose text is unchanged are reused (vectors.npy + docs.jsonl hashes);
     only new/changed documents are embedded, and the model is not loaded at all when nothing changed. Documents
     whose source disappeared are dropped by enumerating only live inputs when assembling the corpus."""
     import io
 
     cfg = settings()
+    if progress:
+        print("  Checking source state and assembling semantic documents", file=sys.stderr, flush=True)
     # A process hosting multiple builds must not bind freshly changed symbols
     # against an earlier revision's in-process AST cache.
     if hasattr(symbol_index, "cache_clear"):
@@ -601,7 +620,7 @@ def build(full: bool = False) -> dict:
             # Stable row order and verified bytes permit metadata-only publication.
             # Rebuild on reordered rows, a damaged index, or changed text.
             reuse_index = (len(docs) == len(old_docs) == old_meta.get("documents")
-                           and type(old_meta.get("dim")) is int and old_meta["dim"] > 0
+                           and _shape_matches(old_meta, io.BytesIO(vec_bytes))
                            and all(a["hash"] == b.get("hash") for a, b in zip(docs, old_docs))
                            and (INDEX_DIR / "index.faiss").is_file()
                            and _file_sha(INDEX_DIR / "index.faiss") == old_meta.get("index_sha"))
@@ -615,7 +634,7 @@ def build(full: bool = False) -> dict:
         raise SystemExit("semantic index: nothing to index (no services, code graphs or documents found). Check that "
                          "config/services.yaml lists the app's services with their real paths, then rerun refresh.py; "
                          "for an unusual layout run /setup-context (docs/LAYOUT-RECIPES.md)")
-    from embedding_batches import Batches
+    from embedding_batches import Batches, build_threads
     todo = [] if reuse_index else list({d["hash"]: d for d in docs if d["hash"] not in cached}.values())
     batch_size = cfg.get("batch_size", 32)
     if type(batch_size) != int or not 1 <= batch_size <= 1024:
@@ -626,12 +645,20 @@ def build(full: bool = False) -> dict:
         import numpy as np
     encoder = None
     if todo:
+        if progress:
+            print(f"  Loading encoder for {len(todo)}/{len(docs)} documents on {device}", file=sys.stderr, flush=True)
         encoder = model(cfg["model"]) if device == "cpu" else model(cfg["model"], device=device)
     profile = checked_profile(cfg["model"], profile, reused=reuse_index or bool(cached))
     batches = Batches(INDEX_DIR, [cfg["model"], profile, EMBED_VERSION, device, batch_size],
                       cfg.get("checkpoint_windows", 128), resume=not full)
+    threads = None
     if todo:
-        fresh, _ = encode_texts(encoder, [d["text"] for d in todo], batch_size=batch_size, batches=batches)
+        batches.progress = progress
+        with build_threads(device, cfg.get("cpu_threads")) as threads:
+            if progress:
+                detail = f", {threads} CPU threads" if threads else ""
+                print(f"  Preparing windows (batch {batch_size}{detail})", file=sys.stderr, flush=True)
+            fresh, _ = encode_texts(encoder, [d["text"] for d in todo], batch_size=batch_size, batches=batches)
         for d, vec in zip(todo, fresh):
             cached[d["hash"]] = np.asarray(vec, dtype="float32")
     if encoder_profile(cfg["model"]) != profile:
@@ -643,6 +670,8 @@ def build(full: bool = False) -> dict:
         if _sha(docs_bytes) != old_meta["docs_sha"]:
             write_atomic(docs_path, docs_bytes)
     else:
+        if progress:
+            print(f"  Writing FAISS index for {len(docs)} documents", file=sys.stderr, flush=True)
         vectors = np.asarray([cached[d["hash"]] for d in docs], dtype="float32")
         dimension = int(vectors.shape[1])
         index = faiss.IndexFlatIP(dimension)
@@ -660,7 +689,7 @@ def build(full: bool = False) -> dict:
             "embed_version": EMBED_VERSION, "dim": dimension, "documents": len(docs),
             "embedded_now": len(todo), "windows_encoded": batches.encoded, "windows_resumed": batches.resumed,
             "duplicate_windows": batches.duplicates, "reused": len(docs) - len(todo), "build_device": device,
-            "removed": len(old_ids - {d["id"] for d in docs}),
+            "cpu_threads": threads, "removed": len(old_ids - {d["id"] for d in docs}),
             "by_type": dict(Counter(d["type"] for d in docs)), "commit": head_commit(), **state,
             "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "docs_sha": _sha(docs_bytes), "vectors_sha": _sha(vec_bytes), "index_sha": index_sha, "index_reused": reuse_index}
@@ -994,7 +1023,7 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if args.cmd == "build":
-        meta = build(full=args.full)
+        meta = build(full=args.full, progress=True)
         print(f"semantic index: {meta['documents']} docs ({meta['embedded_now']} embedded, {meta['reused']} reused, "
               f"{meta['removed']} removed) "
               f"{meta['by_type']} model={meta['model']} dim={meta['dim']} -> {rel(INDEX_DIR)}/")

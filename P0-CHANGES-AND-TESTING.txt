@@ -857,3 +857,80 @@ reasoning tokens are subsets. A null subset is unknown. Confirm the case
 labels and coverage independently. Synthetic receipts test the arithmetic
 only. Until completed real sessions are available, leave actual savings
 unmeasured. Keep the separate cost and release controls in section 12.
+
+14.4 Cold graph and semantic builds
+
+Measure one checkout revision and one cached model revision on the same
+machine. Use disposable checkouts with the same line endings, configuration,
+coverage inputs and locked packages. Keep hardware and power policy fixed.
+Do not compare a Windows wall clock with a Linux measurement. A cached
+model removes network time. A cold index starts without vectors, graph
+outputs or resumable checkpoints.
+
+For an ordinary application refresh run these from its installed root.
+
+  python tools/context/refresh.py --stale
+  python tools/context/refresh.py --check --analysis
+
+For a developer timing trial use a separate disposable copy per arm.
+Keep other writers out. Run the service graph, then time graph extraction,
+enrichment and naming separately. For an enrichment-only comparison copy
+the same unmodified extraction outputs into each disposable checkout.
+Run the following against those raw graphs, with ordinary buffered output.
+
+  python tools/context/enrich_graph.py
+
+Record time to first line, first completed graph and final exit. Indexing
+reports the first module, every tenth and the last. The CLI announces each
+target, prints updates at 5,000-node intervals for large targets and flushes
+after each write. Compare every node, link and enrichment stamp, ignoring
+only the generated enriched_at timestamp. Keep graph-specific rationale.
+Name communities only after comparing the two sets of graphs.
+
+To profile CPU encoding, use the updated kit directory and two trusted,
+installed application checkouts with equivalent enriched graphs. Activate
+the same locked environment as above. Warm its approved model cache once.
+
+  python audit/cold_trial.py ../app-before --sample 128
+  python audit/cold_trial.py ../app-after  --sample 128
+
+The trial enumerates the full corpus and samples equally spaced document
+positions from zero. It runs the installed builder in a fresh temporary
+index. Compare the application commit, model revision, corpus and sample
+hashes, document and window counts, vectors_sha and index_sha. Reject a
+comparison that resumed any windows. Time includes a fresh process's
+model load inside build, corpus assembly, sample encoding and publication
+to temporary storage. Encoding time includes tokenization and pooling.
+The workbook trial started both processes with OMP_NUM_THREADS and
+MKL_NUM_THREADS set to 8. OPENBLAS_NUM_THREADS was 1. Record the observed
+Torch threads. The new default caps CPU encoding at four, keeps smaller
+pools and restores the original value. Override only after a local trial
+using brownfield.semantic.cpu_threads. Never extrapolate a sample to a
+full cold run. For the full index in the disposable checkout run
+
+  python tools/context/semantic_index.py build --full
+  python tools/context/semantic_index.py build
+
+Confirm the model, CPU setting, unique windows, completed and resumed
+counts. A clean repeat should embed zero documents. Check corrupted
+dimensions and file checksums before accepting index reuse. A failed
+metadata check must recover from verified vectors or rebuild.
+
+14.5 Observed changes in this follow-up
+
+  Metric                                         Before       After
+  Linux reference cases passed                   458          533
+  Explicit service, modules scored (40 total)     40           0
+  File-name check, content hashes (41 files)      41           0
+  Service choices correct, regression set         8/12         12/12
+  Two command files, UTF-8 bytes                  17,490       8,314
+  Actual agent token and time savings             unknown      unknown
+
+On the original Windows host the recorded graph time changed from 2,534
+seconds to 2,516 seconds before this follow-up. Enrichment alone took
+about 28 minutes. The second semantic build was incomplete. In the Linux
+replay of this follow-up, all 119 graph targets extracted successfully.
+The new enrichment process emitted progress at 0.31 seconds and finished
+in 24.84 seconds with 15,460 enriched overall nodes. These numbers cover
+different operating systems. See RC4 and P0 in the workbook for the
+matched Linux measurements, native suite results and limitations.

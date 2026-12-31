@@ -23,6 +23,13 @@ The release addresses failures seen when the same kit runs on machines with diff
 | P0-5 | Product questions and repeated instructions consumed builder time. | `workflow.py` checks pending intake before dispatch. Commands reuse confirmed evidence. Reviewers receive fresh contexts. See `test_dispatch_preflight.py`. |
 | P0-6 | Byte estimates and overlapping call logs could misstate savings. | `benchmark.py compare` pairs private provider receipts and host timing. `audit/routing_trial.py` measures service selection separately. See section 14 of the testing guide. |
 
+### Cold builds and native search
+
+- The full rollout at `64b0005` exposed a Windows newline failure and an Apple silicon abort during search. The test changes in `89c0619` fixed Windows. Torch-first imports alone still left the Apple search failure. At `103d511`, both the semantic and knowledge searches use FAISS's single-query inner-product routine on Apple silicon. This avoids the failing parallel region and preserves every row, including the tie order. Setup now adds vectors and checks a real query. See `test_flat_search.py`.
+- `enrich_graph.py` indexes service prefixes and events once per batch. Matching service and overall nodes reuse facts from the same parsed symbol. The cache holds at most 16,384 symbols and ends with the batch. Each graph keeps its own rationale, source identity and links. The CLI flushes progress while parsing, mapping and writing. See `test_batch_facts.py`.
+- The measured CPU encoder spent more time with eight threads than four on a local tuning sample. `embedding_batches.py` caps the existing Torch pool at four during CPU builds unless configured otherwise, then restores it even on failure. Checkpoint progress reports completed and resumed windows. `semantic_index.py` also checks vector shape before reusing an intact index. The tests cover thread restoration, recovery, corrupt metadata and complete window coverage. No text, model, dimensionality or pooling policy changed.
+- `audit/cold_trial.py` measures a repeatable sample in a temporary index. It reports separate corpus and encoding times and content digests. The P0 sheet distinguishes that sample from the Windows observations and from the complete Linux enrichment run.
+
 ### Installation and recovery
 
 | Problem | Change | How to check |

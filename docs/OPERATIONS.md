@@ -34,7 +34,13 @@ For disjoint targets set `BROWNFIELD_GRAPH_JOBS` to 1 through 4 or pass
 effective count. Read the printed count and measure each runner. Overlapping
 targets still run in separate passes. Keep `brownfield.semantic.batch_size` at 32,
 `checkpoint_windows` at 128 and `build_device` at `cpu` for the reference run.
-Increase one setting at a time and check memory, recovery and ranking. Source
+For CPU builds the encoder uses up to four of the existing Torch threads.
+Set `brownfield.semantic.cpu_threads` to a positive integer up to 256 to override
+the cap on a measured runner. Test one setting at a time and check memory,
+recovery and ranking. The original thread count returns after encoding.
+Progress reports symbol indexing, graph writes and completed or resumed
+semantic windows. A single large checkpoint can still take several minutes.
+Source
 verification falls back to full reads when Windows change metadata is unavailable.
 Strict verification always uses content. A baseline restore still requires identical
 source bytes, so match checkout line endings across the publishing and receiving hosts.

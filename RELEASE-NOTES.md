@@ -12,6 +12,8 @@ RC4 extends the supervised pilot with native rollout checks for Windows, macOS a
 - **Toolchain** — Preserve spaces and Unicode characters in local model and certificate paths. Check the Windows fallback environment path using UTF-16 units. Allow a wheelhouse beneath a directory alias while still rejecting linked bundles or files.
 - **Test reports** — Resolve report globs relative to the actual service folder, including names with square brackets. Keep arguments intact when converting the Windows executable path. Match Windows drive paths and equivalent Unicode spellings of coverage paths. Review any unmatched or ambiguous reports before accepting coverage.
 - **Release checks** — The existing upgrade and recovery drill now runs automatically for six pinned predecessors through the initial RC4 pilot. The test requires a full clone. A restore that encounters a conflicting edit must stop for that specific reason.
+- **Cold builds** — Service and overall graphs reuse symbol facts within one refresh. CPU encoding limits thread contention and reports checkpoint progress. Use section 14.4 for a matched application comparison.
+- **Search on Apple silicon** — Setup now verifies a query against the local FAISS index. Both search paths use a single-query kernel on this host.
 
 ## Rollout scope
 

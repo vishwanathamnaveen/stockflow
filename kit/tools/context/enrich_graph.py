@@ -27,6 +27,7 @@ import hashlib
 import json
 import re
 import sys
+from collections import defaultdict
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -34,11 +35,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (COMMON, CONTEXT_ENGINE_VERSION, GRAPHS, ROOT, Symbol, build_config, build_config_hash,  # noqa: E402
                     business_rule_files, business_rule_id_pattern, code_targets, data_digest, handler_topics,
-                    head_commit, in_service, load_json, registry, rel, route_of, service_dir, service_prefix,
+                    load_json, registry, rel, route_of, service_dir, service_prefix,
                     language_of, inspection, once_per_inspection, service_excludes, source_files, source_hashes, source_state,
                     symbol_index, write_atomic)
 
 BODY_CHARS = 700
+FACT_LIMIT = 16_384   # only a batch with both service and overall graphs needs this cache
+PROGRESS_NODES = 5_000
 
 
 def words(identifier: str) -> str:
@@ -100,6 +103,7 @@ def _source(sym: Symbol) -> str:
     return "\n".join(_lines(text)[sym.start - 1:sym.end])
 
 
+@once_per_inspection
 def _coverage(service: str) -> dict:
     path = ROOT / "var" / "quality" / f"{service}-coverage.json"
     if not path.exists():
@@ -119,6 +123,20 @@ def _sorted_contexts(data):
 LOCAL_INPUTS = {"coverage"}   # built from git-ignored files: verifiable on the machine that ran the tests, not in CI
 
 
+@once_per_inspection
+def _publications():
+    """Keep duplicate (target, symbol) pairs for freshness, unique topics for node facts."""
+    path = GRAPHS / "service-graph.json"
+    inputs, topics = defaultdict(list), defaultdict(set)
+    for edge in load_json(path)["edges"] if path.exists() else ():
+        if edge["type"] == "publishes" and edge.get("symbol"):
+            service, label, target = edge["source"], edge["symbol"], edge["target"]
+            inputs[service].append((target, label))
+            topics[service, label].add(target[6:])
+    return ({s: sorted(rows) for s, rows in inputs.items()},
+            {k: sorted(names) for k, names in topics.items()})
+
+
 def enrichment_inputs(service: str, *, include_local: bool = True) -> dict[str, str | None]:
     """Digests of the non-code inputs whose facts enrichment copies onto nodes. A reworded business rule or a new
     coverage run changes node facts (and embedding text) without touching any .py file."""
@@ -132,10 +150,7 @@ def enrichment_inputs(service: str, *, include_local: bool = True) -> dict[str, 
         # Without rules no fact below depends on a parsed symbol. Keep the
         # existing adapter format stamp without parsing entire codebases.
         languages = {language_of(p) for p in source_files(service_dir(service), exclude=service_excludes(service))}
-    sg_path = GRAPHS / "service-graph.json"
-    edges = load_json(sg_path)["edges"] if sg_path.exists() else []
-    publishes = sorted((e["target"], e["symbol"]) for e in edges
-                       if e["type"] == "publishes" and e["source"] == service and e.get("symbol"))
+    publishes = _publications()[0].get(service, [])
     out = {"business_rules": data_digest(rules), "publishes": data_digest(publishes), "summary_format": "2"}
     if "python" in languages:
         out["python_nested_classes"] = "1"
@@ -157,14 +172,13 @@ def summary_doc(text: str) -> str:
 
 def enrich_symbol(sym: Symbol, ctx: dict) -> dict:
     route = route_of(sym)
-    publishes = sorted({e["target"][6:] for e in ctx["edges"]
-                        if e["type"] == "publishes" and e["source"] == sym.service and e.get("symbol") == sym.label()})
-    handles = sorted(t for t, h in ctx["handlers"].get(sym.service, {}).items() if h == sym.qualname)
+    publishes = ctx["publishes"].get((sym.service, sym.label()), []) if ctx["publishes"] else []
+    handles = ctx["handlers"].get((sym.service, sym.qualname), [])
     rules = rules_for(sym, ctx["rules"], ctx["module_docs"].get(sym.file, ""))
     tests, coverage = [], None
     cov = ctx["coverage"].get(sym.service, {})
-    base = service_prefix(sym.service)
-    data = cov.get(sym.file[len(base):]) if sym.file.startswith(base) else None
+    base = service_prefix(sym.service) if cov else ""
+    data = cov.get(sym.file[len(base):]) if cov and sym.file.startswith(base) else None
     if data:
         ids = set()
         for line, ctxs in data.get("contexts", {}).items():
@@ -208,14 +222,40 @@ def enrich_symbol(sym: Symbol, ctx: dict) -> dict:
     }
 
 
+@once_per_inspection
+def _prefixes():
+    # Preserve registry order for nested paths. A root target is the last fallback.
+    pairs = [(service_prefix(name), name) for name in registry()]
+    root = next((name for prefix, name in pairs if not prefix), None)
+    prefixes = [(prefix, name) for prefix, name in pairs if prefix]
+    if COMMON is not None:
+        prefixes.append((rel(COMMON) + "/", "common"))
+    return prefixes, root
+
+
+@once_per_inspection
 def _service_of(path: str) -> str | None:
-    for service in registry():
-        if service_prefix(service) and in_service(path, service):
+    prefixes, root = _prefixes()
+    for prefix, service in prefixes:
+        if path.startswith(prefix):
             return service
-    if COMMON is not None and path.startswith(rel(COMMON) + "/"):
-        return "common"
-    root_level = [s for s in registry() if not service_prefix(s)]
-    return root_level[0] if root_level else None
+    return root
+
+
+def _facts(sym: Symbol, ctx: dict) -> dict:
+    # The same indexed symbol can occur in both the service and overall graphs.
+    # Identity distinguishes overloads even on the same line. Retaining the
+    # object prevents ID reuse if a service leaves the symbol index LRU.
+    cache = ctx.get("facts")
+    if cache is None:
+        return enrich_symbol(sym, ctx)
+    key = id(sym)
+    if key in cache:
+        return cache[key][1]
+    facts = enrich_symbol(sym, ctx)
+    if len(cache) < FACT_LIMIT:
+        cache[key] = (sym, facts)
+    return facts
 
 
 def enrich(target: str, ctx: dict) -> dict:
@@ -228,8 +268,11 @@ def enrich(target: str, ctx: dict) -> dict:
     for link in graph["links"]:
         if link["relation"] == "rationale_for" and link["source"] in by_id:
             rationale[link["target"]] = by_id[link["source"]]["label"]
-    enriched = matched = 0
-    for node in graph["nodes"]:
+    enriched = 0
+    total = len(graph["nodes"])
+    for pos, node in enumerate(graph["nodes"], 1):
+        if ctx.get("progress") and pos % PROGRESS_NODES == 0:
+            print(f"  {target}  mapping node {pos}/{total}", flush=True)
         if node.get("file_type") != "code" or not node.get("source_file"):
             continue
         file = f"{base}{node['source_file']}".replace("\\", "/")
@@ -244,15 +287,14 @@ def enrich(target: str, ctx: dict) -> dict:
                 node["kind"] = "module"
                 node["service"] = service
             continue
-        matched += 1
-        node.update(enrich_symbol(sym, ctx))
+        node.update(_facts(sym, ctx))
         if not node["docstring"] and node["id"] in rationale:
             node["docstring"] = rationale[node["id"]]
         enriched += 1
     graph["graph"] = graph.get("graph") or {}
     stamp = {
-        "version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(), "build_config": build_config(),
-        "tool": "tools/context/enrich_graph.py", "commit": head_commit(), **ctx["source_state"],
+        "version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(), "build_config": ctx["build_config"],
+        "tool": "tools/context/enrich_graph.py", "commit": ctx["source_state"]["base_commit"], **ctx["source_state"],
         "enriched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "nodes_enriched": enriched,
         "fields": ["qualname", "kind", "language", "service", "signature", "docstring", "decorators", "bases", "fields",
                    "start_line", "end_line", "route", "publishes", "handles", "business_rules", "tests",
@@ -262,20 +304,29 @@ def enrich(target: str, ctx: dict) -> dict:
         stamp["source_hashes"] = source_hashes(graph_dir)
         stamp["inputs"] = enrichment_inputs(target)
     graph["graph"]["context_enrichment"] = stamp
+    if ctx.get("progress") and total >= PROGRESS_NODES:
+        print(f"  {target}  writing {total} nodes", flush=True)
     write_atomic(path, json.dumps(graph, separators=(",", ":")))
     code_nodes = sum(1 for n in graph["nodes"] if n.get("file_type") == "code")
     return {"target": target, "code_nodes": code_nodes, "enriched": enriched}
 
 
-def context() -> dict:
-    sg_path = GRAPHS / "service-graph.json"
-    edges = load_json(sg_path)["edges"] if sg_path.exists() else []
+def context(*, progress=False, reuse=False) -> dict:
     services = code_targets()
     module_docs = {}
-    for service in services:
+    handlers = defaultdict(list)
+    for pos, service in enumerate(services, 1):
+        if progress and (pos == 1 or pos % 10 == 0 or pos == len(services)):
+            print(f"  Indexing symbols {pos}/{len(services)} ({service})", flush=True)
         module_docs.update(symbol_index(service).module_docs)
-    return {"edges": edges, "rules": business_rules(), "module_docs": module_docs,
-            "handlers": {s: handler_topics(s) for s in registry()},
+        if service in registry():
+            for topic, handler in handler_topics(service).items():
+                handlers[service, handler].append(topic)
+    if progress:
+        print("  Reading event, coverage and source inputs", flush=True)
+    return {"publishes": _publications()[1], "rules": business_rules(), "module_docs": module_docs,
+            "handlers": {k: sorted(v) for k, v in handlers.items()}, "build_config": build_config(),
+            "progress": progress, "facts": {} if reuse else None,
             "coverage": {s: _coverage(s) for s in services}, "source_state": source_state()}
 
 
@@ -286,9 +337,10 @@ def main() -> int:
     args = parser.parse_args()
     separate = not any(service_dir(t) is not None and service_dir(t).resolve() == ROOT.resolve() for t in code_targets())
     targets = args.targets or code_targets() + (["overall"] if separate else [])
-    ctx = context()
+    symbol_index.cache_clear()
+    ctx = context(progress=True, reuse=separate and "overall" in targets and len(targets) > 1)
     failed = False
-    for target in targets:
+    for pos, target in enumerate(targets, 1):
         if target == "overall" and not separate:
             continue                       # a service at the repo root: its graph is the overall graph
         graph_dir = ROOT if target == "overall" else (COMMON if target == "common" else service_dir(target))
@@ -296,6 +348,7 @@ def main() -> int:
             print(f"  FAIL  {target:<13} no graphify-out/graph.json", flush=True)
             failed = True
             continue
+        print(f"  Enriching graph {pos}/{len(targets)} ({target})", flush=True)
         result = enrich(target, ctx)
         print(f"  OK    {target:<13} enriched {result['enriched']}/{result['code_nodes']} code nodes", flush=True)
     return int(failed)

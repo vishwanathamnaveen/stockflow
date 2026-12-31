@@ -3,10 +3,34 @@ from __future__ import annotations
 
 import hashlib
 import io
+import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from common import write_atomic
 from semantic_corpus import fingerprint
+
+
+@contextmanager
+def build_threads(device, requested=None):
+    """Limit intra-op CPU parallelism for a blocking build, never for queries."""
+    if requested is not None and (type(requested) is not int or not 1 <= requested <= 256):
+        raise ValueError("semantic.cpu_threads must be between 1 and 256")
+    # A real Torch encoder already loaded its runtime. Leave other backends alone.
+    torch = sys.modules.get("torch")
+    if device != "cpu" or torch is None:
+        yield None
+        return
+    original = torch.get_num_threads()
+    threads = requested or min(4, original)
+    if threads != original:
+        torch.set_num_threads(threads)
+    try:
+        yield threads
+    finally:
+        if threads != original:
+            torch.set_num_threads(original)
 
 
 class Batches:
@@ -18,6 +42,7 @@ class Batches:
         self.size = size
         self.resume = resume
         self.encoded = self.resumed = self.duplicates = self.tokens = 0
+        self.progress = False
 
     def _read(self, path, count):
         import numpy as np
@@ -44,6 +69,9 @@ class Batches:
         # Bound padding within a batch, then scatter to original document order for pooling.
         order = sorted(unique, key=lambda key: lengths[unique[key]])
         cache = {}
+        started = last = time.monotonic()
+        if self.progress:
+            print(f"  Encoding {len(order)} unique windows, duplicates {self.duplicates}", file=sys.stderr, flush=True)
         for start in range(0, len(order), self.size):
             group = order[start:start + self.size]
             path = self.folder / (fingerprint([self.profile, group]) + ".batch")
@@ -63,6 +91,13 @@ class Batches:
             else:
                 self.resumed += len(group)
             cache.update(zip(group, vec))
+            if self.progress:
+                now = time.monotonic()
+                done = self.encoded + self.resumed
+                if start == 0 or done == len(order) or now - last >= 10:
+                    print(f"  Semantic windows {done}/{len(order)} ({self.resumed} resumed, {now-started:.1f}s)",
+                          file=sys.stderr, flush=True)
+                    last = now
         return [cache[k] for k in keys]
 
     def clear(self):
