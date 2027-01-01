@@ -138,8 +138,76 @@ def steps_for(graphify: str, name: str, *, update: bool, label: bool, backend: s
     return steps, set(range(first_optional, len(steps)))
 
 
+def _validate_clean(previous, current, old_files, new_files):
+    """A fresh native extraction must explain each lost source or symbol.
+
+    Graphify update can retain two separate dependency nodes after reversing an
+    edit that formerly split one shared dependency. Preserve only provable merges.
+    """
+    if not current.get("nodes") or not new_files:
+        raise ValueError("empty native extraction")
+    if previous.get("hyperedges") or any(e.get("_origin") != "ast" for e in previous["links"]):
+        raise ValueError("graph contains non-AST relationships")
+    ids = {n["id"] for n in current["nodes"]}
+    if len(ids) != len(current["nodes"]) or any(
+            e["source"] not in ids or e["target"] not in ids for e in current["links"]):
+        raise ValueError("duplicate identities or dangling relationships")
+    identities = {(n.get("label"), n.get("file_type"), n.get("_origin")) for n in current["nodes"]}
+    for node in previous["nodes"]:
+        if node.get("_origin") != "ast":
+            if node.get("external") and not node.get("source_file") and not node.get("_origin"):
+                continue  # Graphify regenerates external import stubs from the current links
+            raise ValueError("graph contains non-AST nodes")
+        if node["id"] in ids:
+            continue
+        source = (node.get("source_file") or "").replace("\\", "/")
+        if source in old_files and (source not in new_files or
+                                    old_files[source]["ast_hash"] != new_files[source]["ast_hash"]):
+            continue
+        if (node.get("label"), node.get("file_type"), "ast") not in identities:
+            raise ValueError(f"unexplained symbol loss in unchanged source {source}")
+
+
+def _clean_extract(cmd, directory, env, policy):
+    """Recompute provider-only changes from source without merging a previous AST.
+
+    Never override the native shrink guard. Preserve protected labels separately,
+    reject semantic layers, and check provenance before publishing the new graph.
+    """
+    from graphify.export import backup_if_protected
+    from common import load_json, write_atomic
+    out = directory / "graphify-out"
+    if (out / ".graphify_semantic_marker").exists():
+        raise ValueError("semantic layer requires a reviewed rebuild")
+    previous = load_json(out / "graph.json")
+    if (previous.get("graph", {}).get("context_enrichment") or {}).get("tool") != "tools/context/enrich_graph.py":
+        raise ValueError("cannot verify graph ownership")
+    with tempfile.TemporaryDirectory(prefix="graph-extract-") as tmp:
+        result = subprocess.run([*cmd, "--out", tmp], cwd=directory, env=env, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace")
+        if result.returncode:
+            return result
+        stage = Path(tmp) / "graphify-out"
+        if not (stage / ".graphify_root").exists() or Path((stage / ".graphify_root").read_text(
+                encoding="utf-8").strip()).resolve() != directory.resolve():
+            raise ValueError("wrong extraction root")
+        def manifest(folder):
+            return {k.replace("\\", "/"): v for k, v in load_json(folder / "manifest.json").items()}
+        old_files, new_files = manifest(out), manifest(stage)
+        for name in old_files.keys() - new_files.keys():
+            if not policy and (directory / name).exists():
+                raise ValueError(f"file unexpectedly excluded: {name}")
+        _validate_clean(previous, load_json(stage / "graph.json"), old_files, new_files)
+        backup_if_protected(out)
+        for name in (".graphify_root", ".graphify_build.json", ".graphify_analysis.json",
+                     ".graphify_partition_cache.json", "manifest.json", "graph.json"):
+            if (stage / name).is_file():
+                write_atomic(out / name, (stage / name).read_bytes())
+        return result
+
+
 def build(graphify: str, name: str, directory: Path, label: bool, backend: str, full: bool,
-          *, phase="all", serial_native=False) -> bool:
+          *, phase="all", serial_native=False, reconcile=False, policy=False) -> bool:
     if not directory.is_dir():
         print(f"  FAIL  {name:<13} missing target {directory}. Check config/services.yaml")
         return False
@@ -163,7 +231,7 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
                   "config/communities.yaml before removing the old labels and retrying.")
             return False
         backup = graph_state.backup_candidate(directory / "graphify-out", graph)
-        update = incremental(directory, full or label, graph)
+        update = incremental(directory, full or label or reconcile, graph)
         del graph
     skipped_sql = sql_files_without_grammar(directory)
     if skipped_sql:
@@ -178,8 +246,16 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
             continue
         if cmd[1:3] == ["export", "wiki"]:   # graphify adds articles but never removes them: start from empty
             shutil.rmtree(directory / "graphify-out" / "wiki", ignore_errors=True)
-        result = subprocess.run(cmd, cwd=directory, env=env, capture_output=True, text=True, encoding="utf-8",
-                                errors="replace")
+        if reconcile and cmd[1] == "extract":
+            print(f"  {name}: validating clean provider extraction", flush=True)
+            try:
+                result = _clean_extract(cmd, directory, env, policy)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                print(f"  FAIL {name}: {exc}", flush=True)
+                return False
+        else:
+            result = subprocess.run(cmd, cwd=directory, env=env, capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace")
         if result.returncode != 0 and i in optional:
             print(f"  warn  {name:<13} {' '.join(cmd[1:3])} failed (graph and names are written)\n"
                   f"{result.stdout}{result.stderr}")
@@ -320,6 +396,7 @@ def build_selected(args, scratch):
         requested.update(set(check.get("native_changed", ())) & set(available))
         extra.difference_update(requested)
     force_native = bool(check and check.get("full"))
+    reconcile = (set(check["native_changed"]) | {"overall"}) if check and check.get("reconcile") else set()
     if args.sync_aggregate and "overall" in available:
         fallback = not check or (check["state"] != "fresh" and not check.get("reuse")) or args.full or args.label
         if fallback:
@@ -330,7 +407,8 @@ def build_selected(args, scratch):
             # topology update. Only the old enrichment facts may cross this boundary.
             prior = scratch / "previous.json"
             shutil.copyfile(ROOT / "graphify-out/graph.json", prior)
-            print("Aggregate: incremental topology and unchanged symbol facts", flush=True)
+            mode = "validated clean provider" if reconcile else "incremental"
+            print(f"Aggregate: {mode} topology and unchanged symbol facts", flush=True)
         else:
             print("Aggregate: all targets selected for enrichment", flush=True)
         if requested or fallback or not extra:
@@ -349,7 +427,7 @@ def build_selected(args, scratch):
     def run(name):
         return build(graphify, name, selected[name], args.label, args.backend,
                      args.full or force_native or (fallback and name == "overall"), phase=phase,
-                     serial_native=jobs > 1)
+                     serial_native=jobs > 1, reconcile=name in reconcile, policy=force_native)
 
     failed = run_targets(selected, run, jobs)
     if failed:

@@ -321,3 +321,52 @@ def test_k02_native_mid_build_edit_retries_before_publishing(tmp_path, monkeypat
     assert refresh.main(["alpha"]) == 0
     assert seen == [[], ["overall"]]
     assert len(json.loads(refresh.SNAPSHOT.read_text())["attempts"]) == 2
+
+
+@pytest.mark.parametrize("change", ["dependency", "ignore"])
+def test_k02_dependency_and_policy_changes_validate_clean_native_graph(outputs, monkeypatch, change):
+    """Native dedup can otherwise retain a split dependency when an edit is reversed."""
+    path = outputs / ("alpha/package.json" if change == "dependency" else ".graphifyignore")
+    calls = []
+    def run(exe, name, directory, label, backend, full, **kwargs):
+        calls.append((name, kwargs["reconcile"], kwargs["policy"]))
+        return True
+    monkeypatch.setattr(graphify_all, "ROOT", outputs)
+    monkeypatch.setattr(graphify_all, "_graphify", lambda: "graphify")
+    monkeypatch.setattr(graphify_all, "build", run)
+    monkeypatch.setattr(graphify_all, "targets", lambda: {
+        "alpha": outputs / "alpha", "beta": outputs / "beta", "overall": outputs})
+    monkeypatch.setattr(graphify_all.subprocess, "call", lambda cmd, **kw: 0)
+    monkeypatch.setattr(sys, "argv", ["graphify_all.py", "--sync-aggregate"])
+    for forward in (True, False):
+        if forward:
+            path.write_text('{"dependencies":{"shared":"1"}}' if change == "dependency" else "alpha/package.json")
+        else:
+            path.unlink()
+        calls.clear()
+        assert graphify_all.main() == 0
+        assert calls == ([("alpha", True, False), ("overall", True, False)] if change == "dependency" else
+                         [("alpha", True, True), ("beta", True, True), ("overall", True, True)])
+        assert graph_state.freshness()["state"] == "fresh"
+
+
+@pytest.mark.parametrize("case", ["semantic-node", "semantic-edge", "unknown-loss", "dangling", "empty"])
+def test_k02_native_reconciliation_rejects_unsafe_replacement(case):
+    shared = dict(id="shared", label="dependency", _origin="ast", source_file="a")
+    duplicate = dict(shared, id="second", source_file="b")
+    previous = {"nodes": [shared, duplicate], "links": []}
+    after = {"nodes": [shared], "links": []}
+    manifest = {"a": {"ast_hash": "1"}, "b": {"ast_hash": "2"}}
+    graphify_all._validate_clean(previous, after, manifest, manifest)
+    if case == "semantic-node":
+        duplicate["_origin"] = "semantic"
+    elif case == "semantic-edge":
+        previous["links"].append(dict(source="shared", target="second", _origin="semantic"))
+    elif case == "unknown-loss":
+        duplicate["label"] = "unrelated"
+    elif case == "dangling":
+        after["links"].append(dict(source="shared", target="second"))
+    else:
+        after["nodes"] = []
+    with pytest.raises(ValueError):
+        graphify_all._validate_clean(previous, after, manifest, manifest)

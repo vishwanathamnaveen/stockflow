@@ -969,8 +969,8 @@ No private application checkout, customer prompts, provider logs or model
 files are needed by the new regression cases.
 
   Matched local Linux measure                     Before       After
-  Source reference cases passed                   533/533      615/615
-  Installed reference cases passed                533/533      615/615
+  Source reference cases passed                   533/533      622/622
+  Installed reference cases passed                533/533      622/622
   Installer, governance and workflow audits       41/41        50/50
   Node test programs passed                       3/3          3/3
   Same field probes passed                        9/17         17/17
@@ -981,6 +981,10 @@ files are needed by the new regression cases.
 The old process count follows the former status plus two calls per file.
 The new test counts actual Git invocations and checks history, subjects and
 dirty state. Long path lists split into more batches on all platforms.
+On 100 actual paths in a one-commit DolphinScheduler checkout, longer
+names required three Git calls. The three paired history checks matched
+100/100 rows each, with medians of 2.2074 s before and 0.1441 s after.
+These timings exclude graph traversal and the rest of discovery.
 The 100 homonyms remain in impact analysis. A separately verified caller
 remains focused. More passing tests alone do not measure retrieval quality.
 
@@ -1024,6 +1028,13 @@ The replay restored the same complete graphs and seeded the new receipt
 from that clean state for timing. Never manufacture receipts in a deployment.
 These numbers exclude model setup, semantic indexing, service graph,
 agents and product tests. They do not measure the Windows cold build.
+
+A separate two-target test exposed a dependency node left behind when
+an earlier change was reversed. For provider input or ignore-policy changes,
+recompute affected native graphs in isolation, verify the graph and its
+source inventory, and preserve protected labels. Do not override a native
+shrink check. The repaired round trip restored 47 nodes and 64 links.
+For rollout, repeat the forward and reverse tests with your project rules.
 
 15.3 Planning, review and approval
 
@@ -1093,6 +1104,12 @@ count as a pass. See docs/OPERATIONS.md for optional signed review deferral,
 expiry, rerun and ownership rules. Deferred review never waives strict checks.
 Compare the new episode to the post-install, pre-edit snapshot. Reconcile
 foreign edits rather than scoring them against an unrelated story.
+
+Attribution replayed the five supplied patches in separate, newly
+installed checkouts at 5e7cf14, before the graph-only follow-up. It
+identified 40 of 40 changed paths, including 25 product paths and 15
+tests, with no extra files. This checks what changed. It does not show
+that retrieval predicted the correct changes or that the tests passed.
 
 For rollout, repeat the product tests and the timed Windows field build in
 the original provisioned environment. Record the actual same-host results,

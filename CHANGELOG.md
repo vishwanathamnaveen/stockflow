@@ -26,6 +26,12 @@ from downstream application evidence.
 | 09–12, 14, 16–19, 37 | Ambiguous references, inferred targets and missing coverage obscured the work. Separate discovery from safety floors, distinguish edit and review roles, find constructor tests, check sensitive intent and require source-bound behavior evidence. Batch Git history and show discovery progress. | `test_field_evidence.py` |
 | 20, 21, 24–27, 32–34, 36, 39 | Conflicting agent instructions and stale decisions could cause repeated work. One session records answers and independent verdicts. Show current approval evidence, preserve notes and line endings, page large packets, invalidate stale deltas and audit role contracts on each platform. | `test_field_workflow.py`, `test_field_evidence.py`, native rollout matrix |
 
+A native two-target test also reproduced a stale dependency node when a
+dependency edit was reversed. `graphify_all.py` now uses a staged extraction
+for verified changes to provider inputs or ignore policy. It checks the
+root, symbol loss, links and ownership before publishing. The round trip
+restored the original 47 nodes and 64 links and preserved the unrelated leaf.
+
 ### Six RC4 follow-ups
 
 | Area | Why it changed | Implementation and verification |

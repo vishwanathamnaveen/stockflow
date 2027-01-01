@@ -89,10 +89,11 @@ def freshness():
         old, current = saved.pop("native", {}), now.pop("native")
         if saved.get("format") != now["format"] or old.get("policy") != current["policy"]:
             return {"state": "stale", "reason": "graph scan policy or format changed",
-                    "full": True, "native_changed": sorted(code_targets())}
+                    "full": True, "reconcile": saved == now, "native_changed": sorted(code_targets())}
         before, after = old["groups"], current["groups"]
         changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
         return {"state": "stale", "native_changed": changed, "reuse": saved == now,
+                "reconcile": bool(changed) and saved == now,
                 "reason": "native graph inputs changed" if changed else "graph contents or registered targets changed"}
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         return {"state": "stale", "reason": "missing or unreadable graph receipt or graph",
