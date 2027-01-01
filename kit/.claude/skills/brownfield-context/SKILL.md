@@ -43,12 +43,13 @@ opening the file.
    `python scripts/intake-safety-scan.py artifacts/changes/<task-id>` (rule 31). Task id: ticket id if given, else
    `CR-<YYYYMMDD>-<slug>`.
    Before freshness, identify unresolved product choices that change the requested behavior or scope.
-   Reuse `clarifications.yaml` in the change folder. Append one row per such choice to `answers`, for example
-   `{key: "product:offline", question: "Should offline submissions queue?", answer: "", answered_by: "", date: ""}`.
-   Leave technical evidence questions for discovery. Do not invent decisions or repeat questions already answered.
+   Only the main session writes product rows in `clarifications.yaml`. Builders return each missing
+   `product:<key>`, question and decision it affects to the main session. Reuse attributed answers and
+   leave technical evidence questions for discovery. Never invent answers or speakers.
    Run `python tools/context/manifest.py --triage --id <id> --task-file artifacts/changes/<id>/change.md`.
-   Exit 3 means ask the requester once and stop before refresh. Record their exact decision as a self-contained
-   statement and their attribution, then rerun intake with the same ID. Exit 0 checks only recorded questions.
+   Exit 3 or a new unresolved choice stops discovery before refresh. The main session asks the requester
+   once per key, records the exact decision, speaker and date, then reruns intake with the same ID.
+   Exit 0 checks only recorded questions.
    The manifest adds accepted statements to the objective and preserves the original task text in change.md.
    If decisions change after baselining, replan from clean sources under a new ID.
 2. **Freshness.** `python tools/context/refresh.py --check --analysis` — every service, not only the primary (the manifest reads
@@ -61,7 +62,11 @@ opening the file.
    From `--stale`: exit 3 = a refresh is running: wait;
    exit 1 = a stage failed: STOP and report it. Nothing refreshes on its own (hooks do not run in Claude Code), so
    check even when you changed nothing yourself.
-3. **Discovery run.** When a prepared story has an explicit search mode, first inspect
+3. **Discovery run.** Check `python tools/context/manifest.py --focus-status --id ID --task-file artifacts/changes/ID/change.md`.
+   Stop on pending questions. When `eligible` is true, run the builder's `--focus 2` step after freshness.
+   When false with only missing optional facts, keep ordinary discovery. A ticket listing criteria alone
+   need not qualify. Record executed, skipped or blocked with the reason in the command audit.
+   When a prepared story has an explicit search mode and focus did not run, inspect
    `python tools/context/manifest.py --task-file artifacts/changes/<id>/change.md --id <id> --story-query action --shortlist`.
    Use `compact` in place of `action` when requested. Verify the intended operation in source. Replace `--shortlist`
    with `--discover` for the report and retain the same story mode in phase 4. Omit expansions in both runs.
@@ -99,6 +104,12 @@ opening the file.
    - drop noise seeds (a word matched a name by accident). The tool has already set aside the one-word matches the
      semantic search does not rank (`seeds.unconfirmed_word_matches`, listed under *Seeds*): read them, and
      `--seed` any the task does touch;
+   - Override the primary analysis target with `--service orders`. Use actual registry names.
+     For the configured shared library use `--service common --seed common:formatting.safe_label`.
+     A qualified seed can select a target even without an override. For several matching definitions,
+     inspect their callers and supply the target and module or class. Quote namespace seeds such as
+     `--seed "limits.request.*"`. They select active keys. Use an exact file proposal below for
+     inactive templates. A shared target does not grant execution permission.
    - add missed ones: `--seed domain.update_order` / `--seed OrderServiceImpl.approve` (module or class + member),
      `--seed discount_cents` / `--seed rejectionReason` (field), `--seed ORDER_STATUS_APPROVED` (enum constant),
      `--seed order.updated` (topic), `--seed billing:domain.create_invoice` (other service); promote good *semantic
@@ -147,6 +158,44 @@ opening the file.
    `python tools/context/manifest.py --check-plan <task-id>` (exit 4: a step names a file outside the manifest's
    scope or a missing non-test file, or an acceptance criterion has no step); its `### Plan check` block is what the
    goldfish reviewer starts from (rule 40.16).
+
+## Proposing exact paths
+
+Use `--scope-proposal artifacts/changes/ID/proposal.yaml` with the final manifest build or
+`--amend ID --reason "AC-1 requires storage" --add-seed common:formatting.safe_label`.
+Keep a confirmed existing seed. Use one entry per exact path, including proposed tests and
+each upgrade script. Replace example paths and target names with repository evidence.
+
+```yaml
+- {action: edit, target: common, path: shared/application.yaml, owner: platform, reason: "AC-1 documents an inactive key", dependencies: [], migration: none}
+- {action: create, target: orders, path: orders/src/new/item, owner: orders-team, reason: "AC-1 stores items", dependencies: [common], migration: compatible}
+- action: create_table
+  table: items
+  target: common
+  path: shared/upgrades/v2/items.sql
+  owner: platform
+  reason: "AC-1 needs durable items"
+  dependencies: []
+  migration: expand
+  rollout:
+    expand: Add the table before any dependent service starts.
+    compatible: Check old and new readers against the expanded schema.
+    cutover: Enable writes after both readers pass.
+    rollback: Disable writes and revert code while retaining the table.
+    cleanup: Remove obsolete fields only after the rollback window closes.
+```
+
+Use repository-relative paths, one owner and a reason tied to a criterion. Keep dormant keys
+commented unless activation is approved. Record dependencies by target. Use `none` or a
+rollout phase as the migration value. Configure additional migration roots in
+`brownfield.migrations.paths`. Missing evidence means unknown compatibility. Test both client
+versions against each supported schema, including restoration. Block unsafe transitions until
+an owner reviews the fallback.
+
+Name every proposed path in a step and each new table in a step or check. Run `--check-plan ID`.
+Obtain external approval of the returned digest before editing. It binds the original baseline,
+manifest and Change plan. Amend and renew approval after changes. New tables need evidence from
+the refreshed schema catalog at the declared location. A passing check cannot approve the plan.
 
 ## Confidence (computed by the tool)
 

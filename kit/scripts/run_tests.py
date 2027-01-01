@@ -3,6 +3,7 @@
     python scripts/run_tests.py                  # all suites
     python scripts/run_tests.py orders billing
     python scripts/run_tests.py --task CR-1          # affected suites for development
+    python scripts/run_tests.py --task CR-1 --verification  # read-only verification and review status
     python scripts/run_tests.py --preflight          # inspect commands and report settings, run nothing
 
 Per service (config/services.yaml):
@@ -29,6 +30,8 @@ import os
 import re
 import xml.etree.ElementTree as ET
 import subprocess
+import threading
+import uuid
 import sys
 from pathlib import Path
 
@@ -114,7 +117,44 @@ def suggestion(directory: Path) -> str:
     return "test_command: <your test command>  coverage: {format: <jacoco|cobertura|lcov|go|istanbul>, path: <report>}"
 
 
-def run_pytest(name: str, directory: Path, package: str | None) -> bool:
+def _execute(command, detail, **kwargs):
+    """Stream diagnostics without persisting command output, secrets or arguments in the receipt."""
+    read, write = os.pipe()
+    tail = bytearray()
+
+    def stream():
+        with os.fdopen(read, "rb", buffering=0) as incoming:
+            while block := incoming.read(8192):
+                tail.extend(block)
+                del tail[:-65536]
+                print(block.decode("utf-8", errors="replace"), end="", flush=True)
+
+    worker = threading.Thread(target=stream, daemon=True)
+    worker.start()
+    try:
+        code = subprocess.call(command, stdout=write, stderr=subprocess.STDOUT, **kwargs)
+    finally:
+        os.close(write)
+        worker.join(timeout=2)
+    detail["exit_code"] = code
+    if code:
+        text = tail.decode("utf-8", errors="replace").lower()
+        if code in (126, 127, 9009) or re.search(
+                r"(?:command not found|is not recognized as an internal|: not found|no such file or directory)", text):
+            detail.update(verification="environment_blocked", reason="check command, executable permissions and test_cwd")
+        elif re.search(r"certificate (?:verify|verification|validation)|certificate_verify_failed|"
+                       r"unable to find valid certification path|self.signed certificate|"
+                       r"proxy (?:authentication|error)|unknown host|could not resolve host|"
+                       r"network is unreachable|connection refused|tls handshake|unable to get local issuer", text):
+            detail.update(verification="environment_blocked", reason="check connectivity, proxy and trusted certificates")
+        elif re.search(r"no tests (?:ran|found|collected)|collected 0 items", text):
+            detail.update(verification="no_tests", reason="check test selection and discovery")
+        else:
+            detail.update(verification="build_failure", reason="command failed before a passing report, inspect build output")
+    return code
+
+
+def run_pytest(name: str, directory: Path, package: str | None, detail=None) -> bool:
     env = os.environ.copy()
     # the package's parent: the service folder, or e.g. <service>/src for `package: src/<pkg>`
     package = package or "."
@@ -129,7 +169,11 @@ def run_pytest(name: str, directory: Path, package: str | None) -> bool:
         f"--cov-report=json:{QUALITY / f'{name}-coverage.json'}", "--cov-report=term:skip-covered",
         f"--junitxml={QUALITY / f'{name}-junit.xml'}",
     ]
-    return subprocess.call(cmd, cwd=directory, env=env) == 0
+    detail = {} if detail is None else detail
+    code = _execute(cmd, detail, cwd=directory, env=env)
+    path = QUALITY / f"{name}-junit.xml"
+    ok = junit_result([path] if path.is_file() else [], detail=detail)
+    return not code and ok
 
 
 def report_files(directory: Path, pattern: str | None) -> dict:
@@ -148,21 +192,31 @@ def report_files(directory: Path, pattern: str | None) -> dict:
     return reports
 
 
-def junit_result(paths: list[Path], destination: Path | None = None) -> bool:
+def junit_result(paths: list[Path], destination: Path | None = None, detail=None) -> bool:
+    detail = {} if detail is None else detail
+    detail["fresh_reports"] = len(paths)
+    failed = False
     merged = ET.Element("testsuites")
     executed = 0
     for path in paths:
         root = ET.parse(path).getroot()
         if root.tag not in ("testsuite", "testsuites"):
+            detail.update(verification="invalid", reason="unexpected JUnit root element")
             return False
         for suite in root.iter():
             if suite.tag in ("testsuite", "testsuites") and any(int(suite.get(k, 0)) for k in ("errors", "failures")):
-                return False
+                failed = True
             if suite.tag in ("failure", "error"):
-                return False
+                failed = True
             if suite.tag == "testcase" and suite.find("skipped") is None and suite.get("status") not in ("notrun", "disabled", "skipped"):
                 executed += 1
         merged.extend(list(root) if root.tag == "testsuites" else [root])
+    detail["tests_executed"] = executed
+    if failed:
+        detail.update(verification="assertion_failure", reason="fresh JUnit contains errors or failures")
+        return False
+    if not executed and not detail.get("exit_code"):
+        detail.update(verification="no_tests", reason="no executed tests in fresh JUnit evidence")
     if executed and destination:
         ET.ElementTree(merged).write(destination, encoding="utf-8", xml_declaration=True)
     return executed > 0
@@ -187,7 +241,8 @@ def shell_command(command: str, windows: bool | None = None) -> str:
     return command[:start] + program.replace("/", "\\") + command[end:]
 
 
-def run_command(name: str, directory: Path, cfg: dict) -> bool:
+def run_command(name: str, directory: Path, cfg: dict, detail=None) -> bool:
+    detail = {} if detail is None else detail
     cwd = directory / cfg["test_cwd"] if cfg.get("test_cwd") else directory
     cov = cfg.get("coverage") or {}
     junit = cfg.get("junit")
@@ -200,10 +255,15 @@ def run_command(name: str, directory: Path, cfg: dict) -> bool:
     old_cov = report_files(directory, cov.get("path"))
     if not cwd.resolve().is_relative_to(ROOT):
         raise ValueError("test working directory outside checkout")
-    if subprocess.call(shell_command(cfg["test_command"]), cwd=cwd, shell=True):
+    if not cwd.is_dir():
+        detail.update(verification="environment_blocked", reason="test_cwd does not exist")
         return False
+    code = _execute(shell_command(cfg["test_command"]), detail, cwd=cwd, shell=True)
     fresh_tests = [p for p, stamp in report_files(directory, junit).items() if old_tests.get(p) != stamp]
-    if not junit_result(fresh_tests, QUALITY / f"{name}-junit.xml"):
+    passed = junit_result(fresh_tests, QUALITY / f"{name}-junit.xml", detail)
+    if not fresh_tests and old_tests and not code:
+        detail.update(verification="stale", reason="JUnit report predates this run")
+    if code or not passed:
         print("  need fresh JUnit evidence with an executed test and no failures. Check test_command and junit.")
         return False
     if not cov:
@@ -214,6 +274,7 @@ def run_command(name: str, directory: Path, cfg: dict) -> bool:
     reports = report_files(directory, cov["path"])
     fresh = sorted((p for p in reports if reports[p] != old_cov.get(p)), key=lambda p: reports[p])
     if not fresh:
+        detail.update(verification="stale" if reports else "missing", reason="need fresh coverage from this run")
         # a report left by an earlier run is not evidence for this code: the old file is kept out
         print(f"  no coverage report written by this run at {cov['path']} (format {cov['format']})"
               + (" - an older one exists and was ignored" if reports else "") + "; coverage not updated")
@@ -234,8 +295,25 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--task")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verification", action="store_true", help="check current task evidence, never run tests")
+    mode.add_argument("--request-deferral", action="store_true", help="prepare unsigned review request for a blocked task")
+    for field in ("owner", "reason", "expires", "rerun"):
+        parser.add_argument("--" + field, help="required for --request-deferral")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args(argv)
+    fields = {k: getattr(args, k) for k in ("owner", "reason", "expires", "rerun")}
+    if any(fields.values()) and not args.request_deferral:
+        parser.error("deferral fields require --request-deferral")
+    if args.verification or args.request_deferral:
+        if not args.task or args.preflight or args.names:
+            parser.error("verification requires --task only")
+        if args.request_deferral and not all(fields.values()):
+            parser.error("provide --owner, --reason, --expires with time zone, and --rerun")
+        from verification import task_verification
+        result = task_verification(args.task, fields if args.request_deferral else None)
+        print(json.dumps(result, indent=2))
+        return 0 if not args.request_deferral and result["verification"] == "passed" else 2
     selected = suites()
     argv = args.names
     if args.task is not None:
@@ -275,35 +353,45 @@ def main(argv: list[str]) -> int:
         print(f"\n=== {name} ===", flush=True)
         if not name or "/" in name or chr(92) in name or not directory.resolve().is_relative_to(ROOT):
             print("  invalid suite name or directory")
-            results[name] = {"status": "invalid"}
+            results[name] = {"status": "invalid", "verification": "invalid", "exit_code": None}
             failed.append(name)
             continue
         junit = QUALITY / f"{name}-junit.xml"
         cov = QUALITY / f"{name}-coverage.json"
         junit.unlink(missing_ok=True)
         cov.unlink(missing_ok=True)
+        detail = {"exit_code": None}
         try:
             if cfg.get("test_command"):
-                ok = run_command(name, directory, cfg)
+                ok = run_command(name, directory, cfg, detail)
             elif is_python(name, directory) or any((directory / "tests").rglob("*.py")):
-                ok = (run_pytest(name, directory, suite["package"]) and junit_result([junit])
+                ok = (run_pytest(name, directory, suite["package"], detail)
                       and cov.is_file() and bool(load_json(cov).get("files")))
             else:
                 print(f"  skipped: no test_command for {name}. Suggested: {suggestion(directory)}")
                 skipped.append(name)
-                results[name] = {"status": "skipped"}
+                results[name] = {"status": "skipped", "verification": "no_tests", "exit_code": None,
+                                 "reason": "configure a test command for this suite"}
                 continue
         except (OSError, ValueError, ET.ParseError, KeyError) as exc:
+            if isinstance(exc, (FileNotFoundError, PermissionError)):
+                detail.update(verification="environment_blocked", reason="check test command, path and permissions")
             print(f"  invalid test run or report: {exc}")
             ok = False
         if not ok:
+            detail.setdefault("verification", "invalid")
+            detail.setdefault("reason", "check command, JUnit and coverage settings")
+            print(f"  {detail['verification']}: {detail['reason']}")
             failed.append(name)
             cov.unlink(missing_ok=True)
-        results[name] = {"status": "passed" if ok else "failed",
+        else:
+            detail["verification"] = "passed"
+        results[name] = {**detail, "status": "passed" if ok else "failed",
                          "junit": file_digest(junit) if junit.is_file() else None,
                          "coverage": file_digest(cov) if cov.is_file() else None}
     unchanged = revision == test_revision()
-    record = {"revision": revision, "unchanged": unchanged, "suites": results}
+    record = {"revision": revision, "unchanged": unchanged, "suites": results,
+              "attempt": uuid.uuid4().hex, "task": args.task}
     full_run = LOCAL_STATE / "last-full-suite.json"
     try:
         previous = load_json(full_run) if full_run.resolve() == full_run and full_run.is_file() else {}

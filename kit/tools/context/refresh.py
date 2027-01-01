@@ -4,6 +4,7 @@
     python tools/context/refresh.py orders --tests       # also re-run tests -> per-test coverage (quality graph)
     python tools/context/refresh.py --check orders       # report freshness only, change nothing (no names = every service)
     python tools/context/refresh.py --check --analysis   # all artifacts, report coverage gaps separately
+    python tools/context/refresh.py --stale --task CR-1  # scoped analysis without suite evidence
     python tools/context/refresh.py --stale --tests --task CR-1  # targeted development verification
     python tools/context/refresh.py --check --task CR-1  # all artifacts, current task suite evidence
     python tools/context/refresh.py --stale              # refresh only what changed (hooks / agents / CI)
@@ -25,7 +26,7 @@ with the source-state digest, base commit and whether the working tree differed 
 have no SHA of their own).
 
 Exit code 0 = fresh (or refreshed), 1 = a step failed, 2 = --check found stale artifacts, 3 = another refresh holds
-the lock.
+the lock (also for --check, which reports the last completed snapshot without certifying it).
 """
 from __future__ import annotations
 
@@ -35,12 +36,16 @@ import time
 import json
 import os
 import subprocess
+import tempfile
+import math
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import service_graph  # noqa: E402
+import common  # noqa: E402
+import graph_state  # noqa: E402
 from common import (CONTEXT_ENGINE_VERSION, LOCAL_STATE, QUALITY, ROOT, RefreshLocked, build_config_hash,  # noqa: E402
                     code_targets, load_json, refresh_lock, registry, rel, service_dir, source_state, source_state_files,
                     symbol_index, write_atomic, test_revision, file_digest, refresh_in_progress, inspection, shared_suite)
@@ -50,23 +55,102 @@ from suite_policy import task_suites  # noqa: E402
 SNAPSHOT = LOCAL_STATE / "snapshot.json"
 ATTEMPTS = 2
 STAGES = []
+VERBOSE = False
+STAGE_BUDGET = None
+ATTEMPT = 0
+GLOBAL_ARTIFACTS = ("service-graph", "semantic-index", "knowledge-base", "overall-graph")
+
+
+def _progress(stage, elapsed=0):
+    marker = common.LOCK_PATH
+    if marker.is_file() and marker.resolve() == marker:
+        common.write_atomic(marker.with_name("refresh-progress.json"), json.dumps({
+            "writer": marker.read_text(encoding="utf-8"), "attempt": ATTEMPT, "stage": stage,
+            "elapsed": round(elapsed, 1), "observed_at": time.time()}))
+
+
+def _busy():
+    """Use only atomic metadata, never partially replaced graphs, indexes or suite files."""
+    print("BLOCKED: refresh busy (exit 3). Last published state is historical only.")
+    marker = common.LOCK_PATH
+    try:
+        progress = marker.with_name("refresh-progress.json")
+        if progress.resolve() == progress and marker.resolve() == marker:
+            data = load_json(progress)
+            if data["writer"] == marker.read_text(encoding="utf-8"):
+                age = max(0, time.time() - data["observed_at"])
+                print(f"  writer attempt {data['attempt']}: {data['stage']} {data['elapsed']}s ({age:.0f}s ago)")
+    except (KeyError, ValueError, OSError, TypeError):
+        pass
+    try:
+        if SNAPSHOT.resolve() != SNAPSHOT:
+            raise ValueError("linked snapshot")
+        state = load_json(SNAPSHOT)
+        age = max(0, time.time() - datetime.fromisoformat(state["refreshed_at"]).timestamp())
+        print(f"  last complete snapshot {state['source_state_digest']} base {state['base_commit']} age {age:.0f}s")
+        if VERBOSE:
+            _print(state["status"])
+    except (KeyError, ValueError, TypeError, OSError, OverflowError):
+        print("  no readable complete snapshot")
+    return 3
+
+
+def _snapshot_id():
+    try:
+        stat = SNAPSHOT.stat()
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
 
 
 def targets() -> list[str]:
-    """Every per-target code graph: the services plus the shared library (the overall graph is rebuilt with them)."""
+    """Per-target graphs, including a shared library when present."""
     return sorted(code_targets())
 
 
 def _run(cmd: list[str]) -> bool:
-    print("$", " ".join(cmd[1:]) if cmd[0] == sys.executable else " ".join(cmd), flush=True)
+    stage = Path(cmd[1]).name
+    print("$", " ".join(cmd[1:]) if VERBOSE else stage, flush=True)
+    _progress(stage)
     start = time.monotonic()
-    with subprocess.Popen(cmd, cwd=ROOT) as child:
-        while True:
-            try:
-                result = child.wait(timeout=30)
-                break
-            except subprocess.TimeoutExpired:
-                print(f"  running {Path(cmd[1]).name} elapsed={time.monotonic()-start:.1f}s", flush=True)
+    warned = False
+    # Bound console output without blocking a child writing a long list of targets.
+    with tempfile.TemporaryDirectory(prefix="refresh-stage-") as tmp, (Path(tmp) / "output").open("w+b") as log:
+        capture = not VERBOSE and stage != "run_tests.py"
+        with subprocess.Popen(cmd, cwd=ROOT, stdout=log if capture else None,
+                              stderr=subprocess.STDOUT if capture else None) as child:
+            while True:
+                try:
+                    result = child.wait(timeout=30)
+                    break
+                except subprocess.TimeoutExpired:
+                    elapsed = time.monotonic() - start
+                    current = stage
+                    if capture and stage == "graphify_all.py":
+                        # Independent handle so reading progress never moves the child's write offset.
+                        with open(log.name, "rb") as probe:
+                            probe.seek(max(0, probe.seek(0, os.SEEK_END) - 2048))
+                            recent = probe.read().decode("utf-8", errors="replace").splitlines()
+                        last = next((line.strip() for line in reversed(recent) if line.strip()), "")
+                        if last:
+                            current = f"{stage} {last[:140]}"
+                    _progress(current, elapsed)
+                    if STAGE_BUDGET and elapsed > STAGE_BUDGET and not warned:
+                        print(f"  warning: {stage} exceeded {STAGE_BUDGET:g}s budget", flush=True)
+                        warned = True
+                    print(f"  running {current} elapsed={elapsed:.1f}s", flush=True)
+        if capture:
+            log.seek(max(0, log.tell() - (8192 if result else 65536)))
+            tail = log.read().decode("utf-8", errors="replace")
+            if result:
+                print(tail, flush=True)
+            else:
+                for line in tail.splitlines():
+                    if line.startswith("Aggregate:") or "warn" in line.lower() or "overall " in line and "reused" in line:
+                        print(line, flush=True)
+    over = bool(STAGE_BUDGET and time.monotonic() - start > STAGE_BUDGET)
+    if over and not warned:
+        print(f"  warning: {stage} exceeded {STAGE_BUDGET:g}s budget", flush=True)
     peak = None
     try:
         import resource
@@ -75,7 +159,7 @@ def _run(cmd: list[str]) -> bool:
     except ImportError:  # Windows
         pass
     STAGES.append(dict(stage=Path(cmd[1]).name, seconds=round(time.monotonic()-start,3),
-                       exit=result, children_peak_mib=peak))
+                       exit=result, children_peak_mib=peak, attempt=ATTEMPT, budget_s=STAGE_BUDGET, over_budget=over))
     print(f"  {Path(cmd[1]).name} exit={result} elapsed={time.monotonic()-start:.2f}s", flush=True)
     return result == 0
 
@@ -110,6 +194,8 @@ def status(services: list[str], *, committed_only: bool = False, skip_index: boo
         if not committed_only:
             report[service]["coverage"] = "present" if (QUALITY / f"{service}-coverage.json").exists() else "missing"
     report["service-graph"] = service_graph.freshness()
+    if not committed_only and (overall := graph_state.freshness()):
+        report["overall-graph"] = overall
     if not (skip_index or committed_only):
         report["semantic-index"] = _index_freshness()
         kb = _kb_freshness()
@@ -121,7 +207,7 @@ def status(services: list[str], *, committed_only: bool = False, skip_index: boo
 def is_stale(report: dict[str, dict], *, coverage: bool = True) -> bool:
     """Source freshness drives analysis. Suite evidence is a distinct release gate."""
     for name, info in report.items():
-        if name in ("service-graph", "semantic-index", "knowledge-base"):
+        if name in GLOBAL_ARTIFACTS:
             if info["state"] != "fresh":
                 return True
         elif info["code_graph"] != "fresh" or (coverage and info.get("coverage") == "missing"):
@@ -129,39 +215,49 @@ def is_stale(report: dict[str, dict], *, coverage: bool = True) -> bool:
     return False
 
 
-def refresh_once(explicit: list[str], stale: bool) -> tuple[bool, dict]:
+def refresh_once(explicit: list[str], stale: bool, scope=None, retry=(), overall=None) -> tuple[bool, dict]:
     """One pass, in dependency order; stops at the first failed stage (later stages read earlier outputs)."""
     symbol_index.cache_clear()   # a retry must see the code as it is now, not as the previous attempt parsed it
-    done = {"graphify": [], "enrich": [], "causes": {s:"explicit" for s in explicit}}
+    forced = set(retry) - {"overall"} | (set() if stale else set(explicit))
+    if "overall" in retry:
+        overall = {"state": "stale", "reason": "aggregate inputs moved during refresh"}
+    done = {"graphify": [], "enrich": [], "causes": {s: "retry" if retry else "explicit" for s in forced}}
     # Capture field names before the service graph is replaced, without another source scan.
     changes = service_graph.registry_changes()
     if changes:
         done["registry_changes"] = changes
-        print("Registry changes", changes)
+        print("Registry changes", changes if VERBOSE else sorted(changes))
         if changes.get("owner"):
             print("Renew owner authorization before execution for " + ", ".join(changes["owner"]))
     # first: enrichment reads its publish edges, and its freshness compares against them
     with inspection():
-        rebuild_services = bool(explicit) or service_graph.freshness()["state"] != "fresh"
+        rebuild_services = bool(forced) or service_graph.freshness()["state"] != "fresh"
     done["service_graph"] = "rebuilt" if rebuild_services else "reused"
     if rebuild_services and not _run([sys.executable, "tools/context/service_graph.py"]):
         return False, done
-    graphify, enrich = set(explicit), set()
-    if stale:
+    graphify, enrich = forced, set()
+    if stale or explicit:
         with inspection():
             for s in targets():
                 f = graph_freshness(s)
                 if f["code_graph"] != "fresh":
                     done["causes"][s] = {"state":f["code_graph"], "inputs":f.get("stale_files", [])[:5]}
                     (graphify if f["rebuild"] == "graphify" else enrich).add(s)
+    if overall:
+        for target in set(overall.get("native_changed", ())) & set(targets()):
+            graphify.add(target)
+            done["causes"].setdefault(target, {"state": "stale", "inputs": [overall["reason"]]})
     enrich -= graphify
-    if graphify:
-        done["graphify"] = sorted(graphify)
-        if not _run([sys.executable, "scripts/graphify_all.py", *done["graphify"], "overall"]):
-            return False, done
-    if enrich:   # the overall graph was already re-enriched by graphify_all when it ran
-        done["enrich"] = sorted(enrich)
-        if not _run([sys.executable, "tools/context/enrich_graph.py", *done["enrich"], *([] if graphify else ["overall"])]):
+    done["graphify"], done["enrich"] = sorted(graphify), sorted(enrich)
+    if scope is not None and (outside := (graphify | enrich) - set(scope)):
+        print(f"BLOCKED: {len(outside)} stale targets outside task. Run --stale before scoped analysis.")
+        return False, done
+    if graphify or enrich or (overall and overall["state"] != "fresh"):
+        done["aggregate"] = overall or {"state": "shared root"}
+        cmd = [sys.executable, "scripts/graphify_all.py", *done["graphify"], "--sync-aggregate"]
+        for name in done["enrich"]:
+            cmd.extend(["--enrich-only", name])
+        if not _run(cmd):
             return False, done
     if not _run([sys.executable, "tools/context/semantic_index.py", "build"]):
         return False, done
@@ -187,8 +283,15 @@ def _kb_counts() -> dict:
 
 
 def _print(report: dict[str, dict]) -> None:
-    for name, info in report.items():
-        print(f"{name:<14} {info}", flush=True)
+    if VERBOSE:
+        for name, info in report.items():
+            print(f"{name:<14} {info}", flush=True)
+        return
+    rows = [v for v in report.values() if "code_graph" in v]
+    stale = [k for k, row in report.items() if row.get("state", row.get("code_graph")) != "fresh"]
+    print(f"Targets {len(rows)}, fresh {sum(r['code_graph']=='fresh' for r in rows)}, "
+          f"coverage missing {sum(r.get('coverage')=='missing' for r in rows)}, "
+          f"stale/missing artifacts {len(stale)}" + (f" ({', '.join(stale[:5])})" if stale else ""))
 
 
 def _plural(n: int, word: str) -> str:
@@ -202,7 +305,7 @@ def contents(report: dict[str, dict]) -> list[str]:
     source states can have the same counts."""
     lines = []
     for name in report:
-        if name in ("service-graph", "semantic-index", "knowledge-base"):
+        if name in GLOBAL_ARTIFACTS:
             continue
         path = service_dir(name) / "graphify-out" / "graph.json"
         if not path.exists():
@@ -235,7 +338,7 @@ def contents(report: dict[str, dict]) -> list[str]:
 
 
 def _print_contents(report: dict[str, dict]) -> None:
-    """Printed below the status lines, which stay as they are (agents and CI read them). Never affects the exit
+    """Optional verbose inventory. Never affects the exit
     code: an artifact that cannot be read is skipped here and reported by the freshness check instead."""
     try:
         lines = contents(report)
@@ -251,6 +354,10 @@ def _print_contents(report: dict[str, dict]) -> None:
 def artifact_hashes(services):
     """Pin generated inputs to the job that built them. The snapshot itself must stay job-local."""
     paths = [service_dir(t) / "graphify-out/graph.json" for t in services] + [ROOT / "graphs/service-graph.json"]
+    if graph_state.tracked():
+        paths.append(graph_state.RECEIPT)
+        if graph_state.separate():
+            paths.append(ROOT / "graphify-out/graph.json")
     for name, docs in (("semantic", "docs.jsonl"), ("kb", "chunks.jsonl")):
         base = ROOT / "graphs" / name
         if name == "semantic" or (base / "meta.json").exists():
@@ -272,28 +379,8 @@ def job_identity():
 
 
 def test_problems(services):
-    problems = []
-    path = LOCAL_STATE / "test-results.json"
-    if path.resolve() != path or not path.is_file():
-        return ["missing or linked suite evidence"]
-    try:
-        tests = load_json(path)
-        if not isinstance(tests, dict) or not isinstance(tests.get("suites"), dict):
-            return ["invalid suite evidence"]
-    except (OSError, ValueError):
-        return ["unreadable suite evidence"]
-    if tests.get("revision") != test_revision() or tests.get("unchanged") is not True:
-        problems.append("test revision differs from current inputs")
-    for name in services:
-        result = tests["suites"].get(name, {})
-        if not isinstance(result, dict) or result.get("status") != "passed":
-            problems.append(f"{name} has no passing suite")
-            continue
-        for key, suffix in (("junit", "junit.xml"), ("coverage", "coverage.json")):
-            report = QUALITY / f"{name}-{suffix}"
-            if not result.get(key) or report.resolve()!=report or not report.is_file() or result[key] != file_digest(report):
-                problems.append(f"{name} missing or changed {key}")
-    return problems
+    from verification import evidence
+    return evidence(services, LOCAL_STATE, QUALITY, test_revision)[1]
 
 
 def readiness(services):
@@ -332,6 +419,8 @@ def strict_errors(services):
         if SNAPSHOT.resolve() != SNAPSHOT:
             return ["linked refresh snapshot"]
         snapshot = load_json(SNAPSHOT)
+        if snapshot.get("analysis_only"):
+            problems.append("task analysis is not suite evidence")
         if snapshot.get("job_identity") != job_identity():
             problems.append("snapshot belongs to another installation or CI run")
         if snapshot.get("artifact_hashes") != artifact_hashes(services):
@@ -344,18 +433,30 @@ def strict_errors(services):
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("services", nargs="*", choices=targets() + [[]], default=[])
+    parser.add_argument("services", nargs="*", metavar="SERVICE", help="force refresh unless --stale selects changed inputs")
+    parser.add_argument("--verbose", action="store_true", help="show child output and per-target details")
+    parser.add_argument("--stage-budget", type=float, metavar="SECONDS", help="warn on each stage exceeding this duration")
     parser.add_argument("--stale", action="store_true", help="select everything whose inputs changed")
     parser.add_argument("--tests", action="store_true", help="re-run test suites to refresh per-test coverage")
     parser.add_argument("--check", action="store_true", help="only report freshness (default: every service)")
     parser.add_argument("--analysis", action="store_true", help="with --check: missing coverage is an analysis gap")
-    parser.add_argument("--task", help="development suite selection for --stale --tests or --check")
+    parser.add_argument("--task", help="scope --stale analysis, --stale --tests or --check to a task")
     parser.add_argument("--committed-only", action="store_true",
                         help="with --check: only artifacts reproducible from git (skip coverage and the semantic index)")
     parser.add_argument("--skip-index", action="store_true", help="with --check: do not check the semantic index")
     parser.add_argument("--readiness", action="store_true", help="separate freshness, inventory and test evidence")
     parser.add_argument("--strict", action="store_true", help="require full fresh graphs, matching reports and local job snapshot")
+    global VERBOSE, STAGE_BUDGET, ATTEMPT
     args = parser.parse_args(argv)
+    VERBOSE, STAGE_BUDGET = args.verbose, args.stage_budget
+    if STAGE_BUDGET is not None and (not math.isfinite(STAGE_BUDGET) or STAGE_BUDGET <= 0):
+        parser.error("--stage-budget must be finite and positive")
+    if args.services and (unknown := set(args.services) - set(targets())):
+        parser.error(f"unknown services: {', '.join(sorted(unknown))}")
+    checking = args.check or args.readiness
+    initial = _snapshot_id() if checking else None
+    if checking and refresh_in_progress():
+        return _busy()
     STAGES.clear()
     if args.analysis and (not args.check or args.strict or args.tests or args.task is not None or args.readiness
                           or args.committed_only or args.skip_index or args.stale or args.services):
@@ -363,8 +464,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.task is not None:
         if (not args.task or args.services or args.strict or args.committed_only or args.skip_index or args.readiness
                 or not ((args.check and not args.tests and not args.stale)
-                        or (args.tests and args.stale and not args.check))):
-            parser.error("--task requires --check or --stale --tests and cannot limit release checks")
+                        or (args.stale and not args.check))):
+            parser.error("--task requires --check or --stale [--tests] and cannot limit release checks")
         try:
             selected = task_suites(args.task)
         except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
@@ -373,78 +474,111 @@ def main(argv: list[str] | None = None) -> int:
         if args.strict or args.skip_index or args.committed_only or args.stale or args.tests or args.services:
             parser.error("--readiness reports all targets without running builds")
         data = readiness(targets())
-        print(json.dumps(data,indent=2))
+        if refresh_in_progress() or initial != _snapshot_id():
+            return _busy()
+        if VERBOSE:
+            print(json.dumps(data,indent=2))
+        else:
+            _print(data["targets"])
+            print(f"Inventory gaps {len(data['analysis']['gaps'])}, suite problems {len(data['tests']['problems'])}")
         return 2 if data["freshness"]!="fresh" or data["analysis"]["gaps"] or data["tests"]["problems"] else 0
     if args.strict and (not args.check or args.committed_only or args.skip_index or args.services or args.tests or args.stale):
         parser.error("--strict requires --check with all targets and indexes")
     if args.strict:
         errors = strict_errors(targets())
-        for error in errors:
+        for error in errors if VERBOSE else errors[:5]:
             print("BLOCKED:", error)
         if errors:
             return 2
 
     if args.check:
-        if refresh_in_progress():
-            print("BLOCKED: another refresh is in progress")
-            return 3
         report = status(args.services or targets(), committed_only=args.committed_only,
                         skip_index=args.skip_index)
+        if refresh_in_progress() or initial != _snapshot_id():
+            return _busy()
         if args.analysis:
             missing = [s for s, info in report.items() if info.get("coverage") == "missing"]
             stale = is_stale(report, coverage=False)
             print("Analysis freshness", "stale" if stale else "fresh",
                   "coverage missing", len(missing), "of", len(targets()), "release readiness unchecked")
-            if missing:
+            if missing and VERBOSE:
                 print("Coverage gaps", ", ".join(missing))
-            _print({name: data for name, data in report.items() if data.get("code_graph") != "fresh"})
+            _print(report)
             return 2 if stale else 0
         if args.task is not None:
             problems = test_problems(selected)
-            for problem in problems:
+            if refresh_in_progress() or initial != _snapshot_id():
+                return _busy()
+            for problem in problems if VERBOSE else problems[:5]:
                 print("BLOCKED:", problem)
             _print({n: d for n, d in report.items() if n in selected or d.get("code_graph") != "fresh"})
             return 2 if problems or is_stale(report, coverage=False) else 0
         _print(report)
-        _print_contents(report)
+        if VERBOSE:
+            _print_contents(report)
         return 2 if is_stale(report) else 0
     if not (args.services or args.stale):
         parser.error("name at least one service, or use --stale")
-    if args.stale and not args.services and not args.tests and not refresh_in_progress() \
-            and not is_stale(status(targets()), coverage=False):
-        print("all code graphs, the service graph, the semantic index and the knowledge base are fresh")
-        _wiki_status()
-        return 0
+    if args.stale and not args.tests and not args.task and not refresh_in_progress():
+        initial = _snapshot_id()
+        current = status(targets())
+        if refresh_in_progress() or initial != _snapshot_id():
+            return _busy()
+        if not is_stale(current, coverage=False):
+            _print(current)
+            print(f"Changed 0, reused {len(targets())}, failed 0. No refresh needed.")
+            _wiki_status()
+            return 0
 
     if any(path.resolve() != path for path in (LOCAL_STATE, QUALITY, ROOT / "graphs")):
         print("BLOCKED: shared mutable state must be local to the checkout")
         return 3
     try:
         with refresh_lock():
+            attempts, retry = [], []
             for attempt in range(1, ATTEMPTS + 1):
+                ATTEMPT = attempt
+                _progress("selecting targets")
+                print(f"Refresh attempt {attempt}/{ATTEMPTS}", flush=True)
                 tested = []
                 if args.tests:  # coverage is an input. Repeat tests if sources moved during validation.
                     tested = selected if args.task else targets() if args.stale else sorted(set(args.services))
                     if tested and not _run([sys.executable, "scripts/run_tests.py", *tested]):
                         print("FAILED: tests failed; graphs and index were not refreshed")
                         return 1
-                before = source_state_files()
-                ok, done = refresh_once(args.services, args.stale)
+                with inspection():
+                    before = source_state_files()
+                    native_before = graph_state.native_inputs() if graph_state.tracked() else {}
+                    overall = graph_state.freshness()
+                scope = selected if args.task and not args.tests else None
+                ok, done = refresh_once(args.services, args.stale, scope, retry, overall)
+                attempts.append({"attempt": attempt, "changes": done.get("causes", {})})
                 done["tests"] = tested
                 if not ok:
                     print("FAILED: a refresh stage failed; artifacts after it were not rebuilt (see output above)")
                     return 1
                 touched = sorted(set(args.services) | set(done["graphify"]) | set(done["enrich"])
                                  | (set(targets()) if args.stale else set()))
+                _progress("validating")
                 report = status(touched)
                 _print(report)
                 stale = [n for n, i in report.items() if (i.get("state") or i.get("code_graph")) != "fresh"]
                 state = source_state(before)
                 snapshot = {**state, "job_identity":job_identity(), "stages":STAGES, "refreshed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                            "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
+                            "attempts": attempts, "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
                             "refreshed": done, "semantic_index": _semantic_counts(),
                             "knowledge_base": _kb_counts(), "status": report}
-                if args.task:
+                if args.task and not args.tests:
+                    try:
+                        required = task_suites(args.task)
+                    except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
+                        print("FAILED: cannot revalidate task scope", exc)
+                        return 1
+                    if set(required) - set(selected):
+                        print("FAILED: task scope expanded. Recheck scope and rerun.")
+                        return 1
+                    snapshot.update(task=args.task, analysis_only=True, scope=selected)
+                elif args.task:
                     try:
                         required = task_suites(args.task)
                         problems = test_problems(sorted(set(required) | set(tested)))
@@ -456,10 +590,22 @@ def main(argv: list[str] | None = None) -> int:
                     snapshot["task"] = args.task
                 elif args.tests and set(tested) == set(targets()):
                     snapshot["artifact_hashes"] = artifact_hashes(targets())
-                after = source_state_files()
-                if after == before:
+                with inspection():
+                    after = source_state_files()
+                    native_after = graph_state.native_inputs() if graph_state.tracked() else {}
+                if after == before and native_before == native_after:
                     break
+                if native_after.get("policy") != native_before.get("policy"):
+                    print("FAILED: graph scan policy changed during refresh. Restart with the new inputs.")
+                    return 1
+                old, new = native_before.get("groups", {}), native_after.get("groups", {})
+                dirty = {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
                 moved = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+                moved.extend("graph inputs for " + name for name in sorted(dirty))
+                attempts[-1]["moved"] = moved
+                # Extraction may have raced the edit before enrichment stamped new hashes.
+                # Never trust those newly stamped graphs on the recovery pass.
+                retry = sorted(set(done["graphify"]) | set(done["enrich"]) | dirty)
                 if any(k.startswith(("config/", ".claude/", "tools/", "scripts/")) for k in moved):
                     print("FAILED: configuration or tooling changed. Restart refresh with the new inputs.")
                     return 1
@@ -474,9 +620,13 @@ def main(argv: list[str] | None = None) -> int:
     except RefreshLocked as exc:
         print(f"BLOCKED: {exc}")
         return 3
+    changed = len(done["graphify"]) + len(done["enrich"])
+    print(f"Changed {changed}, reused {len(touched)-changed}, tests run {len(tested)}, failed 0")
+    if args.task and not args.tests:
+        print(f"Task {args.task}: analysis only, no test or release evidence")
     sem = snapshot["semantic_index"]
     print(f"\nsnapshot {state['source_state_digest']}  base {state['base_commit']}  working_tree={state['working_tree']}"
-          f"\n  graphify: {done['graphify'] or '-'}  enrich-only: {done['enrich'] or '-'}  tests: {done['tests'] or '-'}"
+          f"\n  graphify: {len(done['graphify'])}  enrich-only: {len(done['enrich'])}"
           f"\n  semantic index: {sem.get('documents')} docs ({sem.get('embedded_now')} embedded, "
           f"{sem.get('reused')} reused, {sem.get('removed')} removed)")
     kb = snapshot["knowledge_base"]

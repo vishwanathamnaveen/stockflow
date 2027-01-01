@@ -83,6 +83,7 @@ def _paths(overall):
     paths.add("graphs/service-graph.json")
     directories = {service_dir(service) for service in code_targets()}
     if overall:
+        paths.add("var/context/aggregate.json")
         directories.add(ROOT)
     for base in directories:
         if base.resolve() != base.absolute() or not base.is_relative_to(ROOT):

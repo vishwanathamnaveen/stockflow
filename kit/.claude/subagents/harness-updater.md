@@ -24,7 +24,7 @@ Phase-changing commands (must update progress.md): listed in rule 10.
 Ask parent if two decisions conflict.
 
 ## Execution loop
-Run `python tools/context/harness.py` first. It creates missing directories and headers once. Stop on a linked
+Run `python tools/context/harness.py --init` first. It creates missing directories and headers once. Stop on a linked
 or invalid destination. With `brownfield.harness: false` leave both harness files untouched. Keep the required
 audit or per-change ledger in either mode. Check for an existing command row before appending on a retry.
 Plan → Act → Validate → Refine (max 3).

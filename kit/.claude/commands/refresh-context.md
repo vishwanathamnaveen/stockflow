@@ -47,6 +47,16 @@ python tools/context/refresh.py --stale [--tests [--task <task-id>]]
 report (below)
 ```
 
+For independent diagnostics run `python tools/context/manifest.py --verify-scope ID --read-only`
+with the same reviewed digest when applicable. Read all `blocked` and `grew` entries in the JSON.
+Exit 0 means within scope, 3 requests refresh, 4 signals growth and 6 requires reconciliation
+of other blockers. The writing command above retains exits 0 and 4. Only actual growth needs
+amendment. For typed paths use the externally approved plan-check digest.
+
+Check `python scripts/run_tests.py --task ID --verification` after execution. This reads the current
+evidence without rerunning tests. Exit 2 requires investigation. Never claim a pass for a missing
+suite, environment block or deferral.
+
 Use `--task` with the current change for development verification. The tool checks the manifest, the original
 baseline and edits, adds dependent consumers, and falls back to all suites for shared or unassigned changes.
 Prior failures are informational. A failing selected suite always blocks, including a previously failing one.

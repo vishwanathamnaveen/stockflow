@@ -267,11 +267,45 @@ def stamp(plan: Plan) -> None:
              "kit_digest": digest.hexdigest()[:16], "schemas":{"manifest":2, "policy":2, "adapter":1, "embedding":2}}, indent=2) + "\n", encoding="utf-8")
 
 
+INVENTORY = "var/context/installer-inventory.json"
+
+
+def inventory(plan: Plan, before: dict):
+    """Keep an exact receipt for new files. Never adopt existing project files on reinstall."""
+    path = plan.target / INVENTORY
+    old = json.loads(path.read_text(encoding="utf-8")) if before[INVENTORY] else {}
+    if not isinstance(old, dict) or (old and old.get("format") != 1) or not isinstance(old.get("files", {}), dict):
+        raise SystemExit(f"invalid installer inventory: {path}")
+    files = dict(old.get("files", {}))
+    candidates = {name for action, name in plan.rows if name in before and name != INVENTORY
+                  and (before[name] is None or name in files) and not action.startswith("keep")}
+    if not candidates:
+        return
+    plan.note("record hashes", INVENTORY)
+    if not plan.apply:
+        return
+    for name in candidates:
+        state = identity(plan.target / name)
+        if state:
+            files[name] = state[0]
+        else:
+            files.pop(name, None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps({"format": 1, "files": files}, indent=2, sort_keys=True) + "\n"
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as fh:
+        temp = Path(fh.name)
+    try:
+        temp.write_text(data, encoding="utf-8")
+        publish_file(temp, path, before[INVENTORY])
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def managed_names():
     names = {f"{dst}/{path.relative_to(src).as_posix()}" for src, dst in OWNED for path in files_under(src)}
     names.update(p.relative_to(SCAFFOLD).as_posix() for p in files_under(SCAFFOLD)
                  if p.name not in SCAFFOLD_SPECIAL and p.name not in PYTHON_ONLY)
-    return names | set(RETIRED) | {".gitignore", "CLAUDE.md", ".claude/settings.json",
+    return names | set(RETIRED) | {INVENTORY, ".gitignore", "CLAUDE.md", ".claude/settings.json",
             ".claude/brownfield-kit.json", "tools/context/requirements.txt", "tools/context/constraints.txt",
             *("tools/context/"+name for name in PYTHON_ONLY)}
 
@@ -418,6 +452,7 @@ def main() -> int:
     if not args.no_dashboard:
         install_settings(plan)
     stamp(plan)
+    inventory(plan, before)
 
     width = max((len(a) for a, _ in plan.rows), default=0)
     for action, rel in plan.rows:
@@ -453,7 +488,8 @@ def main() -> int:
     else:
         if args.backup:
             publish_backup(target, args.backup, staging, before)
-        print("\nInstalled. Run `python scripts/setup_toolchain.py` in the application folder and activate the "
+        print(f"\nInstaller-owned paths and original hashes are listed in {INVENTORY}. Review project configuration in Git.")
+        print("Installed. Run `python scripts/setup_toolchain.py` in the application folder and activate the "
               "environment it names. Review the layout and test commands. Run `python scripts/run_tests.py --preflight`. "
               "For analysis only, run `python tools/context/refresh.py --stale` then "
               "`python tools/context/refresh.py --check --analysis`. Report any gaps. "

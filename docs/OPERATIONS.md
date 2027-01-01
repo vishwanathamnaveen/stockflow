@@ -140,3 +140,51 @@ JSON packet) and `phase_policy.handoff.max_output_tokens` (default 4096 per gene
 cover different units. Include exact provider model IDs under `phase_policy.models` for receipt checks.
 The workflow command cannot enforce a provider's generation cap by itself. Keep the provider receipt
 in private storage. Never commit a transcript or raw prompt.
+
+## Verification and review when a suite is blocked
+
+Run `python scripts/run_tests.py --preflight` to inspect configured commands, working directories and report locations without running project code. Use the configured command and working directory. Resolve dependency, proxy and trust problems through the project owner. Keep certificate checks enabled. Use this sequence from the installed application root.
+
+```sh
+python scripts/run_tests.py --task CR-1
+python scripts/run_tests.py --task CR-1 --verification
+```
+
+The second command only reads evidence. Its JSON `verification` field reports `passed` (exit 0) or a non-passing state (exit 2). The latest attempt, command exit codes, executed test counts, report digests and diagnoses are in `var/context/test-results.json`. Check the live command output for details. The runner retains no console transcript.
+
+| Result | Required action |
+|---|---|
+| `environment_blocked` | Restore the executable, permissions, working directory, network or trusted certificates. Retry the configured command. |
+| `assertion_failure` | Inspect errors or failed assertions in the new test report. Repair and rerun. |
+| `build_failure` | Inspect the nonzero command exit and build output. This is also the conservative fallback for unrecognized failures. |
+| `no_tests`, `missing`, `invalid`, `stale`, `failed` | Check suite selection and reporters, then rerun. Previously green files cannot replace current evidence. |
+| `deferred` | Only independent review can continue. No implementation, merge, release or strict check is authorized. |
+
+### Optional signed review
+
+Review deferrals are disabled by default. For a blocked environment only, a trusted operator may provide an absolute `BROWNFIELD_VERIFICATION_POLICY` path to a JSON file outside the checkout. Restrict policy selection and write access to trusted operators. Bind `requester` to the authenticated developer, and configure a separate OpenSSH allowed signers file with exact independent human identities and public keys. Exclude agents, the requester, aliases of the requester and wildcard principals. Use absolute paths without symlinks.
+
+```json
+{"allow_deferred_review":true,"requester":"developer","allowed_signers":"/secure/allowed_signers"}
+```
+
+Use an actual future expiry with time zone and a specific rerun plan. The following request is unsigned and exits 2 even if saved.
+
+```sh
+python scripts/run_tests.py --task CR-1 --request-deferral --owner reviewer --reason "Dependency proxy unreachable" --expires "2030-01-02T12:00:00Z" --rerun "python scripts/run_tests.py --task CR-1"
+```
+
+The reviewer must independently inspect the task, diff, suite list, reason and expiry and sign the exact request on a trusted machine. Keep the private key outside the application and agent environment. Return only the detached signature to the adjacent `.json.sig` path.
+
+```sh
+ssh-keygen -Y sign -f PRIVATE_KEY -n brownfield-verification var/context/verification/CR-1.json
+python scripts/run_tests.py --task CR-1 --verification
+```
+
+A missing signing tool, invalid signature, expiry, changed task revision, changed diff, changed suites or different attempt invalidates the deferral. A fresh passing run supersedes it. Use `record_episode.py --outcome blocked` for an environmental block or `--outcome deferred` for an authorized review. Record the real final outcome again after validation. Unverified executions prevent a pilot pass. Historical narrative scorecards remain readable. Strict release checks always require fresh full evidence.
+
+## Setup files and episode attribution
+
+Preview installation before applying it. The local ignored `var/context/installer-inventory.json` lists hashes of files created by the kit. Existing project files stay under team control. Use `python tools/context/harness.py --init` to create missing harness headers and audit directories. Bare invocation and `--help` are read-only. Review editable project rules, settings and decisions in Git. Keep disposable reports under the ignored `var/context/` and `var/quality/` directories.
+
+Create the task manifest after installation and before editing. Episodes compare against that original baseline, including untracked additions, removals, both sides of renames and later edits to scaffolds. The local receipt identifies unchanged setup files. Unresolved edits reserved by another task prevent successful recording and scoring. Reconcile ownership first. Use an isolated checkout for concurrent work. For a legacy task without a baseline, inspect the Git fallback and use `--files` only for an independently verified list.

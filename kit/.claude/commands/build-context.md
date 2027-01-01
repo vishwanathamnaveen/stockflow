@@ -32,6 +32,9 @@ Apply rules 40, 22 and 31. Never edit product code, tests, contracts or configur
 
 ## Clarification and review
 
+Only the main session writes product decisions. For new builder questions, add one pending
+row per unique `product:<key>` to `answers`. Preserve prior answers. Record the named speaker
+or authoritative ticket reference and date when confirmed. Pause on conflict.
 Resolve technical gaps with evidence. For an answerable unknown ask the requester once by key.
 Record only their own words, name and date in `artifacts/changes/<id>/clarifications.yaml`.
 Rerun with the same seeds. Never supply answers for them or use answers to replace test evidence.
@@ -43,15 +46,22 @@ checks to `goldfish-reviewer` and launch it in a fresh context with exactly thes
     Document: artifacts/changes/<id>/change.md
     Task id: <id>
 
+The main session records exactly one independent verdict per reviewed revision under
+`## Goldfish review`, including CLEAR, repaired and blocked outcomes. Preserve previous
+revisions. Record the revision, reviewer identity, date, verbatim verdict, Read line, findings,
+resolutions and repair count (zero on a clean review). Keep this outside the generated
+plan-check block. A mechanical pass alone leaves review incomplete.
+
 Follow rule 40.16. For blocking or major findings send the entire verdict verbatim to the builder for one fix
 round, relaunching only if necessary. Do not rerun the reviewer. A blocking finding requires
-at least `plan-approve-execute` even after repair. For CLEAR or minor findings only, copy the
-verdict, Read line and findings into `## Goldfish review` with minor items marked open for the
-approver. Check every finding and resolution is recorded before continuing.
+at least `plan-approve-execute` even after repair. Mark unresolved minor findings open for the approver. Check every finding and resolution is recorded before continuing.
 
 ## Next command
 
 Report the task ID, primary and impacted services, confidence, risk, top unknowns and gate.
+Use `python tools/context/workflow.py ID --decision` for read-only status. Before guarded
+approval establish the Implementer and any Approval expires date. The human records the
+matching Review digest with the dated approval. Never treat displaying the digest as consent.
 
 - Only `fast-track` with `Status: Ready` and no blocking finding continues into
   `/implement-change <id>` in this run. Never commit. Human diff review is still required.

@@ -22,6 +22,11 @@ For a managed pilot, check each actual provider call with the same command plus
 a missing or invalid receipt. Never pass author context, handoffs, receipts or model settings
 in reviewer launch text. Each reviewer needs fresh access to original artifacts and sources.
 
+Only the main session records attributed product decisions and the independent plan verdict
+for each reviewed revision, including a clean review. Restrict these writes to the task's
+`clarifications.yaml` and `change.md`. Never fill approval, owner sign-off or review digest fields.
+Check current status with `python tools/context/workflow.py ID --decision`.
+
 For these two commands use the change ledger for audit (rule 10). Only harness-updater maintains the
 harness. Stop after success, escalate exhausted attempts to `needs_human`, and report the gate
 and next action. The remaining general orchestration instructions apply to other commands.

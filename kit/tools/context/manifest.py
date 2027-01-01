@@ -18,7 +18,7 @@ Graphs used:
   test cases      brownfield.test_cases (QA repositories: Zephyr / Xray JSON, Gherkin, CSV), tools/context/test_cases.py
   knowledge       docs/**, README.md, contracts/events.yaml, docs/business-rules.md
   configuration   config/services.yaml, env vars; config/flags.json, config/subscriptions.yaml when present
-  git history     git log per affected file
+  git history     batched literal paths for affected files
   runtime         runtime evidence on service-graph edges (var/traces)
   memory          artifacts/memory/episodes.jsonl
 """
@@ -37,11 +37,14 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import analysis_evidence as ae  # noqa: E402
 import enrich_graph  # noqa: E402
 import evidence_review  # noqa: E402
 import boundary_evidence  # noqa: E402
 import mybatis  # noqa: E402
 import story  # noqa: E402
+import scope_proposals  # noqa: E402
+import common  # noqa: E402
 import service_graph as sg  # noqa: E402
 import conventions  # noqa: E402
 import test_cases as qa  # noqa: E402
@@ -87,7 +90,19 @@ BR_RE = re.compile(rf"\b(?:{business_rule_id_pattern()})\b")
 TYPE_FIELD = re.compile(r"^\W*type\W*:\W*([A-Za-z-]+)", re.I | re.M)      # ticket header: "**Type:** Story"
 TYPE_NAMES = {"story": "feature", "feature": "feature", "enhancement": "feature", "bug": "bug", "defect": "bug",
               "fix": "bug", "refactor": "refactor", "refactoring": "refactor", "config": "config",
-              "configuration": "config"}
+              "configuration": "config", "change": "change"}
+
+
+def intake_type(doc, explicit=None):
+    intake = section_body(doc, "Intake classification") or ""
+    ticket = re.search(r"(?im)^\|\s*\**type\**\s*\|\s*(\w+)", intake)
+    return explicit or (TYPE_NAMES.get(ticket[1].lower()) if ticket else None)
+
+
+def config_alias(name, locations):
+    """Only a complete, unique relaxed key can resolve an environment spelling."""
+    aliases = {key for key, _ in locations if config_key_norm(key).replace(".", "") == config_key_norm(name)}
+    return next(iter(aliases)) if len(aliases) == 1 else None
 
 
 def classify(task: str) -> str:
@@ -223,12 +238,17 @@ def route_matches(routes, method, path):
     return [key for key, count in matches if count == best]
 
 
+@common.once_per_inspection
+def analysis_targets():
+    return common.analysis_targets(registry())
+
+
 def resolve_service(terms: dict, explicit: str | None) -> tuple[str, dict[str, int]]:
-    services = registry()
     if explicit:
-        if explicit not in services:
+        if explicit not in registry() and (explicit != "common" or explicit not in common.code_targets()):
             raise SystemExit(f"unknown service {explicit}")
         return explicit, {}  # No inferred scores. Cross-service impact still runs.
+    services = analysis_targets()
     scores: dict[str, int] = {}
     api_votes = Counter()
     for method, path in terms["apis"]:
@@ -442,7 +462,10 @@ def impact_dependents(service, index, direct, roots, depth, *, provisional=False
     authority on later hops, even if promoted to direct neighbours upstream.
     """
     depth = min(depth, 1) if provisional else depth
-    root_names = {s.name for s in direct if s.key in roots}
+    # A bare name does not distinguish receivers. Typed edges below can promote
+    # individual hits without giving every namesake the same confidence.
+    counts = Counter(s.name for s in index.symbols if not s.is_test)
+    root_names = {s.name for s in direct if s.key in roots and counts[s.name] == 1}
     all_paths, focused = {}, set()
     for key, (sym, level, via) in index.dependents(direct, depth).items():
         if provisional and not sym.is_test:
@@ -577,7 +600,7 @@ def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = ""
             evidence.append({"symbol": label, "file": sym.file, "matched": why})
 
     def resolve_identifier(token: str, why: str) -> bool:
-        target_service, name = (token.split(":", 1) if ":" in token and token.split(":", 1)[0] in registry()
+        target_service, name = (token.split(":", 1) if ":" in token and token.split(":", 1)[0] in analysis_targets()
                                 else (service, token))
         if name.endswith(".*"):
             # a configuration namespace: every key defined under it is in scope, and so is the code that reads them
@@ -623,14 +646,21 @@ def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = ""
         # a configuration key (dotted / kebab path defined in a config file): its readers are landing points, and the
         # defining file is in scope even when no code reads the key by name (a configuration-only change)
         definitions = config_definitions(name) if re.search(r"[.-]", name) else []
+        if not definitions and CONSTANT.fullmatch(name):
+            # Resolve only a unique full-key alias. Never match a suffix shared by multiple namespaces.
+            if alias := config_alias(name, config_locations()):
+                name = alias
+                definitions = config_definitions(name)
         if definitions:
             if name not in {c["key"] for c in config_keys}:
                 config_keys.append({"key": name, "defined_in": definitions})
             for sym in config_readers(target_service, name):
                 add(sym, f"{why} (reads config key {name})")
             return True
+        if ":" in token and token.split(":", 1)[0] in analysis_targets():
+            return False  # A qualified miss cannot be filled by an unrelated target.
         # defined elsewhere in the system?
-        for other in registry():
+        for other in analysis_targets():
             if other != target_service and (symbol_index(other).find(name) or any(
                     leaf in fs for fs in symbol_index(other).class_fields.values())):
                 identifiers.add(leaf)
@@ -638,7 +668,9 @@ def resolve_seeds(service: str, terms: dict, explicit: list[str], task: str = ""
         return False
 
     for token in explicit:
-        if not resolve_identifier(token, "explicit --seed"):
+        if ":" in token and token.split(":", 1)[0] not in analysis_targets():
+            unresolved.append(token)
+        elif not resolve_identifier(token, "explicit --seed"):
             unresolved.append(token)
     if explicit:
         # explicit seeds set the scope, but a task identifier found nowhere is still a new concept (SKILL.md phase 4,
@@ -938,7 +970,7 @@ def external_catalog_state(ref: str | None, related=(), graph=None, affected=())
 @lru_cache(maxsize=1)
 def config_locations():
     return [(entry["key"], f"{rel(path)}:{entry['line']}")
-            for service in registry() for path in config_files(service) for entry in config_entries(path)]
+            for service in analysis_targets() for path in config_files(service) for entry in config_entries(path)]
 
 
 def config_definitions(key: str) -> list[str]:
@@ -1225,7 +1257,7 @@ def missing_owners(services: list[str], owners: dict[str, str | None]) -> list[s
 
 def mandatory_gates(*, contract_schemas: list[str], event_payloads: list[str], schema_apis: bool, tables: list[dict],
                     has_migrations: bool, path_identifiers: set[str],
-                    invalid_event_contract: bool, touches_events: bool) -> list[tuple[str, str, str]]:
+                    invalid_event_contract: bool, touches_events: bool, intent: str = "") -> list[tuple[str, str, str]]:
     """Non-negotiable floors (feedback #6): each gate sets a minimum workflow that no score can buy past.
     Returns (gate, floor_workflow, reason)."""
     gates = []
@@ -1239,6 +1271,8 @@ def mandatory_gates(*, contract_schemas: list[str], event_payloads: list[str], s
     sensitive = SECURITY_TOKENS & {w.lower() for w in path_identifiers}
     if sensitive:
         gates.append(("security_sensitive", "guarded", f"security-sensitive identifiers on the path: {', '.join(sorted(sensitive))}"))
+    elif ae.sensitive_intent(intent):
+        gates.append(("security_sensitive", "guarded", "sensitive behavior in the task requires independent security review"))
     if invalid_event_contract and touches_events:
         gates.append(("invalid_contract", "guarded",
                       "event contract affected but contracts/events.yaml does not parse: event impact is incomplete"))
@@ -1248,11 +1282,25 @@ def mandatory_gates(*, contract_schemas: list[str], event_payloads: list[str], s
 # Dependency-ordered rollout for a multi-service change (feedback #9): a depended-upon (provider) service ships
 # its backward-compatible change before the consumer that depends on it.
 def rollout_order(must_change: list[str], secondary: list[dict], primary: str, graph: dict,
-                  files: list[str], apis: list[dict], publishes: list[dict]) -> list[dict]:
+                  files: list[str], apis: list[dict], publishes: list[dict], scope_proposal=()) -> list[dict]:
     deps = {(d["consumer"], d["provider"]) for d in graph.get("dependencies", [])}
+    # Explicit target dependencies complement the graph. Expand the schema before
+    # starting code that depends on it, even if that target sorts last by name.
     inside, order, remaining = set(must_change), [], list(must_change)
+    declared = defaultdict(set)
+    expansion = set()
+    for row in scope_proposal:
+        declared[row["target"]].add(row["path"])
+        deps.update((row["target"], provider) for provider in row["dependencies"]
+                    if provider in inside and provider != row["target"])
+        if row["migration"] == "expand":
+            expansion.add(row["target"])
+    deps.update((target, provider) for target in inside - expansion for provider in expansion)
+    cycles = set()
     while remaining:
         ready = [s for s in remaining if not any((s, prov) in deps and prov in remaining for prov in inside)]
+        if not ready and scope_proposal:
+            cycles.update(remaining)
         for svc in sorted(ready) or [remaining[0]]:     # break a cycle deterministically
             order.append(svc)
             remaining.remove(svc)
@@ -1261,13 +1309,16 @@ def rollout_order(must_change: list[str], secondary: list[dict], primary: str, g
     for i, svc in enumerate(order, 1):
         if svc == primary:
             svc_files = [f for f in files if in_service(f, primary)
-                         or (COMMON is not None and f.startswith(rel(COMMON) + "/"))]
+                         or ("common" not in inside and COMMON is not None and f.startswith(rel(COMMON) + "/"))]
             steps.append({"order": i, "service": svc, "files": svc_files,
                           "apis": [a["id"] for a in apis], "publishes": [pub["topic"] for pub in publishes]})
         else:
             sec = sec_by.get(svc, {})
             steps.append({"order": i, "service": svc, "files": sorted({d["file"] for d in sec.get("direct", [])}),
                           "apis": sec.get("apis", []), "publishes": sec.get("publishes", [])})
+        steps[-1]["files"] = sorted(set(steps[-1]["files"]) | declared[svc])
+        if svc in cycles:
+            steps[-1]["order_unresolved"] = True
     return steps
 
 
@@ -1325,12 +1376,13 @@ def write_clarifications(folder: Path, m: dict) -> list[str]:
            for u in asked if u["key"] not in known]
     if new:
         task_id = m["task"]["id"]
-        path.write_text(
+        text = (
             f"# Clarifications for {task_id}: questions only a person can answer. Read by tools/context/manifest.py.\n"
             "# The requester (or whoever owns the requirement) fills `answer`, `answered_by` and `date`; then\n"
             f"# /build-context {task_id} is run again and an answered question stops lowering confidence.\n"
             "# Agents never invent or change an answer (rule 40.2): record what the person said, in their words.\n"
-            + yaml.safe_dump({"answers": entries + new}, sort_keys=False, width=120, allow_unicode=True), encoding="utf-8")
+            + yaml.safe_dump({"answers": entries + new}, sort_keys=False, width=120, allow_unicode=True))
+        write_atomic(path, ae.text_bytes(path, text, git, ROOT))
     return [u["key"] for u in asked if u.get("status") != "answered"]
 
 
@@ -1611,7 +1663,7 @@ def route_support(winners, candidates, graph):
     """Break a tie only when one entry has a separately ranked caller or callee."""
     ranked = {}
     for hit in candidates[:10]:
-        if (hit.get("file") and hit.get("line") and hit["service"] in registry()
+        if (hit.get("file") and hit.get("line") and hit["service"] in analysis_targets()
                 and hit["via"].startswith("code ")):
             for item in candidate_symbols(symbol_index(hit["service"]), hit):
                 if not route_of(item):
@@ -1651,7 +1703,7 @@ def story_entry(candidates, graph, action, floor, *, choices=None):
     best = {}
     for rank, hit in enumerate(candidates[:10], 1):
         service = hit["service"]
-        if (service not in registry() or not hit.get("file") or not hit.get("line")
+        if (service not in analysis_targets() or not hit.get("file") or not hit.get("line")
                 or hit["score"] < floor or not hit["via"].startswith(("code ", "api "))):
             continue
         matches = candidate_symbols(symbol_index(service), hit)
@@ -1742,7 +1794,7 @@ def ranked_preview(task, seeds, candidates, primary, floor):
                     and re.search(r"\b(behaviou?r|logic|functionality)\s+unchanged\b", task, re.I))
     proposals = []
     for hit in candidates[:8]:
-        if (hit["score"] < floor or hit["service"] not in registry()
+        if (hit["score"] < floor or hit["service"] not in analysis_targets()
                 or not hit.get("file") or not hit.get("line")):
             continue
         for sym in candidate_symbols(symbol_index(hit["service"]), hit):
@@ -1766,7 +1818,7 @@ def model_references(symbols):
     if not ranges:
         return []
     classes = defaultdict(list)
-    for svc in registry():
+    for svc in analysis_targets():
         idx = symbol_index(svc)
         for s in idx.product_symbols():
             if s.language == "python" and s.kind == "class" and s.name in idx.tables:
@@ -1905,7 +1957,7 @@ def review_links(graph, symbols, sites=None):
                 file = edge["location"].rsplit(":", 1)[0]
                 links.append((file, api["id"], "caller"))
                 line = edge["location"].rsplit(":", 1)[1]
-                if line.isdigit() and edge["source"] in registry() and "static" in edge.get("evidence", []):
+                if line.isdigit() and edge["source"] in analysis_targets() and "static" in edge.get("evidence", []):
                     for consumer in boundary_evidence.consumers(symbol_index(edge["source"]), file, int(line)):
                         key = (consumer["file"], api["id"], "importer for review")
                         links.append(key)
@@ -1914,23 +1966,38 @@ def review_links(graph, symbols, sites=None):
     return links
 
 
+@common.inspection()
+def _test_roles(symbols, edits):
+    edit_files = set(edits)
+    return {"behavioural_check_targets": sorted({s.label() for s in symbols if s.file in edit_files}),
+            "review_only_targets": sorted({s.label() for s in symbols if s.file not in edit_files})}
+
+
 def analyse(task: str, task_id: str, service: str | None, explicit: list[str], kind: str | None, mode: str,
             expansions: list[str] | None = None, semantic: str = "auto",
             revision: int = 0, scope_changes: list | None = None, answers: dict | None = None,
-            input_hashes: dict | None = None, story_query: str | None = None) -> dict:
+            input_hashes: dict | None = None, story_query: str | None = None,
+            scope_proposal: list | None = None, progress=None) -> dict:
     config_locations.cache_clear()
     _mapped_graph.cache_clear()
     _forward_calls.cache_clear()
     _NODE_IDS.clear()
     cfg = brownfield_config()
+    scope_proposal = scope_proposal or []
+    proposed_files = {p["path"] for p in scope_proposal}
+    targets = analysis_targets()
     answers = answers or {}
     depth = int(cfg.get("transitive_depth", 3))
     story_pilot = bool(story_query) and (cfg.get("semantic") or {}).get("story_entry") is True
     terms = intake_terms(task, answers) if story_pilot else extract_terms(task)
+    if not service and explicit:
+        service = ae.qualified_target(explicit, targets, symbol_index)
     primary, service_scores = resolve_service(terms, service)
     expansions = expansions or []
     candidates, semantic_note, semantic_trace = [], None, None
     required = semantic != "off" and semantic_required()
+    if progress:
+        progress("target selection")
     initial_primary = primary
     lexical_probe = resolve_seeds(primary, terms, explicit, task) if not explicit else None
     lexical_empty = bool(lexical_probe) and not lexical_probe["symbols"] and not lexical_probe["identifiers"]
@@ -1940,12 +2007,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         candidates, semantic_note, semantic_trace = semantic_seeds(story_query or task, expansions)
         if semantic_note and required:
             raise SemanticRequired(f"{semantic_note} [python: {sys.executable}]")
-        if candidates and lexical_empty and not service:
-            votes: dict[str, float] = defaultdict(float)
-            for c in candidates[:6]:
-                votes[c["service"]] += c["score"]
-            primary = max(votes, key=votes.get) if votes.get(max(votes, key=votes.get), 0) else primary
-            service_scores = {**service_scores, **{f"semantic:{k}": round(v, 2) for k, v in votes.items()}}
+        if candidates and not service and not explicit:
+            primary, semantic_scores = ae.eligible_service(
+                primary, service_scores, terms, candidates, lexical_empty, targets)
+            service_scores.update(semantic_scores)
     index = symbol_index(primary)
     seeds = lexical_probe if lexical_probe is not None and primary == initial_primary else resolve_seeds(
         primary, terms, explicit, task)
@@ -2074,6 +2139,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                 seeds["symbols"].append(sym)
                 seeds["evidence"].append(dict(symbol=sym.label(), file=sym.file,
                                              matched=f"semantic {hit['score']:.2f} via {hit['via']}"))
+    if progress:
+        progress("semantic retrieval and seed resolution")
     # ---- direct: seeds + symbols reading seed identifiers + graphify 1-hop neighbours
     direct: dict[str, dict] = {}
     for sym in seeds["symbols"]:
@@ -2160,7 +2227,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             cross.append({"service": consumer, "channel": "event", "via": pub["topic"], "handler": edge.get("handler"),
                           "calls": callees, "evidence": edge["evidence"], "runtime": edge.get("runtime")})
     identifier_refs = []
-    for other in registry():
+    for other in analysis_targets():
         if other == primary or not seeds["identifiers"]:
             continue
         for sym in symbol_index(other).referencing(set(seeds["identifiers"]), include_tests=False):
@@ -2199,12 +2266,34 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         })
         consumer_symbols[svc] += saffected
 
+    # Cross-target references are review leads. A same-named symbol local to the
+    # consumer is not evidence that it uses the shared declaration.
+    shared_names = {s.name for s in seeds["symbols"] if s.service == "common"}
+    shared_tests = set()
+    if shared_names:
+        for target in sorted(targets.keys() - {"common"}):
+            other = symbol_index(target)
+            names = shared_names - {s.name for s in other.product_symbols()}
+            uses = [s for s in other.referencing(names) if s.refs & names]
+            for sym in uses:
+                if not sym.is_test:
+                    identifier_refs.append({"service": target, "symbol": sym.label(), "file": sym.file,
+                                            "line": sym.start, "uses": sorted(sym.refs & names),
+                                            "basis": "shared reference for review"})
+                    consumer_symbols[target].append(sym)
+            callers = [s for s in uses if not s.is_test]
+            shared_tests.update(s.file for s in uses if s.is_test)
+            if callers:
+                shared_tests.update(s.file for s, _, _ in other.dependents(callers, depth).values() if s.is_test)
     must_change = [primary] + [sec["service"] for sec in secondary]
+    must_change += sorted({p["target"] for p in scope_proposal} - set(must_change))
     enabled = cfg.get("enabled_services") or []
     execution = execution_enabled(must_change, enabled)
     disabled = [svc for svc, ok in execution.items() if not ok]
     all_services = sorted(set(must_change) | {c["service"] for c in cross} | {r["service"] for r in identifier_refs})
 
+    if progress:
+        progress("local and cross-target dependencies")
     # ---- data
     data = {"tables": [], "contract_schemas": sorted(affected_classes & {a["response_schema"] for a in _apis()} |
                                                      affected_classes & {a["request_schema"] for a in _apis()} - {None}),
@@ -2243,7 +2332,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                                  + ", ".join(uncertain[:3]))
     # code that names a touched table in SQL, directly or through a procedure that writes/reads it: any service, so a
     # second service sharing the table shows up
-    all_uses = [u for svc in registry() for u in sql_uses(svc)]
+    all_uses = [u for svc in analysis_targets() for u in sql_uses(svc)]
     for t in touched:
         key = sql_name(t["table"])
         t["code_uses"] = [f"{u['symbol']} {u['relation']} {u['object']} ({u['location']})" for u in all_uses
@@ -2275,15 +2364,19 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     elif any(not t["defined_in"] for t in touched):
         data["notes"].append("no CREATE TABLE in the repo's .sql files for: " + ", ".join(sorted(
             t["table"] for t in touched if not t["defined_in"])) + "; procedures, views or triggers on them are unknown")
+    for item in scope_proposal:
+        if item["action"] == "create_table":
+            data["tables"].append({"table": item["table"], "model": "proposed in " + item["path"],
+                                   "database": graph["services"].get(item["target"], {}).get("database")})
     has_migrations = migration_markers(must_change)
     create_all = any("create_all(" in t for t in index.texts.values())
     data["migration_tooling"] = "present" if has_migrations else (
-        "none (schema created by Database.create_all at startup)" if create_all else "none found")
+        "none (schema created by Database.create_all at startup)" if create_all else "unknown (no migration evidence)")
     if data["tables"] and not has_migrations:
         data["notes"].append("create_all() does not ALTER existing tables: new/changed columns need a database "
                              "reset or a hand-written migration for existing databases"
                              if create_all else
-                             "no schema-migration tooling found (Flyway, Liquibase, Alembic, EF Core, Prisma, ...): "
+                             "no migration evidence found: "
                              "new/changed columns need a hand-written migration or a schema reset for existing databases")
 
     # ---- data lineage (feedback #3): trace changed fields across service boundaries
@@ -2321,6 +2414,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         fields=changed_fields, classes_of_fields={c for c, fs in index.class_fields.items() if set(fs) & set(changed_fields)},
         topics=[p["topic"] for p in publishes] + [h["topic"] for h in handled]) if tc_cases else []
 
+    if progress:
+        progress("data and test impact")
     # ---- knowledge
     names = {s.name for s in direct_syms} | set(seeds["identifiers"]) | {p["topic"] for p in publishes}
     labels = {s.label() for s in direct_syms}
@@ -2343,7 +2438,12 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     doc_files = sorted(set(doc_paths()) | {ROOT / "README.md", ROOT / "contracts" / "events.yaml"})
     needles = labels | {i for i in seeds["identifiers"]} | {p["topic"] for p in publishes} | br_ids | \
         {a["id"].split(" ", 1)[1] for a in apis}
+    # Compile once. A cheap literal filter avoids a regex search for every token
+    # on every line. Preserve multiple overlapping matches and command exclusions.
+    matchers = {x: re.compile(rf"(?<![\w/]){re.escape(x)}(?![\w])") for x in needles if x}
     for path in doc_files:
+        if len(knowledge) >= 25 or not matchers:
+            break
         if not path.exists() or is_business_rule_file(path) or knowledge_excluded(path):
             continue
         fence = None
@@ -2353,7 +2453,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                 continue
             if fence in {"bash", "sh", "shell", "console", "powershell"}:
                 continue          # command examples, not knowledge
-            hit = sorted(x for x in needles if x and re.search(rf"(?<![\w/]){re.escape(x)}(?![\w])", line))
+            hit = sorted(x for x, pattern in matchers.items() if x in line and pattern.search(line))
             if hit:
                 knowledge.append({"path": rel(path), "line": n, "matched": hit, "text": line.strip()[:160]})
     knowledge = knowledge[:25]
@@ -2365,13 +2465,16 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     flags_path = ROOT / "config" / "flags.json"
     flags = (load_json(flags_path).get("flags") or {}) if flags_path.exists() else {}
     strings = {s for sym in affected for s in sym.strings}
+    def owner_for(target):
+        return (targets.get(target) or {}).get("owner") or graph["services"].get(target, {}).get("owner")
+
     config = {"flags": [{"flag": f, **{k: v for k, v in flags[f].items() if k in ("enabled", "value", "owner")}}
                         for f in sorted(strings & set(flags))],
               "env_vars": sorted({v for sym in affected for v in conventions.env_vars(source_of(sym))}),
               "subscriptions": {p["topic"]: p["subscribers"] for p in publishes},
               "service_registry": {s: {"port": graph["services"].get(s, {}).get("port"),
-                                       "owner": graph["services"].get(s, {}).get("owner")}
-                                   for s in {primary} | {c["service"] for c in cross}}}
+                                       "owner": owner_for(s)}
+                                   for s in set(must_change) | {c["service"] for c in cross}}}
     key_rules = conventions.rules(index.conventions, ROOT, "config_keys")
     if key_rules:
         keys = sorted({k for sym in affected for k in conventions.config_keys(
@@ -2394,10 +2497,15 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     # Mirrored test module names are leads only, never proof of coverage or authorization.
     modules = {(Path(s.file).parent.name, Path(s.file).stem)
                for s in review_symbols if s.language == "python"}
-    test_leads = sorted({f for svc in registry() for f in symbol_index(svc).texts
+    test_leads = sorted({f for svc in analysis_targets() for f in symbol_index(svc).texts
                          if f.endswith(".py") and is_test_path(f)
                          and Path(f).stem.startswith("test_")
                          and (Path(f).parent.name, Path(f).stem[5:]) in modules}) if modules else []
+    test_leads = sorted(set(test_leads) | shared_tests)
+    construction = ae.test_consumers(seeds["symbols"], targets, symbol_index, is_test_path)
+    for suite, paths in construction.items():
+        regression.setdefault(suite, [])
+        test_leads = sorted(set(test_leads).union(paths))
     # An imported client call is a review hint. Admission requires an independent seed.
     linked_files = {p for p, _, role in related if role != "importer for review"}
     files = sorted(set(files) | model_paths | {s.file for s, _ in proposals} | linked_files)
@@ -2420,7 +2528,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     sibling_handlers = []
     for topic in new_topics:
         family = topic.split(".")[0]
-        for svc in registry():
+        for svc in analysis_targets():
             for sibling, handler in handler_topics(svc).items():
                 if sibling.split(".")[0] == family and sibling != topic:
                     for sym in symbol_index(svc).find(handler):
@@ -2464,16 +2572,14 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         edit.add("contracts/events.yaml")
     changed_rules = set(terms.get("changing_rules") or [])
     edit |= {r["source"] for r in enrich_graph.business_rules() if r["id"] in changed_rules}
-    edit_candidates = sorted(p for p in edit if (ROOT / p).exists())
-    history = []
-    dirty_paths = {r[3:] for r in git("status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z").split("\0") if r} if has_git() else set()
-    for f in files if has_git() else []:
-        log = [dict(zip(("commit", "date", "subject"), l.split("|", 2)))
-               for l in git("log", "-n", "3", "--format=%h|%ad|%s", "--date=short", "--", f).splitlines()]
-        dirty = f in dirty_paths
-        history.append({"file": f, "commits": int(git("rev-list", "--count", "HEAD", "--", f) or 0),
-                        "recent": log, "uncommitted_changes": dirty})
+    files = sorted(set(files) | proposed_files)
+    edit_candidates = sorted({p for p in edit if (ROOT / p).exists()} | proposed_files)
+    if progress:
+        progress("knowledge, configuration and edit candidates")
+    history = ae.history(files, git) if has_git() else []
 
+    if progress:
+        progress("history")
     # ---- runtime evidence
     runtime = [{"edge": f"{c['service']} -> {c['via']}", **c["runtime"]} for c in cross if c.get("runtime")]
 
@@ -2545,7 +2651,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                                      f"events are in scope for review: {', '.join(siblings) or 'none'}"})
             continue
         unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "major", "key": f"new_concept:{token}",
-                         "text": f"`{token}` does not exist anywhere in the codebase — new concept: confirm type, default, "
+                         "text": f"`{token}` has no verified declaration yet. Check derived names and dependencies, then confirm type, default, "
                                  "validation, persistence, API exposure and event payload impact (the task may already state some)"})
     route_syms = [s for s in index.product_symbols() if route_of(s)]
     new_params = [q for q in terms["query_params"]
@@ -2618,7 +2724,12 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         has_migrations=has_migrations,
         path_identifiers={w for sym in direct_syms for w in (set(sym.refs) | set(sym.strings) | {sym.name})},
         invalid_event_contract=any(c["kind"] == "event_catalogue_not_strict_yaml" for c in graph["checks"]),
-        touches_events=bool(publishes or handled))
+        touches_events=bool(publishes or handled), intent=task)
+    if scope_proposal:
+        schema = any(item["migration"] != "none" for item in scope_proposal)
+        gate_floors.append(("schema_rollout" if schema else "file_proposal",
+                            "guarded" if schema else "plan-approve-execute",
+                            "External review required for proposed paths and rollout."))
     if any(g[0] == "invalid_contract" for g in gate_floors):
         # feedback #5: an unparseable event contract makes event impact incomplete -> blocking, not just a conflict
         unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": "blocking", "key": "invalid_event_contract",
@@ -2650,7 +2761,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                                                      else "(set brownfield.external_catalog to check a service/registry inventory)")})
 
     # ---- dependency-ordered rollout (feedback #9)
-    rollout = rollout_order(must_change, secondary, primary, graph, files, apis, publishes)
+    rollout = rollout_order(must_change, secondary, primary, graph, files, apis, publishes, scope_proposal)
+    if any(step.get("order_unresolved") for step in rollout):
+        unknowns.append({"id": f"U-{len(unknowns)+1}", "severity": "blocking", "key": "rollout_cycle",
+                         "text": "Resolve the dependency cycle and review migration compatibility before rollout."})
     touched_topics = {p["topic"] for p in publishes} | {h["topic"] for h in handled}
     touched_services = {primary} | {c["service"] for c in cross}
     affected_apis = {a["id"] for a in apis}
@@ -2761,6 +2875,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     levels = cfg["risk_levels"]
     level = "low" if score <= levels["low"] else "medium" if score <= levels["medium"] else "high" if score <= levels["high"] else "critical"
 
+    if progress:
+        progress("evidence and gates")
     # ---- workflow selection
     thresholds = cfg["confidence"]
     # precedence (strictest first): analyze-only > clarify > guarded > plan-approve-execute > fast-track
@@ -2784,7 +2900,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         if floor != workflow:
             reason = f"{reason}; raised to {floor} by mandatory gate(s): " + ", ".join(g[0] for g in gate_floors)
             workflow = floor
-    unowned = missing_owners(consumers or [primary], {s: graph["services"].get(s, {}).get("owner") for s in all_services})
+    unowned = missing_owners(consumers or [primary], {s: owner_for(s) for s in all_services})
     unowned_note = (f" (no owner recorded for {', '.join(unowned)}: the approver names the owner in the Owner sign-off row)"
                     if unowned else "")
     gates = {
@@ -2815,7 +2931,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     # pass/fail commands only. The refresh itself is a change-agent step (/refresh-context); these prove it happened
     # after the last edit. New tests are a requirement, not a command: tests.change_specific_tests_required.
     required_checks.append(f"python tools/context/refresh.py --check{task_flag}")
-    required_checks.append(f"python tools/context/manifest.py --verify-scope {task_id}")
+    required_checks.append(f"python tools/context/manifest.py --verify-scope {task_id}"
+                           + (" --reviewed-scope <approved-digest>" if scope_proposal else ""))
 
     def sym_entry(sym: Symbol, why: str, level: int | None = None) -> dict:
         return dependency_entry(sym, why, level,
@@ -2824,8 +2941,11 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
 
     if guard and semantic_trace is not None:
         semantic_trace["weak_seed_guard"] = {**guard, "selected_files": len(files), "workflow": workflow}
+    external = ae.dependency_sources(cfg)
     return {
         "schema_version": 2,
+        "behavior_citations": True,
+        **({"external_symbols": external} if external else {}),
         "task": {"id": task_id, "objective": task.strip(), "type": kind or classify(task), "mode": mode,
                  "created": date.today().isoformat(), "commit": head_commit()},
         "intake": {"identifiers": terms["identifiers"], "apis": [f"{m} {p}".strip() for m, p in terms["apis"]],
@@ -2836,6 +2956,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                                               for s in tc_sources if s["path"].startswith("..")}),
         "revision": revision,
         "scope_changes": scope_changes or [],
+        **({"scope_proposal": scope_proposal} if scope_proposal else {}),
         "services": {"primary": primary, "must_change": must_change,
                      "impacted": [c for c in consumers if c not in must_change], "execution_enabled": execution,
                      "coverage": coverage},
@@ -2874,12 +2995,13 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         # one must-change service: its only rollout step is that service with `files`, `apis` and `events.publishes`
         **({"rollout": rollout} if len(must_change) > 1 else {}),
         "tests": {**({"review_candidates": test_leads} if test_leads else {}),
+                  **({"construction_candidates": construction} if construction else {}),
                   "by_symbol": tests_by_symbol_output(tests_by_symbol), "regression_suites": regression,
                   "static_test_refs": grouped_labels(affected_tests_static),
                   "e2e": e2e, "uncovered_symbols": uncovered, "coverage_source": f"var/quality/{primary}-coverage.json" if has_cov else None,
                   "selection_basis": "line coverage selects tests that executed the changed lines; it does not prove they assert the new behaviour",
                   "change_specific_tests_required": True,
-                  "behavioural_check_targets": sorted({s.label() for s in direct_syms}),
+                  **_test_roles(direct_syms, edit_candidates),
                   **({"test_cases": {
                       "sources": tc_summary,
                       "direct": [case_output(c) for c in impacted_cases if c["tier"] == "direct"],
@@ -2899,12 +3021,14 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         "history": history,
         "runtime_evidence": runtime,
         "memory": memory,
-        "freshness": {**freshness, "service_graph_commit": graph.get("built_at_commit"), "build_config": build_config(),
+        "freshness": {**freshness, "evidence_policy": common.data_digest(cfg),
+                      "service_graph_commit": graph.get("built_at_commit"), "build_config": build_config(),
                       "source_state": source_state(input_hashes),
                       **({"knowledge_base": kb_state["state"]} if kb_state["state"] != "absent" else {})},
         "unknowns": unknowns,
         "conflicts": conflicts,
-        "confidence": {"overall": overall, "components": components, "weights": weights, "critical_gaps": critical_gaps,
+        "confidence": {"overall": overall, "discovery": ae.discovery_confidence(components, weights),
+                       "components": components, "weights": weights, "critical_gaps": critical_gaps,
                        "thresholds": {"clarify_below": thresholds["plan"], "fast_track_from": thresholds["execute"]},
                        "next_actions": actions},
         "risk": {"level": level, "score": score, "factors": [f for _, f in factors],
@@ -3032,6 +3156,8 @@ def render_summary(m: dict) -> str:
         "| Type | Must change | Impacted services | Confidence | Risk | Workflow |", "|---|---|---|---|---|---|",
         f"| {t['type']} | {', '.join(m['services']['must_change'])} | {', '.join(m['services']['impacted']) or '—'} | "
         f"**{m['confidence']['overall']}** | **{m['risk']['level']}** ({m['risk']['score']}) | **{workflow}** |", "",
+        *([f"- Discovery confidence {m['confidence']['discovery']} (excludes test evidence). "
+           "The workflow uses the gated confidence above."] if "discovery" in m["confidence"] else []),
         f"- Scope: {len(m['files'])} file(s), {len(m['apis'])} API(s), "
         f"{len(m['dependencies']['cross_service'])} cross-service consumer edge(s)",
         f"- Mandatory gates: {', '.join(f'`{g}`' for g in gates) or 'none'}",
@@ -3180,6 +3306,22 @@ def discovery_report(m: dict) -> str:
 
 
 def render_impact(m: dict) -> str:
+    """Bound the generated narrative without trimming any authoritative manifest fields."""
+    body = _impact_body(m)
+    if len(body.encode()) <= 32768:
+        return body
+    compact = []
+    for block in re.split(r"(?=^### )", body, flags=re.M):
+        if (len(block.encode()) <= 3072 or block.startswith(("### Risk", "### Workflow", "### Unknown",
+                                                           "### Conflict", "### Rollout", "### Scope", "### Proposed"))):
+            compact.append(block)
+        else:
+            visible = block.encode()[:2500].decode("utf-8", errors="ignore").rsplit("\n", 1)[0]
+            compact.append(visible[:2500] + "\n\n**More evidence in context-manifest.yaml.** Review the complete section before approval.\n\n")
+    return "".join(compact)
+
+
+def _impact_body(m: dict) -> str:
     """`## Impact analysis` body of change.md: the five dimensions, risk, unknowns and workflow up front; seeds,
     knowledge, confidence and the retrieval log folded into a collapsed evidence section."""
     d = m["dependencies"]
@@ -3193,6 +3335,13 @@ def render_impact(m: dict) -> str:
             out.append(f"- APIs: {', '.join(f'`{a}`' for a in sec['apis'])}")
         if sec["publishes"]:
             out.append(f"- publishes {', '.join(sec['publishes'])} → {', '.join(sec['subscribers']) or 'no subscribers'}")
+    if m.get("scope_proposal"):
+        out += ["", "**File proposals requiring review**", ""]
+        for p in m["scope_proposal"]:
+            out.append(f"- {p['action']} `{p['path']}` in {p['target']} ({p['owner']}) — {p['reason']}. "
+                       f"Migration {p['migration']}. Dependencies {', '.join(p['dependencies']) or 'none'}.")
+            if "rollout" in p:
+                out.extend(f"  - {phase} — {p['rollout'][phase]}" for phase in scope_proposals.PHASES)
     if m.get("supporting_files"):
         out += ["", f"Supporting files the change may need to update: {', '.join(m['supporting_files'])}"]
     out += ["", "### 2. Transitive impact", ""]
@@ -3331,9 +3480,12 @@ def render_impact(m: dict) -> str:
         out += [f"- _{a['note']}_" for a in actions if a.get("note")]
     out += ["", "### Conflicts", ""] + ([f"- {c['text']}" for c in m["conflicts"]] or ["- none"])
     if len(m["services"]["must_change"]) > 1:
-        out += ["", "### Rollout (dependency-ordered)", ""]
+        unresolved = any(step.get("order_unresolved") for step in m.get("rollout", []))
+        out += ["", "### Rollout (blocked by dependency cycle)" if unresolved
+                else "### Rollout (dependency-ordered)", ""]
         for step in m.get("rollout", []):
-            out.append(f"{step['order']}. **{step['service']}** — {len(step['files'])} file(s); "
+            label = "Shared library build" if step["service"] == "common" else step["service"]
+            out.append(f"{step['order']}. **{label}** — {len(step['files'])} file(s); "
                        f"apis: {', '.join(step['apis']) or '—'}; publishes: {', '.join(step['publishes']) or '—'}")
     w = m["workflow"]
     out += ["", "### Workflow", ""] + workflow_head(m) + ["", "Human gates:", ""]
@@ -3402,7 +3554,7 @@ def write_change_doc(path: Path, m: dict, task: str) -> None:
             plan = re.search(r"^## Change plan\b", doc, re.M)
             at = plan.start() if plan else len(doc)
             doc = f"{doc[:at].rstrip()}\n\n## Impact analysis\n\n{block}\n\n{doc[at:]}"
-    path.write_text(doc.rstrip() + "\n", encoding="utf-8")
+    write_atomic(path, ae.text_bytes(path, doc.rstrip() + "\n", git, ROOT))
 
 
 def task_text(text: str) -> str:
@@ -3445,6 +3597,8 @@ def scope_digest(prior, baseline, delta):
                "objective": prior["task"]["objective"], "files": sorted(prior["files"]),
                "supporting": sorted(prior.get("supporting_files") or []),
                "seeds": prior["seeds"]["explicit_seeds"], "changes": prior["scope_changes"], "delta": delta}
+    if prior.get("scope_proposal"):
+        payload["scope_proposal"] = prior["scope_proposal"]
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -3455,19 +3609,7 @@ def amendment_proposal(prior, baseline, graph):
 
 
 def reservation_path(name: str) -> str:
-    """Use portable relative file names. Reject aliases instead of reserving a different file."""
-    from pathlib import PureWindowsPath
-    portable = name.replace("\\", "/")
-    win = PureWindowsPath(portable)
-    if (win.drive or win.root or ":" in portable
-            or any(part in ("", ".", "..") or part.endswith((" ", ".")) for part in portable.split("/"))):
-        raise ValueError(f"unsafe reservation path {name!r}")
-    path = ROOT / portable
-    if path.resolve() != path or any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(ROOT)):
-        raise ValueError(f"cannot reserve through a symlink: {name}")
-    if path.exists() and (not path.is_file() or path.stat().st_nlink > 1):
-        raise ValueError(f"expected an unaliased file: {name}")
-    return portable
+    return scope_proposals.portable_path(ROOT, name)
 
 
 def reservations():
@@ -3478,7 +3620,8 @@ def reservations():
     return entries
 
 
-def update_reservations(folder: Path, task_id: str, names: list[str]) -> None:
+def update_reservations(folder: Path, task_id: str, names: list[str],
+                        reviewed_scope=None, recover_created=None) -> None:
     """All requested paths or none. A release is explicit, even after a crash."""
     with refresh_lock():
         prior = load_yaml(folder / "context-manifest.yaml")
@@ -3491,22 +3634,52 @@ def update_reservations(folder: Path, task_id: str, names: list[str]) -> None:
             base = load_json(folder / "baseline.json")
             if base.get("revision") != 0 or not isinstance(base.get("files"), dict):
                 raise ValueError("restore the original pre-edit baseline before reserving")
-            allowed = set(prior["files"]) | set(prior.get("supporting_files") or [])
+            declared = {p["path"]: p for p in prior.get("scope_proposal", [])}
+            if declared:
+                doc = (folder / CHANGE_DOC).read_text(encoding="utf-8")
+                expected = scope_proposals.review_digest(prior, base, doc)
+                if reviewed_scope != expected:
+                    raise ValueError("missing or stale --reviewed-scope. Check the plan and obtain external approval")
+                check = check_plan(doc, prior, lambda p: (ROOT / p).exists(), _symbol_lookup(prior))
+                if not check["ok"]:
+                    raise ValueError("plan check failed: " + "; ".join(check["problems"]))
+            elif reviewed_scope or recover_created or base.get("scope_review_required"):
+                raise ValueError("reservation reviews require a scope proposal")
+            artifacts = {rel(folder / p) for p in (CHANGE_DOC, "decision-ledger.md")} if folder == CHANGES / task_id else set()
+            errors, recovering, batch = [], {}, {}
             for raw in names:
-                name = reservation_path(raw)
-                if name not in allowed and not is_test_path(name):
-                    raise ValueError(f"{name} is outside planned scope")
-                owner = owners.get(name.casefold())
-                if owner:
-                    raise ValueError(f"{name} already reserved by {owner}, reconcile before editing")
-                path = ROOT / name
-                if (normalized_md5(path) if path.exists() else None) != base["files"].get(name):
-                    raise ValueError(f"{name} differs from original baseline, refresh and replan")
-                owners[name.casefold()] = task_id
+                try:
+                    name = reservation_path(raw)
+                    key = name.casefold()
+                    if batch.setdefault(key, name) != name:
+                        raise ValueError("case alias of another requested path")
+                    if name not in artifacts and not scope_proposals.in_scope(prior, name):
+                        raise ValueError("outside planned scope")
+                    owner = owners.get(key)
+                    if owner and owner != task_id:
+                        raise ValueError(f"already reserved by {owner}, reconcile before editing")
+                    path = ROOT / name
+                    if not owner and name not in artifacts:
+                        actual = normalized_md5(path) if path.exists() else None
+                        if actual != base["files"].get(name):
+                            if name in declared and name not in base["files"] and declared[name]["action"] != "edit":
+                                recovering[name] = [declared[name]["owner"], hashlib.sha256(path.read_bytes()).hexdigest()]
+                            else:
+                                raise ValueError("differs from original baseline, refresh and replan")
+                    owners[key] = task_id
+                except (ValueError, OSError) as exc:
+                    errors.append(f"{raw}: {exc}")
+            if recovering:
+                proof = scope_proposals.digest([reviewed_scope, recovering])
+                if recover_created != proof:
+                    errors.append(f"{sorted(recovering)} already created. Obtain external owner review of the "
+                                  f"current files before retrying with --recover-created {proof}")
+            if errors:
+                raise ValueError("no paths reserved. " + "; ".join(errors))
         write_atomic(LOCAL_STATE / "writers.json", json.dumps(owners, sort_keys=True))
 
 
-def scope_drift(prior, graph, baseline, current, reviewed_scope=None):
+def scope_drift(prior, graph, baseline, current, reviewed_scope=None, doc=None):
     """An amendment describes a proposal. It never grants its own approval."""
     if not baseline or "dependencies" not in baseline or "files" not in baseline:
         return {"baseline": ["Missing pre-edit snapshot. Restore the reviewed artifacts or replan from a clean original."]}
@@ -3516,17 +3689,23 @@ def scope_drift(prior, graph, baseline, current, reviewed_scope=None):
             or (changed_revision and prior["scope_changes"][-1].get("revision") != revision)):
         return {"baseline": ["Incompatible baseline revision. Restore the original or replan."]}
     before = baseline["files"]
-    allowed = set(prior["files"]) | set(prior.get("supporting_files", []))
+    allowed = scope_proposals.admitted(prior)
     changed = {f for f in set(before) | set(current) if before.get(f) != current.get(f)}
-    outside = sorted(f for f in changed - allowed if not is_test_path(f))
-    drift = {"unplanned_edits": outside} if outside else {}
+    drift = {}
+    review_errors = scope_proposals.verify(ROOT, prior, baseline, current, doc, reviewed_scope)
+    if review_errors:
+        drift["proposal_review"] = review_errors
     owners = reservations()
     task_id = prior.get("task", {}).get("id")
-    conflicts = sorted(f for f in changed & allowed if owners.get(f.casefold()) not in (None, task_id))
+    conflicts = sorted(f for f in changed if owners.get(f.casefold()) not in (None, task_id))
+    mine = changed.difference(conflicts)
+    outside = sorted(f for f in mine - allowed if not scope_proposals.in_scope(prior, f))
+    if outside:
+        drift["unplanned_edits"] = outside
     if conflicts:
         drift["other_writers"] = conflicts
-    if task_id in owners.values():
-        unreserved = sorted(f for f in changed if owners.get(f.casefold()) != task_id)
+    if task_id in owners.values() or prior.get("scope_proposal"):
+        unreserved = sorted(f for f in mine if owners.get(f.casefold()) != task_id)
         if unreserved:
             drift["unreserved_changes"] = unreserved
     delta = dependency_delta(baseline["dependencies"], dependency_counts(graph))
@@ -3535,7 +3714,7 @@ def scope_drift(prior, graph, baseline, current, reviewed_scope=None):
         actual = {**delta, "digest": scope_digest(prior, baseline, delta)}
         if proposed != actual:
             drift["amendment"] = ["Dependencies or scope changed after proposal. Amend and review again."]
-        elif reviewed_scope != actual["digest"]:
+        elif not prior.get("scope_proposal") and reviewed_scope != actual["digest"]:
             drift["amendment"] = ["Pending external review of dependency proposal", actual["digest"]]
         else:
             return drift
@@ -3544,10 +3723,10 @@ def scope_drift(prior, graph, baseline, current, reviewed_scope=None):
 
 
 def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None = None,
-                 reviewed_scope: str | None = None) -> dict:
+                 reviewed_scope: str | None = None, doc: str | None = None) -> dict:
     """Post-change scope check (rule 40.4): re-analyse the approved manifest's explicit seeds against the refreshed
     graphs. The code now contains the change, so readers, callers, consumers and gates it introduced become visible.
-    Anything beyond the approved scope needs a scope-change request (--amend). Test files may always change.
+    Anything beyond approved scope requires amendment. Exact proposals include tests.
     Semantic search is off: approved scope is defined by the explicit seeds, and the check must be reproducible."""
     seeds = prior["seeds"].get("explicit_seeds")
     if not seeds:
@@ -3557,7 +3736,8 @@ def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None
     hashes = source_state_files()
     now = analyse(task["objective"], task["id"], prior["services"]["primary"], seeds, task.get("type"),
                   task.get("mode", "execute"), semantic="off", revision=prior.get("revision", 0),
-                  scope_changes=prior.get("scope_changes", []), answers=answers, input_hashes=hashes)
+                  scope_changes=prior.get("scope_changes", []), answers=answers, input_hashes=hashes,
+                  scope_proposal=prior.get("scope_proposal"))
 
     def scope_files(m: dict) -> set[str]:
         return set(m["files"]) | set(m.get("supporting_files") or [])
@@ -3575,7 +3755,7 @@ def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None
     added = sorted(scope_files(now) - scope_files(prior))
     approved_workflow = effective_workflow(prior)
     grew = {
-        "files": [f for f in added if "/tests/" not in f],
+        "files": [f for f in added if not is_test_path(f)],
         "services": sorted(services(now) - services(prior)),
         "consumers": sorted(consumers(now) - consumers(prior)),
         "mandatory_gates": sorted(gates(now) - gates(prior)),
@@ -3584,17 +3764,32 @@ def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None
         "workflow": (f"{approved_workflow} -> {now['workflow']['selected']}"
                      if stricter(approved_workflow, now["workflow"]["selected"]) != approved_workflow else None),
     }
+    if prior.get("scope_proposal") and baseline is None:
+        grew["baseline"] = ["restore original baseline for exact path verification"]
     if baseline is not None:
-        grew.update(scope_drift(prior, service_graph(), baseline, product_files(hashes), reviewed_scope))
+        current = scope_proposals.snapshot(ROOT, prior, product_files(hashes))
+        grew.update(scope_drift(prior, service_graph(), baseline, current, reviewed_scope, doc))
+        if "security_sensitive" not in gates(prior) and "files" in baseline:
+            before = baseline["files"]
+            changed = {name for name in set(before) | set(current)
+                       if before.get(name) != current.get(name) and not is_test_path(name)}
+            if ae.sensitive_edits(ROOT, changed, baseline.get("commit"), git):
+                grew["mandatory_gates"] = sorted(set(grew["mandatory_gates"]) | {"security_sensitive"})
+        declared_files = {s.get("file") for s in now["dependencies"].get("direct", [])}
+        verified_edits = sorted(name for name in declared_files if name and not is_test_path(name)
+                                and baseline.get("files", {}).get(name) != current.get(name))
         if now["freshness"]["code_graph"] != "fresh" or sg.freshness()["state"] != "fresh" or refresh_in_progress():
             grew["freshness"] = ["refresh graphs and repeat verification"]
         if now["seeds"].get("unresolved"):
             grew["unresolved_seeds"] = [str(item) for item in now["seeds"]["unresolved"]]
-    grew = {k: v for k, v in grew.items() if v}
-    return {"task_id": task["id"], "within_scope": not grew,
-            **({"reviewed_scope": reviewed_scope} if reviewed_scope and prior.get("dependency_proposal")
-               and not grew else {}), "grew": grew,
-            "new_test_files": [f for f in added if "/tests/" in f],
+    blockers = ae.scope_blocks(grew)
+    grew = {k: v for k, v in grew.items() if v and not ae.scope_blocks({k: v})}
+    return {"task_id": task["id"], "within_scope": not (grew or blockers),
+            **({"blocked": blockers} if blockers else {}),
+            **({"reviewed_scope": reviewed_scope} if reviewed_scope and (prior.get("dependency_proposal") or prior.get("scope_proposal"))
+               and not (grew or blockers) else {}), "grew": grew,
+            **({"observed_behavior_changes": verified_edits} if baseline is not None and verified_edits else {}),
+            "new_test_files": [f for f in added if is_test_path(f)],
             "no_longer_reached": sorted(scope_files(prior) - scope_files(now)),
             "checked_at_commit": head_commit(), "freshness": now["freshness"]}
 
@@ -3614,13 +3809,15 @@ def write_scope_check(out: Path, result: dict) -> str:
     grew = "; ".join(f"{k}: {v if isinstance(v, str) else ', '.join(v)}" for k, v in result["grew"].items())
     body = "\n".join([
         "### Scope check", "",
-        ("Within the approved scope" if result["within_scope"] else f"**Scope grew** — {grew}. Amend the manifest "
+        ("Within the approved scope" if result["within_scope"] else
+         f"**Blocked** — {result['blocked']}. Resolve these conditions and repeat verification." if result.get("blocked")
+         else f"**Scope grew** — {grew}. Amend the manifest "
          f"(`manifest.py --amend {result['task_id']} --add-seed <...> --reason <...>`) before continuing")
         + f" (`manifest.py --verify-scope`, commit `{result['checked_at_commit'] or 'none'}`, "
           f"code graph {result['freshness']['code_graph']}).", "", "```yaml", text.rstrip(), "```"])
-    doc.write_text(put_section_block(doc.read_text(encoding="utf-8"), VERIFICATION_SECTION, "scope-check", body,
-                                     "tools/context/manifest.py --verify-scope", before=EVALUATION_SECTION),
-                   encoding="utf-8")
+    updated = put_section_block(doc.read_text(encoding="utf-8"), VERIFICATION_SECTION, "scope-check", body,
+                                     "tools/context/manifest.py --verify-scope", before=EVALUATION_SECTION)
+    write_atomic(doc, ae.text_bytes(doc, updated, git, ROOT))
     return f"{rel(out)}/{CHANGE_DOC} (## {VERIFICATION_SECTION} -> Scope check)"
 
 
@@ -3667,8 +3864,12 @@ def check_plan(doc: str, manifest: dict, exists, known_symbol) -> dict:
     steps = [r for r in steps if r and re.match(r"^\d+[a-z]?$", r[0].strip("* "))]
     acs = [r[0].strip("* ") for r in _table_rows(_subsection(plan, "Acceptance criteria")) if r]
     acs = [a for a in acs if re.fullmatch(r"AC-\d+", a)]
-    scope = set(manifest.get("files") or []) | set(manifest.get("supporting_files") or [])
+    scope = scope_proposals.admitted(manifest)
+    proposed = {p["path"]: p for p in manifest.get("scope_proposal", [])}
     problems, new_files, new_symbols, checked_files, checked_symbols = [], [], [], set(), set()
+    symbol_sources = {"Declared in plan": [], "External dependency": [], "Ambiguous": [], "Repository": []}
+    behavior_checks = []
+    claims = set()
     if not steps:
         problems.append("no step rows found under `### Steps` in `## Change plan`")
     # a bare file name (`FooTest.java`) stands for the one path with that name among the paths the plan or the
@@ -3681,6 +3882,9 @@ def check_plan(doc: str, manifest: dict, exists, known_symbol) -> dict:
         # columns: # | File | Change | Cites; the Cites column holds manifest keys, not code
         step, file_cell = row[0].strip("* "), row[1] if len(row) > 1 else ""
         rest = " | ".join(row[2:-1] if len(row) >= 4 else row[2:])
+        if ("risk" in manifest and ae.sensitive_intent(rest)
+                and not any(g["gate"] == "security_sensitive" for g in manifest["risk"].get("mandatory_gates", []))):
+            problems.append(f"step {step}: sensitive operation needs a security_sensitive gate and independent review")
         exact = re.sub(r":\d+(?:-\d+)?$", "", file_cell.strip("`"))
         paths = [exact] if exact in scope else list(dict.fromkeys(m.group(1) for m in _PATH.finditer(file_cell)))
         if not paths and re.fullmatch(r"[\s—–\-]*|(?i:none|n/a)", file_cell):
@@ -3699,6 +3903,19 @@ def check_plan(doc: str, manifest: dict, exists, known_symbol) -> dict:
         for path in paths:
             checked_files.add(path)
             test = is_test_path(path)
+            if proposed:
+                try:
+                    if reservation_path(path) != path or not scope_proposals.in_scope(manifest, path):
+                        raise ValueError("outside the declared scope, include test paths in the proposal")
+                except (ValueError, OSError) as exc:
+                    problems.append(f"step {step}: {path}: {exc}")
+                    continue
+                if path in proposed and not exists(path):
+                    if proposed[path]["action"] == "edit":
+                        problems.append(f"step {step}: proposed edit {path} is missing")
+                    else:
+                        new_files.append(f"`{path}` (step {step}, proposed)")
+                    continue
             if not exists(path):
                 suffix = [p for p in scope if p.endswith("/" + path)]
                 if len(suffix) == 1:
@@ -3715,28 +3932,57 @@ def check_plan(doc: str, manifest: dict, exists, known_symbol) -> dict:
                 problems.append(f"step {step}: `{path}` is not in the manifest's `files` or `supporting_files` "
                                 "(widen the scope with a `--seed` run, or drop the step)")
         for span in dict.fromkeys(_CODE_SPAN.findall(rest)):
-            if _looks_like_symbol(span) and span not in checked_symbols and span.split(".")[0] not in manifest:
+            if _looks_like_symbol(span) and span.split(".")[0] not in manifest:
+                tag = f"`{span}` (step {step})"
+                if re.search(r"\b(throws?|returns?|raises?|defaults?|exceptions?|invalid|empty|null|fails?)\b", rest, re.I):
+                    behavior_checks.append(tag)
+                    claims.add((step, span))
+                if span in checked_symbols:
+                    continue
                 checked_symbols.add(span)
-                if not known_symbol(span):
-                    new_symbols.append(f"`{span}` (step {step})")
+                locations = getattr(known_symbol, "definitions", {}).get(span.removesuffix("()"), set())
+                if len(locations) > 1:
+                    symbol_sources["Ambiguous"].append(f"{tag} — " + ", ".join(sorted(locations)))
+                elif locations:
+                    symbol_sources["Repository"].append(f"{tag} — " + next(iter(locations)))
+                elif not known_symbol(span):
+                    # Require a declaration or an explicit dependency mapping, never
+                    # infer an external symbol from an unfamiliar spelling alone.
+                    declared = {Path(p).stem for p, entry in proposed.items() if entry["action"] == "create"}
+                    external = manifest.get("external_symbols") or {}
+                    if span.split(".")[0] in declared:
+                        symbol_sources["Declared in plan"].append(tag)
+                    elif span in external and external[span]:
+                        symbol_sources["External dependency"].append(f"{tag} — {external[span]}")
+                    else:
+                        new_symbols.append(tag)
+    if claims and manifest.get("behavior_citations"):
+        citations = _table_rows(_subsection(plan, "Behavior evidence"))
+        problems.extend(evidence_review.validate_behavior(ROOT, claims, citations))
+    problems.extend(f"{name}: proposed path has no plan step" for name in sorted(proposed.keys() - checked_files))
     carried = " ".join(" ".join(r) for r in steps) + "\n" + _subsection(plan, "Required checks")
     for ac in acs:
         if not re.search(rf"\b{re.escape(ac)}\b", carried):
             problems.append(f"{ac} is carried by no step or required check")
+    for item in proposed.values():
+        if item["action"] == "create_table" and item["table"] not in carried:
+            problems.append(f"{item['table']}: missing proposed table in the steps or checks")
     evidence = {}
     if manifest.get("evidence_review"):
         rows = _table_rows(_subsection(plan, "Evidence review"))
         evidence = evidence_review.validate(ROOT, manifest["evidence_review"], rows, acs, scope, checked_files)
         problems.extend(evidence.pop("problems"))
-    return {**evidence, "steps": len(steps), "files": len(checked_files), "symbols": len(checked_symbols),
+    return {**evidence, "symbol_sources": symbol_sources, "behavior_checks": behavior_checks,
+            "steps": len(steps), "files": len(checked_files), "symbols": len(checked_symbols),
             "acceptance_criteria": len(acs), "problems": problems, "new_files": new_files,
             "symbols_not_in_code": new_symbols, "ok": not problems}
 
 
 def _symbol_lookup(manifest: dict):
     services = [s for s in dict.fromkeys([manifest.get("services", {}).get("primary"),
-                                          *manifest.get("services", {}).get("must_change", [])]) if s]
-    names, texts = set(), []
+                                          *manifest.get("services", {}).get("must_change", []),
+                                          *analysis_targets()]) if s]
+    definitions = defaultdict(set)
     for service in services:
         try:
             index = symbol_index(service)
@@ -3744,19 +3990,17 @@ def _symbol_lookup(manifest: dict):
             continue
         for sym in index.symbols:
             parts = sym.qualname.split(".")
-            names.update(".".join(parts[i:]) for i in range(len(parts)))
+            for i in range(len(parts)):
+                definitions[".".join(parts[i:])].add(f"{sym.file}:{sym.start}")
+            definitions[f"{sym.module}.{sym.qualname}"].add(f"{sym.file}:{sym.start}")
         for cls, fields in index.class_fields.items():
-            names.update(fields)
-            names.update(f"{cls}.{f}" for f in fields)
-        texts.extend(index.texts.values())
-    corpus = "\n".join(texts)
+            for field in fields:
+                for name in (field, f"{cls}.{field}"):
+                    definitions[name].add(f"{service}:{cls}.{field}")
 
     def known(span: str) -> bool:
-        bare = span.removesuffix("()")
-        if bare in names:
-            return True
-        # enum constants, annotations and other identifiers the symbol index does not list as symbols
-        return bool(re.search(rf"\b{re.escape(bare.rsplit('.', 1)[-1])}\b", corpus))
+        return len(definitions.get(span.removesuffix("()"), ())) == 1
+    known.definitions = definitions
     return known
 
 
@@ -3775,10 +4019,16 @@ def write_plan_check(out: Path, result: dict) -> str:
     if result["new_files"]:
         lines.append("- New files: " + ", ".join(result["new_files"]))
     if result["symbols_not_in_code"]:
-        lines.append("- Not in the code (new in this change, or misnamed): " + ", ".join(result["symbols_not_in_code"]))
+        lines.append("- Unresolved names (check external dependency, spelling or declaration): " + ", ".join(result["symbols_not_in_code"]))
+    for category, entries in result.get("symbol_sources", {}).items():
+        if entries:
+            lines.append(f"- {category}: " + ", ".join(entries))
+    if result.get("behavior_checks"):
+        lines.append("- Independent review required for behavior-sensitive calls: " + ", ".join(result["behavior_checks"]))
     doc = out / CHANGE_DOC
-    doc.write_text(put_section_block(doc.read_text(encoding="utf-8"), GOLDFISH_SECTION, "plan-check", "\n".join(lines),
-                                     "tools/context/manifest.py --check-plan"), encoding="utf-8")
+    updated = put_section_block(doc.read_text(encoding="utf-8"), GOLDFISH_SECTION, "plan-check", "\n".join(lines),
+                                     "tools/context/manifest.py --check-plan")
+    write_atomic(doc, ae.text_bytes(doc, updated, git, ROOT))
     return f"{rel(out)}/{CHANGE_DOC} (## {GOLDFISH_SECTION} -> Plan check)"
 
 
@@ -3807,8 +4057,18 @@ def main() -> int:
     parser.add_argument("--add-seed", action="append", default=[],
                         help="with --amend: extra symbol/field/service:symbol to bring into scope")
     parser.add_argument("--reason", help="with --amend: why the scope changed (recorded in scope_changes)")
+    parser.add_argument("--scope-proposal", type=Path, metavar="YAML",
+                        help="initial build or --amend: list exact edit/create/create_table paths, target, "
+                             "owner, reason, dependencies and migration phase. New tables need a rollout plan")
+    parser.add_argument("--recover-created", metavar="SHA256",
+                        help="with --reserve-files and --reviewed-scope: externally reviewed recovery digest "
+                             "for the created files, bound to their owner, baseline and current contents")
     parser.add_argument("--reviewed-scope", metavar="SHA256",
-                        help="with --verify-scope, provide the exact amendment digest from external approval")
+                        help="externally approved amendment digest for --verify-scope; with file proposals, use "
+                             "the approved --check-plan digest for --reserve-files and --verify-scope")
+    parser.add_argument("--read-only", action="store_true",
+                        help="with --verify-scope, emit structured JSON without updating the change record")
+    parser.add_argument("--focus-status", action="store_true", help="read intake only, explain focus eligibility")
     parser.add_argument("--verify-scope", metavar="TASK_ID",
                         help="after a change + refresh: re-analyse the approved seeds on the changed code; exit 4 when "
                              "files/services/consumers/gates/risk grew beyond the manifest (then --amend)")
@@ -3838,7 +4098,14 @@ def main() -> int:
     parser.add_argument("--source-budget", type=int, help="deliver code with --focus 2, UTF-8 byte ceiling including JSON")
     parser.add_argument("--source-offset", type=int, default=0, help="resume source delivery at this candidate")
     parser.add_argument("--strict-index", action="store_true", help="rehash even on unchanged file metadata")
+    parser.add_argument("--discovery-timeout", type=int, metavar="SECONDS", help="deadline for read-only discovery")
     args = parser.parse_args()
+    if args.read_only and (not args.verify_scope or args.amend or args.check_plan or args.reserve_files or args.release_files):
+        parser.error("--read-only only applies to --verify-scope")
+    if args.focus_status and (args.release_files or args.reserve_files or args.triage or args.story or args.focus):
+        parser.error("--focus-status requires intake only")
+    if args.discovery_timeout is not None and (not args.discover or args.discovery_timeout < 1):
+        parser.error("--discovery-timeout requires --discover and a positive number of seconds")
     if args.source_budget is not None and (args.source_budget < 256 or args.focus != 2 or args.focus_details):
         parser.error("--source-budget requires --focus 2, at least 256 bytes and no --focus-details")
     if args.source_offset < 0 or (args.source_offset and not args.source_budget):
@@ -3857,21 +4124,29 @@ def main() -> int:
         parser.error("--story is a separate read-only preview")
     if args.story_query and args.semantic == "off":
         parser.error("--story-query needs semantic retrieval")
+    if args.scope_proposal and (not (args.task or args.task_file or args.amend) or args.discover or
+                                args.verify_scope or args.check_plan or args.triage or args.story or args.shortlist
+                                or args.focus is not None):
+        parser.error("--scope-proposal requires an initial build or --amend")
+    if args.recover_created and not (args.reserve_files and args.reviewed_scope):
+        parser.error("--recover-created requires --reserve-files and --reviewed-scope")
     if args.reserve_files is not None or args.release_files is not None:
         task_id = args.reserve_files or args.release_files
         if (not task_id or not re.fullmatch(r"[\w.-]+", task_id) or task_id in (".", "..")
                 or bool(args.file) != bool(args.reserve_files)
                 or any((args.task, args.task_file, args.triage, args.amend, args.discover, args.verify_scope,
-                        args.check_plan, args.reviewed_scope))):
+                        args.check_plan, args.reviewed_scope and args.release_files))):
             parser.error("use --reserve-files ID --file PATH [--file PATH ...] or --release-files ID alone")
         try:
-            update_reservations(CHANGES / task_id, task_id, args.file)
+            update_reservations(CHANGES / task_id, task_id, args.file, args.reviewed_scope, args.recover_created)
         except (OSError, KeyError, ValueError, RefreshLocked, yaml.YAMLError) as exc:
             parser.error(str(exc))
         print(f"{task_id}: " + (f"reserved {len(args.file)} paths" if args.file else "reservations released"))
         return 0
     if args.file:
         parser.error("--file requires --reserve-files")
+    if args.focus_status and (args.amend or args.verify_scope or args.check_plan or args.reserve_files or args.discover):
+        parser.error("--focus-status requires intake only")
     if args.triage and (args.amend or args.verify_scope or args.check_plan or args.discover):
         parser.error("--triage runs separately before discovery or verification")
     if args.discover and (args.amend or args.verify_scope or args.check_plan):
@@ -3884,15 +4159,24 @@ def main() -> int:
         prior = yaml.safe_load((out / "context-manifest.yaml").read_text(encoding="utf-8"))
         try:
             snapshot = out / "baseline.json"
-            result = verify_scope(prior, load_answers(out), load_json(snapshot) if snapshot.exists() else {}, args.reviewed_scope)
+            result = verify_scope(prior, load_answers(out), load_json(snapshot) if snapshot.exists() else {}, args.reviewed_scope,
+                                  (out / CHANGE_DOC).read_text(encoding="utf-8") if prior.get("scope_proposal") else None)
         except ValueError as exc:
             parser.error(str(exc))
-        where = write_scope_check(out, result)
-        if result["freshness"]["code_graph"] != "fresh":
-            print(f"warning: code graph is {result['freshness']['code_graph']}; run /refresh-context first")
-        print(f"{args.verify_scope}: " + ("within approved scope" if result["within_scope"] else
-                                          f"SCOPE GREW {result['grew']} -> manifest.py --amend {args.verify_scope} "
-                                          "--add-seed <...> --reason <...>") + f" -> {where}")
+        if args.read_only:
+            print(json.dumps(result, sort_keys=True, default=str))
+        else:
+            where = write_scope_check(out, result)
+            if result.get("blocked"):
+                message = f"blocked {result['blocked']}. Resolve these and repeat verification"
+            elif result["within_scope"]:
+                message = "within approved scope"
+            else:
+                message = f"SCOPE GREW {result['grew']} -> manifest.py --amend {args.verify_scope} --reason <...>"
+            print(f"{args.verify_scope}: {message} -> {where}")
+        # Existing callers retain the binary 0/4 contract. JSON readers distinguish blockers.
+        if args.read_only and result.get("blocked"):
+            return 3 if "refresh" in result["blocked"] else 6
         return 0 if result["within_scope"] else 4
     if args.check_plan:
         out = args.out or CHANGES / args.check_plan
@@ -3904,6 +4188,10 @@ def main() -> int:
         write_change_doc(out / CHANGE_DOC, prior, "")
         result = check_plan((out / CHANGE_DOC).read_text(encoding="utf-8"), prior,
                             lambda p: (ROOT / p).exists(), _symbol_lookup(prior))
+        if prior.get("scope_proposal") and result["ok"]:
+            digest = scope_proposals.review_digest(prior, load_json(out / "baseline.json"),
+                                                   (out / CHANGE_DOC).read_text(encoding="utf-8"))
+            print(f"Proposal for external review (approval required): {digest}")
         where = write_plan_check(out, result)
         print(f"{args.check_plan}: " + ("plan check clean" if result["ok"] else
                                         f"{len(result['problems'])} problem(s): " + "; ".join(result["problems"]))
@@ -3923,6 +4211,10 @@ def main() -> int:
         except (ValueError, yaml.YAMLError) as exc:
             parser.error(str(exc))
         args.query_text = None
+        if args.focus_status:
+            _, missing = story.functional_scope(task, load_answers(args.out or CHANGES / args.id))
+            print(json.dumps(dict(eligible=not (pending or missing), pending=pending, missing=sorted(missing))))
+            return 3 if pending else 0
         if args.story:
             print(story.preview(task, load_answers(args.out or CHANGES / args.id), pending))
             return 3 if pending else 0
@@ -4012,11 +4304,55 @@ def main() -> int:
             return 0 if candidates and not choices else 3
         except (ValueError, OSError, ImportError) as exc:
             parser.error(str(exc))
-    if args.service and args.service not in registry():
+    if args.service and args.service not in registry() and args.service not in common.code_targets():
         parser.error(f"unknown service {args.service}")
     if args.semantic == "off" and semantic_required():
         parser.error("--semantic off is refused: brownfield.semantic.required is true in .claude/config.yaml")
     try:
+        if args.discover:
+            import time
+            started = time.monotonic()
+            print("Discovery started. Resolving targets, dependencies and test evidence.", file=sys.stderr, flush=True)
+            import threading
+            import _thread
+            previous = started
+
+            def completed(name):
+                nonlocal previous
+                now = time.monotonic()
+                print(f"Discovery {name} {now - previous:.2f}s", file=sys.stderr, flush=True)
+                previous = now
+
+            args.progress = completed
+            done = threading.Event()
+            expired = threading.Event()
+
+            def report():
+                while not done.is_set():
+                    elapsed = time.monotonic() - started
+                    remaining = args.discovery_timeout - elapsed if args.discovery_timeout else 30
+                    if remaining <= 0:
+                        expired.set()
+                        _thread.interrupt_main()
+                        return
+                    if done.wait(min(30, remaining)):
+                        break
+                    print(f"Discovery running {time.monotonic() - started:.0f}s", file=sys.stderr, flush=True)
+            watcher = threading.Thread(target=report, daemon=True)
+            watcher.start()
+            try:
+                with common.inspection():
+                    result = _build(args, parser)
+            except KeyboardInterrupt:
+                if not expired.is_set():
+                    raise
+                print("Discovery deadline reached", file=sys.stderr, flush=True)
+                return 124
+            finally:
+                done.set()
+                watcher.join()
+            print(f"Discovery finished in {time.monotonic() - started:.2f}s", file=sys.stderr, flush=True)
+            return result
         return _build(args, parser)
     except SemanticRequired as exc:
         print(f"error: semantic search is required and could not run: {exc}\n"
@@ -4026,10 +4362,37 @@ def main() -> int:
         return 5
 
 
+def inherit_notes(previous, current):
+    """Never reuse authority, generated evidence or notes for a different task."""
+    if not previous.get("builder_notes"):
+        return
+    if any(previous["task"].get(k) != current["task"].get(k) for k in ("id", "objective")):
+        raise ValueError("cannot transfer notes to a different task")
+    current["builder_notes"] = previous["builder_notes"]
+    if any(previous.get(k) != current.get(k) for k in ("files", "supporting_files", "freshness", "seeds")):
+        current["notes_require_review"] = True
+
+
 def _build(args, parser) -> int:
 
     hashes = None if args.discover else source_state_files()
     revision, scope_changes = 0, []
+    def declared(out, previous):
+        existing = previous.get("scope_proposal", [])
+        source = getattr(args, "scope_proposal", None)
+        if not source:
+            return existing
+        try:
+            additions = load_yaml(source)
+            if not isinstance(additions, list) or not additions:
+                raise ValueError("expected a nonempty list of proposals")
+            entries = existing + [item for item in additions if item not in existing]
+            return scope_proposals.validate(ROOT, entries, analysis_targets(),
+                                            baseline=load_json(out / "baseline.json") if previous else None,
+                                            previous=existing)
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            parser.error(str(exc))
+
     previous = {}
     if args.amend:
         task_id = args.amend
@@ -4056,7 +4419,7 @@ def _build(args, parser) -> int:
             "added_seeds": added,
             "from": {"risk": prior["risk"]["level"], "workflow": effective_workflow(prior), "files": len(prior["files"])}}]
         manifest = analyse(task, task_id, service, explicit, kind, mode, args.expand, args.semantic, revision, scope_changes,
-                           answers=load_answers(out), input_hashes=hashes)
+                           answers=load_answers(out), input_hashes=hashes, scope_proposal=declared(out, previous))
         if prior.get("builder_notes"):   # keep the agent's escalation: an amend must never relax the workflow
             manifest["builder_notes"] = {**prior["builder_notes"], "carried_from_revision": revision - 1}
         scope_changes[-1]["to"] = {"risk": manifest["risk"]["level"], "workflow": manifest["workflow"]["selected"],
@@ -4070,17 +4433,28 @@ def _build(args, parser) -> int:
                 parser.error("cannot reset an amendment or snapshot a legacy task after edits. Use --amend or replan under a new ID from clean original sources")
             if previous["task"]["id"] != task_id or previous["task"]["objective"] != task.strip():
                 parser.error("an existing baseline belongs to a different task. Use a new task ID")
+        declared_type = intake_type(args.task_file.read_text(encoding="utf-8")) if getattr(args, "task_file", None) else None
+        if not args.type:
+            args.type = declared_type or previous.get("task", {}).get("type")
         manifest = analyse(task, task_id, args.service, args.seed, args.type, args.mode, args.expand, args.semantic,
-                           answers=load_answers(out), input_hashes=hashes, story_query=args.query_text)
+                           answers=load_answers(out), input_hashes=hashes, story_query=args.query_text,
+                           scope_proposal=declared(out, previous),
+                           **({"progress": args.progress} if getattr(args, "progress", None) else {}))
+        if declared_type and args.type != declared_type:
+            manifest.setdefault("intake", {})["type_override"] = {"from": declared_type, "reason": "explicit --type"}
+        inherit_notes(previous, manifest)
         if args.story_query:
             manifest["intake"]["story_query_mode"] = args.story_query
     # Reconcile only after independent analysis. Never turn a suggestion into
     # scope, seed, approval or a verified call. Recompute a missing/stale packet
     # on a refined story instead of silently dropping its review obligations.
     answers = load_answers(out)
+    title = story.lexical_parts(task, answers)[0] if args.amend else args.original_task
+    functional, missing = story.functional_scope(title, answers)
+    manifest.setdefault("intake", {})["focus"] = {"eligible": not bool(missing), "missing": sorted(missing or [])}
+    focus_status = manifest["intake"]["focus"]
+    focus_status.update(status="skipped", reason="missing intake" if missing else "no prepared evidence")
     if previous.get("evidence_review") or answers or (LOCAL_STATE / "retrieval/index.sqlite").is_file():
-        title = story.lexical_parts(task, answers)[0] if args.amend else args.original_task
-        functional, missing = story.functional_scope(title, answers)
         if previous.get("evidence_review") and missing:
             parser.error("restore the refined story answers before rebuilding its evidence review")
         if not missing:
@@ -4088,6 +4462,7 @@ def _build(args, parser) -> int:
             with retrieval.checkout(ROOT, strict=args.strict_index) as snap:
                 packet, _ = retrieval.evidence(snap, task_id, functional, args.semantic, brownfield_config())
                 manifest["focus_review"] = retrieval.review(packet, manifest["files"])
+                focus_status.update(status="executed", reason="verified retrieval evidence")
                 manifest["evidence_review"] = evidence_review.retain(manifest, packet, functional, snap.hashes)
     if args.discover:      # the analysis of a full run, reported instead of written: no folder, baseline or documents
         print(discovery_report(manifest))
@@ -4099,12 +4474,16 @@ def _build(args, parser) -> int:
     elif not baseline.exists():
         saved = {"created": date.today().isoformat(), "commit": head_commit(), "files": product_files(hashes),
                  "revision": 0, "dependencies": dependency_counts(service_graph())}
+        if manifest.get("scope_proposal"):
+            saved["scope_review_required"] = True
+            scope_proposals.snapshot(ROOT, manifest, saved["files"])
         with baseline.open("x", encoding="utf-8") as stream:
             json.dump(saved, stream, sort_keys=True)
-    write_atomic(out / "context-manifest.yaml",
-        "# Context Manifest — generated by tools/context/manifest.py. Contract between system intelligence and\n"
-        "# implementation agents. Agents may add unknowns/conflicts or raise risk; never lower risk or raise confidence.\n"
-        + dump_manifest(manifest))
+    manifest_path = out / "context-manifest.yaml"
+    payload = ("# Context Manifest — generated by tools/context/manifest.py. Contract between system intelligence and\n"
+               "# implementation agents. Agents may add unknowns/conflicts or raise risk; never lower risk or raise confidence.\n"
+               + dump_manifest(manifest))
+    write_atomic(manifest_path, ae.text_bytes(manifest_path, payload, git, ROOT))
     write_change_doc(out / CHANGE_DOC, manifest, task if args.amend else args.original_task)
     open_questions = write_clarifications(out, manifest)
     rev = f" rev{manifest['revision']}" if manifest["revision"] else ""
@@ -4122,6 +4501,8 @@ def _build(args, parser) -> int:
 
 
 if __name__ == "__main__":
+    if "--read-only" in sys.argv[1:] or "--focus-status" in sys.argv[1:]:
+        sys.exit(main())
     import retrieval_metrics
     phase = "retrieval" if any(arg.split("=")[0] == "--focus" for arg in sys.argv[1:]) else "manifest"
     with retrieval_metrics.measure(phase):

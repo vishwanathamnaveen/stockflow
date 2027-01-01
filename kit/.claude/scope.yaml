@@ -15,7 +15,8 @@ defaults:
 
 agents:
   orchestrator-agent:
-    write: [artifacts/audit/**]
+    # Brownfield writes are restricted to intake, independent verdicts and evaluation.
+    write: [artifacts/audit/**, "artifacts/changes/*/change.md", "artifacts/changes/*/clarifications.yaml"]
     deny: ["**/*.{java,ts,tsx,py,sql}", docs/harness/**]
   requirements-agent:
     write: [artifacts/intake/**, artifacts/brd/**, artifacts/audit/**]
@@ -52,7 +53,13 @@ agents:
   change-agent:                   # /implement-change: only the files the manifest lists, plus tests
     write: ["<service path of each must-change service>/**", "contracts/openapi/<must-change service>.json",
             artifacts/changes/**, artifacts/memory/**, artifacts/audit/**, graphs/**, "**/graphify-out/**", var/quality/**]
-    deny: [docs/harness/**, config/**, "<common root>/**", .github/workflows/**]
+    deny: [docs/harness/**, config/**, .github/workflows/**]
+    # No general write permission under the shared root, even for a repository-root target.
+    # Permit only exact reviewed paths under the following conditions.
+    shared_write:
+      target: common
+      require: [must_change, execution_enabled, approved_plan_path, task_reservation]
+      default: deny
     deny_gate_files: "build files and test, coverage and CI configuration, unless the manifest lists the file"
     must_match_manifest: "artifacts/changes/<task-id>/context-manifest.yaml#files"
     # when brownfield.enabled_services lists services, only those services
@@ -81,9 +88,11 @@ agents:
     write: [docs/**, artifacts/**, artifacts/audit/**]
     deny: ["**/*.{java,ts,tsx}", docs/harness/**, docs/test-cases-br-coverage.md]
   code-review-agent:
+    brownfield_write: []  # standalone report paths below never apply to /implement-change
     write: [artifacts/audit/**, artifacts/code-reviews/**]
     deny: ["**/*.{java,ts,tsx,py,sql}"]
   security-agent:
+    brownfield_write: []  # standalone report paths below never apply to /implement-change
     write: [artifacts/security/**, docs/compliance/**, artifacts/audit/**]
     deny: ["**/*.{java,ts,tsx}"]
   sre-agent:

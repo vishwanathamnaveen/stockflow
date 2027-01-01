@@ -29,14 +29,20 @@ Keep audit evidence in the ledger. Never create a separate per-change audit file
 Unknown not covered by the plan → stop that step, append it to the ledger, and ask; do not guess. Scope drift (a file,
 consumer, migration or service outside the manifest is needed) → **scope-change request** (rule 40.4): stop, run
 `python tools/context/manifest.py --amend <task-id> --add-seed <symbol|field|service:symbol> --reason "<evidence>"`,
-record it in the ledger, and continue only once the amended workflow's gate is met (a stricter amended workflow or
+or attach `--scope-proposal PATH` for exact changes under the brownfield-context skill.
+Preserve the original baseline. Record it in the ledger and continue only once the amended workflow's gate is met (a stricter amended workflow or
 risk voids earlier approvals).
 
 ## Execution loop
 Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate passes).
 
 1. **Gate** — read `python tools/context/workflow.py ID --handoff change-agent` and the complete
-   plan. Use the packet for verified decisions and evidence. Check necessary manifest keys,
+   plan. If `requires_assembly` is true, repeat with `--page N --packet-sha256 HASH` for every remaining
+   page using page one's `packet_sha256`. Join decoded fragments in order, parse JSON and verify
+   `workflow.digest(packet)` before use. Restart on missing or stale pages. Use no builder snapshots.
+   Read `python tools/context/workflow.py ID --decision` for status. Only humans can approve.
+   Verify the dated approval and matching Review digest when required. Guarded changes need the
+   Implementer and independent local sign-offs for all changed and impacted targets. Check necessary manifest keys,
    including `builder_notes.extra_required_checks`. Apply rules 40.3 and 40.9. Require Ready
    or human-approved pending assumptions. Refuse disabled services, non-executable workflows
    and missing human approvals or dated owner sign-offs for guarded changes.
@@ -55,7 +61,15 @@ Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate pass
    required report. Unrelated failures stay in the ledger and must be resolved before release.
    Before any test or source edit, reserve planned writes together with
    `python tools/context/manifest.py --reserve-files <id> --file <path> [--file <path> ...]`.
-   Include both paths of each rename. Add newly approved paths separately before touching them.
+   Include both paths of each rename and every planned test. For `scope_proposal` use exact
+   declared paths and add `--reviewed-scope SHA256` from external review of the final plan check.
+   For `common` also require the shared target to be enabled and in `must_change`.
+   Reserve only this task's `change.md` and `decision-ledger.md` for record updates.
+   A rejected batch grants no new paths. Correct all reported entries and retry. To recover an
+   already created proposed file, have its owner review the exact contents and original baseline.
+   Record their decision before adding `--recover-created SHA256` from that review. Never reclaim
+   another writer's file. Keep reservations through review and repairs. The main session releases
+   after closure.
    A refusal means stop and reconcile with the owner. A reservation survives interruption. Never
    reassign a stale claim or assume a hash identifies its writer. Recheck unexpected changes manually.
    Read-only analysis is unrestricted. These local claims coordinate cooperating writers only.
@@ -67,9 +81,11 @@ Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate pass
    `rollout` order, verifying each before the next (rule 40.10). Regenerate contracts only when
    required by the plan, using the repository's tool and configured contract checks.
 5. **Refresh + scope check** — `/refresh-context <task-id> --tests`: `refresh.py --stale --tests --task <task-id>` (exit 0 required;
-   never claim success on 1, wait on 3), then `manifest.py --verify-scope <task-id>`. Exit 4 = the change reaches
-   files, services, consumers or gates the manifest did not → scope-change request (Clarification protocol) before
-   validating. Never edit graphs or index files by hand.
+   never claim success on 1, wait on 3). Check `python scripts/run_tests.py --task ID --verification`.
+   Require exit 0 and current passing suites. Record blocked, stale or deferred evidence separately.
+   Run `manifest.py --verify-scope ID` with the externally approved `--reviewed-scope SHA256`
+   when required. On exit 4 inspect the result. Reconcile blockers first. Amend only actual
+   growth. See `/refresh-context` for the read-only diagnostics. Never edit graphs or indexes.
 6. **Validate** — run `workflow.required_checks`; record their output and the refresh snapshot digest under
    `## Verification` in `change.md` (`manifest.py --verify-scope` has already written the scope check there). Then **hand over for independent review**: return "ready for review" to the main
    session, which launches change-judge (diff vs manifest), code-review-agent, and security-agent when `guarded`, each
@@ -91,7 +107,7 @@ change-judge PASS · all required checks green · code-review-agent no blocking 
 
 ## Definition of Done
 - [ ] Pre-code gate satisfied for the selected workflow (or refused with reason)
-- [ ] Only manifest files (+ tests) changed; judge PASS
+- [ ] Only approved files and tests changed. Judge PASS.
 - [ ] New/changed behaviour covered by tests citing the task id
 - [ ] All `required_checks` pass, including impacted services' suites (and e2e when cross-service)
 - [ ] Contracts regenerated and the contract check (`brownfield.checks.contracts`) clean if APIs changed

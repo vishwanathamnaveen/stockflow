@@ -89,7 +89,8 @@ Plan → (gate) → Act → Observe → Reflect (max 3; stop when iteration 1 Ob
      For a large layout use `discover.py --json` to inspect individual targets. A single root uses `path: "."`.
    - Per service: `path`, `package` (source folder: Python package, `src/main/java`, `src`, ...), the owner and
      description `discover.py` found in the repository or the user's values (descriptions feed the semantic index:
-     never guess one; an owner is optional), `port` only
+     never invent descriptions). Confirm the adopting team's local owner and authorized delegates per
+     `/setup-context`. Unknown owners remain gaps for guarded changes and release. Include `port` only
      when the code states it.
    - Tests: Python runs `pytest --cov` by default. Otherwise propose `test_command` + `coverage: {format, path}`
      from the build tool (`python scripts/run_tests.py <svc>` prints the suggestion), e.g. Maven

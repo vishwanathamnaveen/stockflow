@@ -149,6 +149,9 @@ def evaluate_change(task_id: str, episode: dict | None = None) -> dict:
         findings.append(("INFO", f"major/blocking unknowns recorded: {', '.join(blocking)}"))
 
     accuracy = None
+    evidence = (episode or {}).get("verification") or {}
+    verification = evidence.get("verification", "unrecorded")
+    attribution = (episode or {}).get("attribution") or {}
     if workflow in EXECUTED:
         if not verification_recorded(folder):
             findings.append(("FAIL" if episode and episode["outcome"] == "success" else "WARN",
@@ -157,8 +160,16 @@ def evaluate_change(task_id: str, episode: dict | None = None) -> dict:
         if episode is None:
             findings.append(("WARN", "no episode recorded: run tools/context/record_episode.py after the change"))
         else:
-            accuracy = scope_accuracy(manifest, episode)
-            if accuracy["missed"]:
+            if episode["outcome"] == "success" and "verification" in episode and verification != "passed":
+                findings.append(("FAIL", f"no verified success, suite evidence is {verification}"))
+            elif verification != "passed" and evidence:
+                findings.append(("WARN", f"verification at recording: {verification}, rerun before release"))
+            if attribution.get("other_writers"):
+                findings.append(("FAIL", "resolve other writers before scoring: " +
+                                 ", ".join(sorted(attribution["other_writers"]))))
+            else:
+                accuracy = scope_accuracy(manifest, episode)
+            if accuracy and accuracy["missed"]:
                 sev = "FAIL" if workflow == "fast-track" else "WARN"
                 findings.append((sev, f"changed outside the predicted scope: {', '.join(accuracy['missed'])}"
                                       + (" (fast-track incident)" if sev == "FAIL" else "")))
@@ -172,6 +183,7 @@ def evaluate_change(task_id: str, episode: dict | None = None) -> dict:
             "confidence": manifest["confidence"]["overall"], "risk": manifest["risk"]["level"],
             "revision": manifest.get("revision", 0), "outcome": episode["outcome"] if episode else None,
             "repair_iterations": episode.get("repair_iterations") if episode else None,
+            "verification": verification, "attribution": attribution,
             "accuracy": accuracy, "audits": audits, "verdict": verdict, "findings": findings}
 
 
@@ -200,7 +212,9 @@ def evaluate_pilot(since: str | None) -> dict:
         "changes": len(changes), "episodes": len(rows),
         "workflows": dict(Counter(c.get("workflow") for c in changes)),
         "outcomes": dict(Counter(c.get("outcome") or "not recorded" for c in changes)),
-        "success_rate": round(sum(c["outcome"] == "success" for c in executed) / len(executed), 2) if executed else None,
+        "verification": dict(Counter(c.get("verification", "unrecorded") for c in changes)),
+        "success_rate": round(sum(c["outcome"] == "success" and c["verification"] == "passed"
+                                  for c in executed) / len(executed), 2) if executed else None,
         "scope_recall": mean([c["accuracy"]["recall"] for c in executed if c["accuracy"]]),
         "scope_precision": mean([c["accuracy"]["precision"] for c in executed if c["accuracy"]]),
         "scope_review_precision": mean([c["accuracy"]["review_precision"] for c in executed if c["accuracy"]]),
@@ -225,6 +239,9 @@ def evaluate_pilot(since: str | None) -> dict:
          None if metrics["scope_precision"] is None else metrics["scope_precision"] >= cfg["min_scope_precision"], "WARN")
     gate(f"success rate ≥ {cfg['min_success_rate']}", metrics["success_rate"],
          None if metrics["success_rate"] is None else metrics["success_rate"] >= cfg["min_success_rate"])
+    unverified = sum(c.get("workflow") in EXECUTED and c.get("outcome") in ("success", "failed", "blocked", "deferred")
+                     and c.get("verification") != "passed" for c in changes)
+    gate("no unverified executions", unverified, not unverified)
     gate("no change scorecard FAIL", metrics["change_verdicts"].get("FAIL", 0), not metrics["change_verdicts"].get("FAIL"))
     results = {g["result"] for g in gates}
     verdict = "FAIL" if "FAIL" in results else "ATTENTION" if "WARN" in results or "n/a" in results else "PASS"
@@ -323,6 +340,9 @@ def change_md(c: dict) -> str:
                   f"| Workflow / confidence / risk | {c['workflow']} / {c['confidence']} / {c['risk']} |",
                   f"| Manifest revision (scope changes) | {c['revision']} |",
                   f"| Outcome / repair iterations | {c['outcome'] or 'not recorded'} / {c['repair_iterations']} |",
+                  f"| Suite evidence at recording | {c.get('verification', 'unrecorded')} |",
+                  f"| File attribution | {c.get('attribution', {}).get('basis', 'legacy')} "
+                  f"({len(c.get('attribution', {}).get('unchanged_setup', []))} unchanged setup paths) |",
                   f"| Scope recall / precision | " + (f"{acc['recall']} / {acc['precision']} "
                                                        f"({acc['hit']} of {acc['changed']} changed files predicted, "
                                                        f"{acc['predicted']} predicted)" if acc else "n/a") + " |"]
@@ -361,6 +381,7 @@ def pilot_md(p: dict) -> str:
     lines += ["", "## Metrics", "", "| Metric | Value |", "|---|---|",
               f"| Change requests / recorded episodes | {m['changes']} / {m['episodes']} |",
               f"| Workflows | {m['workflows']} |", f"| Outcomes | {m['outcomes']} |",
+              f"| Suite evidence at recording | {m['verification']} |",
               f"| Success rate (executed) | {m['success_rate']} |",
               f"| Mean scope recall / precision | {m['scope_recall']} / {m['scope_precision']} |",
               f"| Mean review precision (whole fence; precision before kit 2.8.0) | {m['scope_review_precision']} |",

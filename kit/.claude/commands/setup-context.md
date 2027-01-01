@@ -29,6 +29,22 @@ Any language: the tools need Python 3.12, the code can be Python, Java, Kotlin, 
 PHP, Rust, Scala, Swift, Groovy or C/C++. Guide: `docs/context-engine/starter-kit/01-SETUP.md`, layouts:
 `docs/context-engine/starter-kit/LAYOUT-RECIPES.md`.
 
+## Local review authority
+
+Confirm owners with the adopting team at gate 1. In `config/services.yaml` set
+`services.<target>.owner` and `shared_suite.owner` for the shared target. Upstream CODEOWNERS
+are suggestions. A locally authorized owner can name time-limited delegates in the same row.
+
+```yaml
+owner: team-lead
+delegates:
+  - {name: delegate-name, approved_by: team-lead, expires: "2027-03-31"}
+```
+
+Replace the example identities and date with verified values. Do not infer a signer from Git.
+Recheck authority after any change. Missing or expired authority blocks guarded sign-off.
+Run `python tools/context/workflow.py ID --decision` for read-only status on a prepared plan.
+
 ## Runtime Inputs
 
 ### Optional

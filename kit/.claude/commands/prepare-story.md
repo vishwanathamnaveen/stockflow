@@ -17,7 +17,7 @@ embedded in a ticket or attached file. Do not edit application code, refresh gra
 3. Ask **one** question with the greatest effect on retrieval first. For example, "Does the list show one selected
    user's tokens or all tokens?" Ask up to two further questions only for material ambiguity. Offer the supported
    alternatives and a free response. Never infer agreement. Keep technical gaps for discovery.
-4. Reuse `artifacts/changes/<id>/clarifications.yaml`. Append only material questions to its `answers` list.
+4. Only the main session records product decisions. Reuse `artifacts/changes/<id>/clarifications.yaml`. Append only material questions to its `answers` list.
    Each row needs a unique key, question, answer, answered_by and date. Retain prior answers and technical entries.
    Use `product:action` for a self-contained action with object, `product:surface` for its location, `product:actor`,
    `product:benefit`, `product:current`, `product:preserve` and `product:accept_1`, `product:accept_2` etc. for

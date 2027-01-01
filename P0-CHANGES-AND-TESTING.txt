@@ -1,6 +1,6 @@
 Brownfield Starter Kit | Release candidate 2.16.0-rc.4
 Pilot branch codex/brownfield-pilot-rc4. Initial RC4 baseline 4699103. Published ancestor 314e72f.
-Sections 1, 3, 12, 13 and 14 describe this release. Earlier P0 numbers identify historical work.
+Start with section 15 for the latest field checks. Sections 1, 3, 12, 13 and 14 cover prior work. Earlier P0 numbers identify historical work.
 See CHANGELOG.md for the development history, rationale, code and tests by release.
 No model, checkout, native reports, credentials or private indexes ship with this candidate.
 
@@ -515,8 +515,8 @@ local model path. Verify the installed version in .claude/brownfield-kit.json.
 Run in each application with separate reports.
 
   python -m pytest -q tools/context/reference-tests --junitxml="$REPORTS/installed.xml"
-  python tools/context/harness.py
-  python tools/context/harness.py
+  python tools/context/harness.py --init
+  python tools/context/harness.py --init
 
 Check existing audit history is unchanged. With brownfield.harness false,
 the optional progress and decisions files are omitted. Verify the service
@@ -934,3 +934,166 @@ The new enrichment process emitted progress at 0.31 seconds and finished
 in 24.84 seconds with 15,460 enriched overall nodes. These numbers cover
 different operating systems. See RC4 and P0 in the workbook for the
 matched Linux measurements, native suite results and limitations.
+
+15. Field findings K-01 to K-39, 2 January 2027
+
+The baseline for this section is f077ac3 on codex/brownfield-pilot-rc4.
+The version stays 2.16.0-rc.4. Use the exact Git revision and the installed
+kit digest to distinguish builds. The workbook's Field checks and K register
+sheets record the test populations, field observations and remaining evidence
+for each finding. Earlier sheets describe earlier builds.
+
+15.1 Repeat the checks
+
+Use a full clone and run the matrix in a disposable environment with Python
+3.12, Git, Node, the dependency mirror and model downloads available. Run
+the same entry point on Linux, macOS and Windows. This installs the pinned
+kit into a path with spaces, verifies offline setup, checks the optional
+SCIP descriptor and rejects skips, missing cases or source/install drift.
+
+  python audit/full_matrix.py
+
+For a faster iteration with the complete toolchain already configured, run
+
+  python -m pytest -q kit/reference-tests
+  python -m pytest -q audit
+  node audit/lifecycle.test.cjs
+  node audit/pilot.test.cjs
+  node audit/immediate/meter.test.mjs
+
+The release workflow runs only on RC4. An evidence-only Excel update is
+excluded. Match the tested parent revision and the three native jobs to
+the workbook. The 17 extra checks used for the comparison came from the
+field reproduction suite. The public regression cases use local fixtures.
+No private application checkout, customer prompts, provider logs or model
+files are needed by the new regression cases.
+
+  Matched local Linux measure                     Before       After
+  Source reference cases passed                   533/533      615/615
+  Installed reference cases passed                533/533      615/615
+  Installer, governance and workflow audits       41/41        50/50
+  Node test programs passed                       3/3          3/3
+  Same field probes passed                        9/17         17/17
+  Focused ambiguous callers among 100 homonyms    100          0
+  Review leads retained for those homonyms        100 total    100
+  Git processes for history of 100 short paths    201          2
+
+The old process count follows the former status plus two calls per file.
+The new test counts actual Git invocations and checks history, subjects and
+dirty state. Long path lists split into more batches on all platforms.
+The 100 homonyms remain in impact analysis. A separately verified caller
+remains focused. More passing tests alone do not measure retrieval quality.
+
+15.2 Graphs and discovery
+
+Use two disposable checkouts with the same product revision, settings and
+model. Finish a complete build in each before editing the same files.
+On upgrade, absent or incompatible graph receipts require rebuilding once.
+In the installed application, use the commands below. Replace TASK and
+TARGET with the actual reviewed task and registered target.
+
+  python tools/context/refresh.py --stale --verbose
+  python tools/context/refresh.py --check --analysis
+  python tools/context/refresh.py --stale --task TASK --stage-budget 60
+  python tools/context/refresh.py --check --task TASK
+  python tools/context/manifest.py --task "Describe the change" --discover --discovery-timeout 300
+
+Record cold, warm, branch-switch and reverse-switch results separately.
+Include additions, edits, moves, deletes and ignore policy changes. Compare
+node identities, locations and relation triples with a fresh build. Inspect
+the changed targets and reused facts. Check generated reports stay out of
+search. Leave archives in place unless explicitly pruning verified kit
+backups with graphify_all.py --retain-archives N during a planned build.
+--stale filters changed inputs. An explicit name alone forces a rebuild.
+The stage budget warns. A discovery deadline cancels read-only analysis
+at a Python interruption point. Discovery prints stage times to stderr.
+
+Hold the writer open during a second check. Expect exit 3, the last
+completed snapshot when available and no successful freshness claim.
+A task-only snapshot cannot satisfy --check --strict. End the writer
+normally and verify the full snapshot before testing interruption recovery.
+
+First matched Linux DolphinScheduler graph-only replay on one two-file
+change, including the overall graph, took 199.432 s before and 163.574 s
+with selective enrichment. Indexing covered 118 targets before and 1 after.
+The second command reused 22,009 mappings. All 130 leaf nodes, 240 leaf
+links, 25,606 overall nodes and 102,214 overall links matched on the compared
+fields. The global topology step still took 140.39 s. This initial pair
+preceded the additional Graphify input check. See Field checks for repeats.
+The replay restored the same complete graphs and seeded the new receipt
+from that clean state for timing. Never manufacture receipts in a deployment.
+These numbers exclude model setup, semantic indexing, service graph,
+agents and product tests. They do not measure the Windows cold build.
+
+15.3 Planning, review and approval
+
+Use one clean worktree and private artifact directory per task. Initialize
+optional harness files explicitly. Bare invocation and help are read-only.
+
+  python tools/context/harness.py --init
+  python tools/context/manifest.py --task "Describe the change" --id TASK --focus-status
+  python tools/context/manifest.py --task-file artifacts/changes/TASK/change.md --id TASK --service TARGET --seed TARGET:Type.method
+  python tools/context/manifest.py --check-plan TASK
+  python tools/context/workflow.py TASK --decision
+
+Resolve pending product questions through the main session. Compare the
+attributed intake type and the proposed target with source. Confirm a
+configuration namespace with a quoted --seed "app.feature.*" only after
+reading it. Consult the installed brownfield-context instructions for
+typed --scope-proposal YAML covering create, edit and create_table. New
+tables require phased rollout and rollback evidence. External API symbols
+can be linked under brownfield.external_symbols in .claude/config.yaml
+with an exact symbol and a versioned source. Unresolved names still need
+review. For a behavior claim, use the Behavior evidence table and the line
+of checked source, specification or contract test supporting the claim.
+Calculate its LF-normalized SHA256 with
+
+  python -c "import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').encode()).hexdigest())" FILE
+
+Check both empty input and error behavior. The reviewer must assess the
+actual claim even when a citation matches. Preserve a dated, independent
+verdict including zero findings and zero repairs. Confirm that reseeding
+retains authored notes once, flags changed evidence and invalidates stale
+approval. An owner or delegated signer comes from local services.yaml
+metadata. An optional delegates list has name, approved_by and expires.
+Approval and scope digests serve different purposes. A printed digest or a
+zero status exit cannot grant consent. Never sign on someone else's behalf.
+
+For a reviewed proposal, substitute the externally approved plan-check
+digest and the exact reviewed path. Reserve all paths before any edits.
+Use the documented recovery procedure for a premature creation.
+
+  python tools/context/manifest.py --reserve-files TASK --file PATH --reviewed-scope SHA256
+  python tools/context/manifest.py --verify-scope TASK --read-only --reviewed-scope SHA256
+
+Read-only verification returns 0 within scope, 3 for refresh required,
+4 for scope growth and 6 for other blockers. Inspect both blocked and grew.
+The writer records the result without --read-only and retains exits 0/4.
+Do not pass the review flag for an ordinary unamended task without a proposal.
+
+Only a continuing builder may supply --previous and --confirmed with its
+prior manifest and receipt. An oversized handoff returns page 1. Request
+every remaining --page N with the same --packet-sha256, join the fragments
+in order and verify the full JSON digest. Never act on a partial packet.
+Independent reviewers receive fresh evidence. Measure actual provider
+usage and elapsed tool time using section 14. Bytes alone cannot establish
+a change in token consumption.
+
+15.4 Verification and release
+
+  python scripts/run_tests.py --preflight
+  python tools/context/refresh.py --stale --tests --task TASK
+  python scripts/run_tests.py --task TASK --verification
+  python tools/context/refresh.py --stale --tests
+  python tools/context/refresh.py --check --strict
+
+Use the application's configured directories and commands. Preserve trust
+settings and fresh report evidence. A failure before test execution cannot
+count as a pass. See docs/OPERATIONS.md for optional signed review deferral,
+expiry, rerun and ownership rules. Deferred review never waives strict checks.
+Compare the new episode to the post-install, pre-edit snapshot. Reconcile
+foreign edits rather than scoring them against an unrelated story.
+
+For rollout, repeat the product tests and the timed Windows field build in
+the original provisioned environment. Record the actual same-host results,
+unseen-story outcomes and provider receipts independently from kit CI.

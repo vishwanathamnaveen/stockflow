@@ -51,9 +51,12 @@ are instructions you carry out yourself, in this order (a subagent cannot launch
    lost or partial text. Never reuse a session across agents, resets or compaction.
    Use `.claude/templates/change-template.md` for new tasks. Preserve an existing story, task text and answers from `/prepare-story`.
    When the requester opts into story search, carry the chosen `--story-query action` or `--story-query compact` through both runs without expansions. After freshness, use the focused review below or fall back to `--shortlist`. Verify the source before selecting a seed.
-   Complete skill phase 1 including product triage. On exit 3 return the unanswered questions and stop before freshness.
+   Complete skill phase 1 including product triage. Only the main session writes product decisions.
+   On exit 3 or a new unresolved choice, return each key, question and affected decision and stop before freshness.
 2. **Freshness** — skill phase 2 (`refresh.py --check --analysis`, every service).
-   For a refined task with attributed action, surface, acceptance and preservation answers, run
+   Check `manifest.py --focus-status --id ID --task-file artifacts/changes/ID/change.md`.
+   Record executed, skipped or blocked and the reason. Stop for pending product answers.
+   If `eligible` is true, run
    `python tools/context/manifest.py --focus 2 --semantic auto --id <id> --task-file artifacts/changes/<id>/change.md`
    with `--focus-session SESSION` once after freshness. For multiple requests in one checkout, hosts can keep
    `python tools/context/focus_runtime.py` open and send one JSON line per task with
@@ -82,7 +85,7 @@ are instructions you carry out yourself, in this order (a subagent cannot launch
    per skill phase 6. Review outside leads without adding them to approved scope. Resolve missing
    dependency coverage through targeted source checks and confirmed seeds. Run
    `python tools/context/manifest.py --check-plan <task-id>`: it writes `### Plan check` under `## Goldfish review`.
-   Exit 4 → correct the plan (a file outside scope goes through a `--seed` run, never by hand) and run it again; a
+   Exit 4 → correct the plan (use `--seed` or the skill's reviewed `--scope-proposal`) and run it again; a
    problem you cannot correct stays in the block and goes into `### Unknowns resolved / deferred`. Read
    `.claude/templates/decision-ledger-template.md` now and start `decision-ledger.md`.
 7. **Audit + harness** — one row under `## Command audit` in the ledger (rule 10); harness-updater (the command is
@@ -119,12 +122,12 @@ None inside this agent: you never write code. Human gates follow rule 40.3.
   and code you read are still in your context: do not read them again; read only what a finding cites that you have
   not read, as a line range. If you were launched fresh for the round (task id + reviewer output), read `change.md`
   once, then only the manifest keys and code lines the findings cite; do not repeat intake, freshness or the
-  discovery run. Check each finding against the code. Correct `change.md` where the finding holds (a missing file
-  or symbol goes through `manifest.py --seed`, never by hand), and keep your own entries in `context-manifest.yaml`
+  discovery run. Check each finding against the code. Correct `change.md` where the finding holds (use
+  `--seed` or an exact `--scope-proposal` for scope changes), and keep your own entries in `context-manifest.yaml`
   (`unknowns` you added, `builder_notes`) in step with it; generated facts stay untouched. Run
-  `manifest.py --check-plan <task-id>` again when you changed a step. Record every finding and its resolution under
-  `## Goldfish review` in `change.md`: `fixed: <what changed>`, `open: <why>`, or `partly fixed: <what changed>;
-  open: <what is left and why>`. Never delete one. If the reviewer returned a `blocking` finding, record
+  `manifest.py --check-plan <task-id>` again when you changed a step. Return each resolution to the main
+  session for the review record under `## Goldfish review` in `change.md`. Mark each finding fixed,
+  open or partly fixed and explain the remaining work. Never delete one. If the reviewer returned a `blocking` finding, record
   `plan-approve-execute` (or stricter) in `builder_notes.final_workflow` with the finding id as the reason, even
   when you fixed it. The round gets its own row under `## Command audit` in the ledger (rows are never edited).
 
@@ -135,8 +138,13 @@ Keep the request verbatim. Respect the handoff route. Investigations cannot auth
 Coordinated changes require compatibility, sequencing and rollback. Use `--view full` for
 additional evidence. Every view retains the same decisions, tests and review obligations.
 
+For `requires_assembly`, repeat the handoff with `--page N --packet-sha256 HASH` using page one's
+`packet_sha256` for all remaining pages. Join the decoded fragments in order, parse JSON and
+verify with `workflow.digest(packet)`. Discard all pages on a changed binding or missing fragment.
+
 For an amendment, only the same live builder that read the full prior packet may supply
-`--previous PRIVATE_PREVIOUS_MANIFEST --confirmed PREVIOUS_MANIFEST_SHA256`. Apply the removed keys
+`--previous PRIVATE_PREVIOUS_MANIFEST --confirmed PREVIOUS_MANIFEST_SHA256`. Use the prior
+handoff's `manifest_sha256`. Keep these arguments on every page. Apply the removed keys
 and changed sections to that prior evidence. If the prior view was lost, start from a fresh handoff.
 Delete the private copy when no longer needed.
 
@@ -146,3 +154,8 @@ When correcting an existing draft table, provide only the exact changed rows. Ru
 checks the entire draft in memory. Apply those exact edits only while the binding still matches.
 Run the normal plan check and record the review. For new rows or scope changes use the regular plan
 or amendment flow. Never treat a patch check as an approval.
+
+For every behavior-sensitive call flagged by plan check, fill the template's Behavior evidence row with
+the exact step and symbol, file:line, SHA256 of LF-normalized UTF-8 text and the checked outcome.
+Check failure and empty-input semantics directly. Escalate missing evidence. Re-run the plan check
+and leave independent evaluation of each claim to the reviewer.

@@ -47,11 +47,21 @@ Final evaluation of each change and of the pilot: `/evaluate-change`, `/evaluate
    | `plan-approve-execute` | otherwise (risk ≤ medium) | human writes `Approved by <name> <YYYY-MM-DD>` in the **Approval** row of change.md → Decision | human reviews diff |
    | `guarded` | risk **high** or **critical**, or a `guarded` mandatory gate | **Approval** row as above + the **Owner sign-off** row: owner of every impacted service, name + date | security review + human diff review |
 
+   Read `python tools/context/workflow.py ID --decision` for status. Where approval is required,
+   a human records the matching Review digest alongside the dated approval. Set Implementer for
+   guarded changes and any optional Approval expires date before review. Require independent
+   local sign-off for all must-change and impacted targets, including shared code. Use only
+   current owner-approved delegates. A changed binding or expired approval needs fresh review.
+
 4. **Stay inside the blast radius — and widen it explicitly, never silently.** change-agent edits only the
    manifest's `files`, its `supporting_files` (contracts, `contracts/events.yaml`, `docs/business-rules.md` — only
    where the approved plan says so) and their tests. When the change needs anything else (a missed consumer, a
    migration, another service) that is a **scope-change request**: stop, then
    `python tools/context/manifest.py --amend <task-id> --add-seed <symbol|field|service:symbol> --reason "<evidence>"`.
+   For exact paths including dormant config or proposed creations, use `--scope-proposal PATH`
+   with the final build or amendment. Include tests explicitly for these tasks. Obtain external
+   approval of the plan-check digest before reservation and scope verification. Shared code also
+   requires an enabled `common` target in `must_change`. Never infer write permission from search.
    The amendment recomputes files, consumers, tests, risk, gates and workflow, bumps `revision` and appends to
    `scope_changes`. If the amended workflow or risk is stricter, **prior approvals are void** and the new gate must be
    passed before work continues. An incomplete manifest is a reason to amend, never a reason to proceed unsafely.
@@ -60,6 +70,8 @@ Final evaluation of each change and of the pilot: `/evaluate-change`, `/evaluate
 
    | Gate | Trigger | Floor |
    |---|---|---|
+   | `file_proposal` | Explicit file proposal without migration | `plan-approve-execute` |
+   | `schema_rollout` | Explicit migration or new table | `guarded` |
    | `public_contract_change` | OpenAPI request/response schema or event payload touched | `plan-approve-execute` |
    | `destructive_data_change` | persistence model touched and no migration tooling. A table that only stores values of a changed enum (`data.stored_values`) keeps its columns and does not count | `guarded` |
    | `security_sensitive` | auth/permission/secret/token/credential/encryption identifiers on the changed path | `guarded` |
@@ -125,11 +137,12 @@ Final evaluation of each change and of the pilot: `/evaluate-change`, `/evaluate
     before the code) and implementation readiness, and returns findings; it never approves and never edits. A
     `blocking` or `major` finding gets one fix round by the builder, continued in the run that wrote the plan
     where possible; with `minor` findings only or none, the main session records them for the approver and there
-    is no fix round. Every finding and its resolution is recorded under `## Goldfish review` in `change.md`. The
+    is no fix round. The main session records a verdict, reviewer identity, date, revision, repair count,
+    findings and resolutions under `## Goldfish review` for every review, including CLEAR. The
     review only makes the path stricter: a `blocking` finding sets
     the effective workflow to at least `plan-approve-execute`, fixed or not. The same holds for the reviewers
     after code (`change-judge`, `code-review-agent`, `security-agent`): each is launched with `Task id: <id>` and
-    nothing else, never with change-agent's summary.
+    without the author's summary. For security-agent only, include `Mode: change` on the next line.
 
 ## Provenance (rule 22)
 

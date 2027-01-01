@@ -3,6 +3,7 @@ when the repo has one) and one for the whole application (repo root).
 
     python scripts/graphify_all.py                   # every service + common + overall
     python scripts/graphify_all.py orders overall    # a subset
+    python scripts/graphify_all.py orders --sync-aggregate  # update topology and reuse unchanged facts
     python scripts/graphify_all.py --full            # full extraction even where an incremental update would do
     python scripts/graphify_all.py --label           # name communities with an LLM (claude CLI); implies --full
 
@@ -38,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -45,6 +47,7 @@ import yaml
 from _paths import COMMON, ROOT, has_common, registry, service_dir
 from common import CONTEXT_ENGINE_VERSION, SKIP_PARTS, graph_root_matches
 from community_names import protect_labels
+import graph_state
 
 PROJECT = (yaml.safe_load((ROOT / ".claude" / "config.yaml").read_text(encoding="utf-8")) or {}).get("project", {}).get(
     "name", ROOT.name) if (ROOT / ".claude" / "config.yaml").exists() else ROOT.name
@@ -104,7 +107,7 @@ def sql_files_without_grammar(directory: Path) -> int:
 #   and still can through graphify's hooks; documents belong to the knowledge base.
 # - YAML: graphify 0.9.95+ graphs it as code, so every CI-workflow and config key becomes a node. The kit reads
 #   configuration through its own config reader (configuration keys in the manifest and wiki).
-DOC_EXCLUDES = ("*.md", "*.mdx", "*.qmd", "*.skill", "*.yml", "*.yaml", ".venv-context/**", "**/.venv-context/**")
+DOC_EXCLUDES = graph_state.DOC_EXCLUDES
 
 
 def steps_for(graphify: str, name: str, *, update: bool, label: bool, backend: str) -> tuple[list[list[str]], set[int]]:
@@ -150,6 +153,7 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
         print(f"  FAIL {name} requires a checkout-local graphify-out directory")
         return False
     update = False
+    backup = None
     if phase != "viewers":
         graph = _prior_graph(directory)
         try:
@@ -158,6 +162,7 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
             print(f"  FAIL {name}: {exc}. Back up the labels and migrate reviewed names to "
                   "config/communities.yaml before removing the old labels and retrying.")
             return False
+        backup = graph_state.backup_candidate(directory / "graphify-out", graph)
         update = incremental(directory, full or label, graph)
         del graph
     skipped_sql = sql_files_without_grammar(directory)
@@ -182,6 +187,7 @@ def build(graphify: str, name: str, directory: Path, label: bool, backend: str, 
         if result.returncode != 0:
             print(f"  FAIL  {name:<13} {' '.join(cmd[1:3])}\n{result.stdout}{result.stderr}")
             return False
+    graph_state.remember_backup(backup)
     output = directory / "graphify-out"
     if not all((output / f).is_file() for f in ("graph.json", "GRAPH_REPORT.md")):
         print(f"  FAIL {name} missing graph or report", flush=True)
@@ -277,7 +283,17 @@ def main() -> int:
     parser.add_argument("--viewers", action="store_true", help="only regenerate optional exports from existing graphs")
     parser.add_argument("--jobs", type=int, choices=range(1, 5),
                         help="concurrent disjoint graph targets (default 1, bounded by host resources)")
+    parser.add_argument("--sync-aggregate", action="store_true",
+                        help="incrementally reconcile cross-service topology and reuse verified unchanged facts")
+    parser.add_argument("--enrich-only", action="append", default=[], metavar="TARGET",
+                        help="include this target in enrichment without extracting it again")
+    parser.add_argument("--retain-archives", type=int, metavar="N",
+                        help="keep the newest N verified kit backups per graph (default: do not prune)")
     args = parser.parse_args()
+    if args.retain_archives is not None and args.retain_archives < 0:
+        parser.error("archive retention cannot be negative")
+    if args.viewers and (args.sync_aggregate or args.enrich_only):
+        parser.error("cannot refresh during a viewer export")
     if args.jobs is None:
         value = os.getenv("BROWNFIELD_GRAPH_JOBS", "1")
         if value not in ("1", "2", "3", "4"):
@@ -286,14 +302,44 @@ def main() -> int:
     if args.viewers and (args.full or args.label):
         parser.error("--viewers uses current graphs and cannot rebuild or relabel them")
 
-    selected = targets()
-    if args.names:
-        unknown = set(args.names) - set(selected) - {"overall"}   # overall: absent when a service is the root
-        if unknown:
-            raise SystemExit(f"unknown targets: {', '.join(sorted(unknown))}; choose from {', '.join(selected)}")
-        selected = {k: v for k, v in selected.items() if k in args.names}
+    with tempfile.TemporaryDirectory(prefix="graph-sync-") as scratch:
+        return build_selected(args, Path(scratch))
 
-    graphify = _graphify()
+
+def build_selected(args, scratch):
+    available = targets()
+    unknown = set(args.names + args.enrich_only) - set(available) - {"overall"}
+    if unknown:
+        raise SystemExit(f"unknown targets: {', '.join(sorted(unknown))}")
+    requested = set(args.names) if args.names or args.sync_aggregate or args.enrich_only else set(available)
+    extra = set(args.enrich_only) - requested
+    prior = None
+    fallback = False
+    check = graph_state.freshness() if args.sync_aggregate else None
+    if check:
+        requested.update(set(check.get("native_changed", ())) & set(available))
+        extra.difference_update(requested)
+    force_native = bool(check and check.get("full"))
+    if args.sync_aggregate and "overall" in available:
+        fallback = not check or (check["state"] != "fresh" and not check.get("reuse")) or args.full or args.label
+        if fallback:
+            print("Aggregate: full refresh (" + ((check or {}).get("reason") or "full extraction requested") + ")",
+                  flush=True)
+        elif set(available) - requested - extra - {"overall"}:
+            # Graphify still resolves imports/dependencies globally via its incremental
+            # topology update. Only the old enrichment facts may cross this boundary.
+            prior = scratch / "previous.json"
+            shutil.copyfile(ROOT / "graphify-out/graph.json", prior)
+            print("Aggregate: incremental topology and unchanged symbol facts", flush=True)
+        else:
+            print("Aggregate: all targets selected for enrichment", flush=True)
+        if requested or fallback or not extra:
+            requested.add("overall")
+        else:
+            extra.add("overall")
+    selected = {k: v for k, v in available.items() if k in requested}
+
+    graphify = _graphify() if selected else None
     phase = "viewers" if args.viewers else "extract"
     jobs = 1 if args.label else slots(args.jobs)
     if args.jobs > 1:
@@ -301,23 +347,34 @@ def main() -> int:
               + (" (serial labeling)" if args.label else " (CPU and memory limits)"), flush=True)
 
     def run(name):
-        return build(graphify, name, selected[name], args.label, args.backend, args.full, phase=phase,
+        return build(graphify, name, selected[name], args.label, args.backend,
+                     args.full or force_native or (fallback and name == "overall"), phase=phase,
                      serial_native=jobs > 1)
 
     failed = run_targets(selected, run, jobs)
-    ready = [name for name in selected if name not in failed]
+    if failed:
+        print("FAILED: " + ", ".join(failed), flush=True)
+        return 1
+    ready = [name for name in available if name in selected or name in extra]
     if ready and not args.viewers:
-        # enrich_graph.context() indexes the entire repository. Build it once for the batch.
+        # Resolve changed symbols once for both leaf and repository mappings.
         for script in ("enrich_graph.py", "community_names.py"):
             cmd = [sys.executable, str(ROOT / "tools/context" / script), *ready]
+            if prior and script == "enrich_graph.py":
+                cmd.extend(["--previous-overall", str(prior)])
             if args.label and script == "community_names.py":
                 cmd.append("--keep-labels")
             print(f"  {script} ({len(ready)} targets)", flush=True)
             if subprocess.call(cmd, cwd=ROOT):
                 print(f"FAILED: {script}", flush=True)
                 return 1
-    print("\nFAILED: " + ", ".join(failed) if failed else "\nall graphs built")
-    return 1 if failed else 0
+        if args.sync_aggregate or set(ready) == set(available):
+            graph_state.publish()
+        if args.retain_archives is not None:
+            removed = sum(graph_state.retain(d / "graphify-out", args.retain_archives) for d in available.values())
+            print(f"Removed {removed} verified graph archives", flush=True)
+    print("\nall graphs built")
+    return 0
 
 
 if __name__ == "__main__":

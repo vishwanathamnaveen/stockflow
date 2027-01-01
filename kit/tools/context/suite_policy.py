@@ -47,6 +47,7 @@ def task_suites(task):
     known = set(code_targets())
     scope = prior["services"]
     selected = set(scope["must_change"]) | set(scope["impacted"])
+    selected.update(prior.get("tests", {}).get("construction_candidates", {}))
     if not selected or selected - known or scope["primary"] not in selected:
         raise ValueError("manifest scope is empty or contains unknown suites")
     graph = GRAPHS / "service-graph.json"

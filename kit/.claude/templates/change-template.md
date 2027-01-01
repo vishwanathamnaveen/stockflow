@@ -18,10 +18,18 @@
 |---|---|
 | **Status** | {{Ready \| Pending Approval \| Clarify}} |
 | **Approval** | {{Not required (fast-track) \| Pending — a human replaces this cell with `Approved by <name> <YYYY-MM-DD>`}} |
-| **Owner sign-off** | {{Not required \| guarded only: Pending — one entry per impacted service, written by its owner: `<service>: <owner name> <YYYY-MM-DD>`}} |
+| **Implementer** | |
+| **Approval expires** | |
+| **Review digest** | |
+| **Owner sign-off** | |
 | **Workflow** | {{effective workflow (rule 40.3)}} — {{reason; escalation from builder_notes.final_workflow, if any}} |
 | **Change nature** | {{additive \| behavioural \| breaking}} — {{one line: what changes for callers, event consumers, stored data}} |
 | **Human gates** | {{workflow.human_gates}} |
+
+<!-- Fill Implementer before review for guarded work. Approval expires is an optional YYYY-MM-DD.
+     A human enters the Review digest from workflow.py ID --decision with their dated approval.
+     Each guarded target's owner or authorized delegate records <target>: <name> <YYYY-MM-DD>.
+     Separate entries with <br>. A typed proposal also needs external review of its plan-check digest. -->
 
 {{Status: Clarify → numbered questions for the requester here, one per `answerable` unknown with its `key` (answers are recorded in clarifications.yaml), then the evidence steps from confidence.next_actions. Pending Approval → the assumptions to approve.}}
 
@@ -81,6 +89,16 @@
 |---|---|---|---|
 | {{repository/path:line}} | {{edit / review / excluded / unresolved}} | {{AC-1, AC-2}} | {{what the cited code establishes}} |
 
+### Behavior evidence
+
+<!-- For each behavior-sensitive call listed in Plan check, cite a nonblank repository
+     line in the source, pinned API specification or contract test. Hash the UTF-8
+     text with LF endings. Give the actual outcome for the stated edge case.
+     The independent reviewer checks its meaning. Leave the table empty if unused. -->
+
+| Step | Symbol | Source | SHA256 | Outcome |
+|---|---|---|---|---|
+
 ### Consumers and compatibility
 
 | Service | Channel | Effect | Action |
@@ -105,10 +123,11 @@
 
 ## Goldfish review
 
-<!-- `### Plan check` is written here by `manifest.py --check-plan` (step 6 of the builder). The rest is filled
-     from the fresh-context reviewer's output (goldfish-reviewer, rule 40.16): by the builder in the fix round
-     (blocking or major findings), else by the main session. One row per finding, never deleted. "Not run"
-     for clarify and analyze-only. -->
+<!-- Keep the generated Plan check separate. The main session records one independent verdict
+     per reviewed revision, including CLEAR. Preserve prior records. Include any builder resolutions
+     in the original findings. Use Not run for clarify or analyze-only. -->
+
+Revision {{revision}} · Reviewer {{identity}} · Date {{YYYY-MM-DD}} · Repair rounds {{0 or 1}}
 
 Verdict: {{CLEAR | FINDINGS | BLOCKING | Not run}}. The reviewer read: {{the files it reported}}
 

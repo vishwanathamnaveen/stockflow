@@ -237,11 +237,22 @@ def has_common() -> bool:
     return COMMON is not None and COMMON.is_dir()
 
 
-def code_targets() -> list[str]:
+def analysis_targets(services=None) -> dict:
+    """Code owners and paths for analysis only. This never extends execution permission."""
+    services = registry() if services is None else services
+    return {name: ({**shared_suite(), "path": rel(COMMON)} if name == "common" and has_common()
+                   else services[name]) for name in code_targets(services)}
+
+
+def code_targets(services=None) -> list[str]:
     """Every per-target code graph: the registered services plus "common" when the repo has a shared library."""
-    return list(registry()) + (["common"] if has_common() else [])
+    names = list(registry() if services is None else services)
+    if has_common() and "common" not in names:
+        names.append("common")
+    return names
 
 
+@once_per_inspection
 def shared_suite() -> dict:
     """A shared library is a test target, never a second service or an authorization override."""
     path = ROOT / "config" / "services.yaml"
@@ -495,7 +506,8 @@ GENERATED_OUTPUT = ("artifacts/", "var/", "graphs/")
 
 
 def is_generated_output(path: Path) -> bool:
-    return rel(path).startswith(GENERATED_OUTPUT)
+    name = rel(path)
+    return name.startswith(GENERATED_OUTPUT) or "graphify-out" in Path(name).parts
 
 
 def graph_root_matches(directory: Path) -> bool:
@@ -1451,12 +1463,12 @@ def migration_markers(service_names: list[str]) -> bool:
     """Schema-migration tooling in the repo: Alembic / Django migrations, Flyway, Liquibase, EF Core, TypeORM,
     Prisma, Rails, or brownfield.migrations.paths."""
     import conventions
-    if any(ROOT.glob("**/alembic.ini")):
+    if (ROOT / "alembic.ini").is_file():
         return True
     globs = ["**/prisma/migrations", "**/db/migrate", "**/db/migration", "**/db/changelog", "**/Migrations",
-             "**/migrations", "**/flyway.conf", "**/liquibase.properties"]
+             "**/migrations", "**/flyway.conf", "**/liquibase.properties", "**/alembic.ini"]
     configured = list((brownfield_config().get("migrations") or {}).get("paths") or [])
-    if any((ROOT / p).exists() for p in configured):
+    if any((ROOT / p).exists() and (ROOT / p).resolve().is_relative_to(ROOT) for p in configured):
         return True
     for service in service_names:
         if service in registry() or service == "common":
@@ -1465,8 +1477,26 @@ def migration_markers(service_names: list[str]) -> bool:
         base = service_dir(service) if (service in registry() or service == "common") else None
         if base is None or not base.is_dir():
             continue
+        def eligible(path):
+            return (not _excluded(path, base, service_excludes(service))
+                    and not is_test_path(rel(path)) and path.resolve().is_relative_to(ROOT)
+                    and not {"samples", "sample", "example", "examples", "fixtures", "docs"}.intersection(
+                        part.casefold() for part in path.relative_to(base).parts))
         for pattern in dict.fromkeys(globs):
-            if any(p for p in base.glob(pattern) if not (SKIP_PARTS & set(p.relative_to(base).parts))):
+            if any(eligible(p) for p in base.glob(pattern)):
+                return True
+        # Versioned upgrades may live outside any framework's conventional folders.
+        for p in _inventory(base, _nested_roots(base)):
+            if p.suffix.lower() != ".sql":
+                continue
+            parts = p.relative_to(base).parts
+            if not any(part.casefold() in ("upgrade", "upgrades") and
+                       any(re.match(r"(?i)^v?\d+(?:[._-]|$)", item) for item in parts[i + 1:])
+                       for i, part in enumerate(parts[:-1])) or not eligible(p):
+                continue
+            with p.open(encoding="utf-8", errors="replace") as stream:
+                ddl = stream.read(131072)
+            if re.search(r"(?im)^\s*(?:create|alter|drop)\s+(?:table|view|index|schema)\b", ddl):
                 return True
     return False
 

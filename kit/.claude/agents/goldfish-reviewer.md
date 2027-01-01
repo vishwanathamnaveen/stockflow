@@ -50,8 +50,9 @@ Your cost is what you read, re-sent on every turn after you read it; what you wr
 - Send reads that do not depend on each other in one turn.
 - Never open a file a second time; your earlier read is still in your context.
 - `### Plan check` under `## Goldfish review` in `change.md` is the tool's mechanical check (`manifest.py
-  --check-plan`): every file a step names exists and is in the manifest's scope, every acceptance criterion is
-  carried by a step, and which named symbols are not in the code. Do not redo those checks; cite the block when a
+  --check-plan`). It checks plan paths including proposed creations and whether each criterion is
+  covered. It lists symbols for verification. Review the real behavior of cited dependencies,
+  migration compatibility, missing evidence and the reason for each proposed file. Do not redo those checks; cite the block when a
   finding rests on it. Spend your reads on what a tool cannot judge: what the code makes necessary, whether the code
   does what the document says, and whether the plan can be built. Without the block, do check 1 in full.
 

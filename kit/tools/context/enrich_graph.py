@@ -173,7 +173,7 @@ def summary_doc(text: str) -> str:
 def enrich_symbol(sym: Symbol, ctx: dict) -> dict:
     route = route_of(sym)
     publishes = ctx["publishes"].get((sym.service, sym.label()), []) if ctx["publishes"] else []
-    handles = ctx["handlers"].get((sym.service, sym.qualname), [])
+    handles = sorted(ctx["handlers"].get((sym.service, sym.qualname), []))
     rules = rules_for(sym, ctx["rules"], ctx["module_docs"].get(sym.file, ""))
     tests, coverage = [], None
     cov = ctx["coverage"].get(sym.service, {})
@@ -258,6 +258,39 @@ def _facts(sym: Symbol, ctx: dict) -> dict:
     return facts
 
 
+def _identity(node):
+    return (node["id"], node.get("source_file"), node.get("label"), node.get("source_location"))
+
+
+def _previous(path, changed):
+    """Keep only kit facts. Graphify owns current links, community membership and raw node metadata."""
+    graph = load_json(path)
+    fields = graph["graph"]["context_enrichment"]["fields"] + ["is_test"]
+    # Graph-specific rationale can change across service boundaries. Recompute these nodes.
+    explained = {e["target"] for e in graph["links"] if e["relation"] == "rationale_for"}
+    result = {}
+    for node in graph["nodes"]:
+        if node.get("file_type") != "code" or not node.get("source_file") or node["id"] in explained:
+            continue
+        service = _service_of(node["source_file"].replace("\\", "/"))
+        if not service or service in changed:
+            continue
+        keys = fields if node.get("content_hash") else ("docstring", "kind", "service") if node.get("service") else ()
+        result[_identity(node)] = {k: node[k] for k in keys if k in node}
+    return result
+
+
+def _load_service(ctx, service):
+    if service in ctx["indexed"]:
+        return
+    ctx["module_docs"].update(symbol_index(service).module_docs)
+    if service in registry():
+        for topic, handler in handler_topics(service).items():
+            ctx["handlers"].setdefault((service, handler), []).append(topic)
+    ctx["coverage"][service] = _coverage(service)
+    ctx["indexed"].add(service)
+
+
 def enrich(target: str, ctx: dict) -> dict:
     graph_dir = ROOT if target == "overall" else service_dir(target)
     path = graph_dir / "graphify-out" / "graph.json"
@@ -268,7 +301,8 @@ def enrich(target: str, ctx: dict) -> dict:
     for link in graph["links"]:
         if link["relation"] == "rationale_for" and link["source"] in by_id:
             rationale[link["target"]] = by_id[link["source"]]["label"]
-    enriched = 0
+    enriched = reused = 0
+    previous = ctx.get("previous") if target == "overall" else None
     total = len(graph["nodes"])
     for pos, node in enumerate(graph["nodes"], 1):
         if ctx.get("progress") and pos % PROGRESS_NODES == 0:
@@ -279,6 +313,15 @@ def enrich(target: str, ctx: dict) -> dict:
         service = target if target != "overall" else _service_of(file)
         if service is None:
             continue
+        if previous and node["id"] not in rationale:
+            facts = previous.get(_identity(node))
+            if facts is not None:
+                node.update(facts)
+                enriched += int("content_hash" in facts)
+                reused += 1
+                continue
+        if "indexed" in ctx:
+            _load_service(ctx, service)
         index = symbol_index(service)
         sym = index.for_graph_node(file, node)
         if sym is None:
@@ -308,37 +351,39 @@ def enrich(target: str, ctx: dict) -> dict:
         print(f"  {target}  writing {total} nodes", flush=True)
     write_atomic(path, json.dumps(graph, separators=(",", ":")))
     code_nodes = sum(1 for n in graph["nodes"] if n.get("file_type") == "code")
-    return {"target": target, "code_nodes": code_nodes, "enriched": enriched}
+    return {"target": target, "code_nodes": code_nodes, "enriched": enriched, "reused": reused}
 
 
-def context(*, progress=False, reuse=False) -> dict:
-    services = code_targets()
-    module_docs = {}
-    handlers = defaultdict(list)
+def context(*, progress=False, reuse=False, services=None) -> dict:
+    services = code_targets() if services is None else services
+    ctx = {"module_docs": {}, "coverage": {}, "handlers": {}, "indexed": set(),
+           "progress": progress, "facts": {} if reuse else None}
     for pos, service in enumerate(services, 1):
         if progress and (pos == 1 or pos % 10 == 0 or pos == len(services)):
             print(f"  Indexing symbols {pos}/{len(services)} ({service})", flush=True)
-        module_docs.update(symbol_index(service).module_docs)
-        if service in registry():
-            for topic, handler in handler_topics(service).items():
-                handlers[service, handler].append(topic)
+        _load_service(ctx, service)
     if progress:
         print("  Reading event, coverage and source inputs", flush=True)
-    return {"publishes": _publications()[1], "rules": business_rules(), "module_docs": module_docs,
-            "handlers": {k: sorted(v) for k, v in handlers.items()}, "build_config": build_config(),
-            "progress": progress, "facts": {} if reuse else None,
-            "coverage": {s: _coverage(s) for s in services}, "source_state": source_state()}
+    ctx.update(publishes=_publications()[1], rules=business_rules(), build_config=build_config(),
+               source_state=source_state())
+    return ctx
 
 
 @inspection()
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("targets", nargs="*", help="service names, 'common', 'overall' (default: all)")
+    parser.add_argument("--previous-overall", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     separate = not any(service_dir(t) is not None and service_dir(t).resolve() == ROOT.resolve() for t in code_targets())
     targets = args.targets or code_targets() + (["overall"] if separate else [])
     symbol_index.cache_clear()
-    ctx = context(progress=True, reuse=separate and "overall" in targets and len(targets) > 1)
+    changed = [s for s in targets if s != "overall"]
+    partial = args.previous_overall or "overall" not in targets
+    ctx = context(progress=True, reuse=separate and "overall" in targets and len(targets) > 1,
+                  services=changed if partial else None)
+    if args.previous_overall:
+        ctx["previous"] = _previous(args.previous_overall, set(changed))
     failed = False
     for pos, target in enumerate(targets, 1):
         if target == "overall" and not separate:
@@ -350,7 +395,8 @@ def main() -> int:
             continue
         print(f"  Enriching graph {pos}/{len(targets)} ({target})", flush=True)
         result = enrich(target, ctx)
-        print(f"  OK    {target:<13} enriched {result['enriched']}/{result['code_nodes']} code nodes", flush=True)
+        print(f"  OK    {target:<13} enriched {result['enriched']}/{result['code_nodes']} code nodes"
+              f" (reused {result['reused']} mappings)", flush=True)
     return int(failed)
 
 

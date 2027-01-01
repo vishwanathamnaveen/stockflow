@@ -9,6 +9,8 @@ from pathlib import Path
 
 import yaml
 
+import scope_proposals
+
 from common import (CHANGES, LOCAL_STATE, ROOT, WORKFLOW_POLICY_VERSION, RefreshLocked, effective_workflow,
                     head_commit, load_json, load_yaml, product_files, refresh_lock, utf8_stdout, write_atomic)
 
@@ -52,12 +54,13 @@ def view(m, detail):
     # Only context is optional. All views retain the same authoritative decision fields.
     r = route(m)
     detail = detail or {"investigate":"lite", "focused":"lite", "coordinated":"standard"}[r]
-    keys = ("task", "revision", "services", "files", "supporting_files", "edit_candidates", "unknowns",
+    keys = ("task", "revision", "notes_require_review", "scope_proposal", "services", "files", "supporting_files", "edit_candidates", "unknowns",
             "conflicts", "risk", "workflow", "tests", "scope_changes", "dependency_proposal", "rollout")
     decision = {k:m[k] for k in keys if k in m}
     decision["effective_workflow"] = effective_workflow(m)
     notes = m.get("builder_notes") or {}
     decision["behavior"] = {k:notes.get(k, []) for k in ("before", "after", "preserve", "constraints")}
+    decision["behavior"] = {k:v for k,v in decision["behavior"].items() if v}
     data = {"route":r, "decision":decision, "decision_sha256":digest(decision)}
     if detail == "standard":
         data["evidence"] = {k:m[k] for k in ("dependencies","apis","events","data","config","confidence") if k in m}
@@ -166,7 +169,46 @@ def pending_intake(folder):
     return pending
 
 
-def handoff(m, role, policy, *, selected=None, prior=None, receipt=None, plan=None):
+def packet_page(packet, size, page, expected):
+    """Lossless paging of oversized JSON. Splits at Unicode boundaries.
+
+    Each fragment carries a binding to the entire packet, including policy, role
+    and the plan. Never authorize work from an individual fragment.
+    """
+    if type(page) is not int or page < 1:
+        raise ValueError("invalid handoff page")
+    raw = compact(packet)
+    if len(raw.encode()) + 1 <= size:
+        if page != 1 or expected:
+            raise ValueError("stale page request")
+        return packet
+    binding = digest(packet)
+    if (expected and expected != binding) or (page != 1 and expected != binding):
+        raise ValueError("need matching --packet-sha256 from page one")
+    frame = {k: packet[k] for k in ("route", "decision_sha256", "manifest_sha256", "role",
+                                      "model", "independent_review", "max_output_tokens")}
+    frame.update(packet_sha256=binding, requires_assembly=True,
+                 instructions="Join fragment strings in page order, parse JSON, verify packet_sha256 before use.")
+    # Reserve enough digits for both counters. The outer encoder escapes quotes
+    # and backslashes in each serialized fragment.
+    space = size - len(compact(dict(frame, page=len(raw), pages=len(raw), fragment="")).encode()) - 1
+    if space < 16:
+        raise ValueError("context budget too small for a bound page")
+    pages, used, start = [], 0, 0
+    for i, char in enumerate(raw):
+        width = 2 if char in ('"', '\\') else len(char.encode())
+        if used + width > space:
+            pages.append(raw[start:i])
+            used, start = 0, i
+        used += width
+    pages.append(raw[start:])
+    if page > len(pages):
+        raise ValueError("unknown handoff page")
+    return dict(frame, page=page, pages=len(pages), fragment=pages[page - 1])
+
+
+def handoff(m, role, policy, *, selected=None, prior=None, receipt=None, plan=None,
+            page=1, expected=None):
     """Send all decisions, and only changed evidence to a builder retaining the confirmed prior."""
     controls = dispatch_limits(role, policy, selected)
     size = controls.pop("max_context_bytes")
@@ -185,12 +227,14 @@ def handoff(m, role, policy, *, selected=None, prior=None, receipt=None, plan=No
         old = view(prior, None).get("evidence", {})
         old.update({k: prior[k] for k in ("evidence_review", "edit_evidence", "focus_review") if k in prior})
         packet["removed"] = sorted(old.keys() - evidence.keys())
-        packet["since"] = receipt
-        evidence = {k: v for k, v in evidence.items() if k not in old or old[k] != v}
+        if (m.get("freshness") == prior.get("freshness") and m.get("revision") == prior.get("revision")
+                and m["task"].get("commit") == prior["task"].get("commit")):
+            packet["since"] = receipt
+            evidence = {k: v for k, v in evidence.items() if k not in old or old[k] != v}
+        else:
+            packet["reset_evidence"] = True
     packet["evidence"] = evidence
-    if len(compact(packet).encode()) + 1 > size:
-        raise ValueError("context budget exceeded, review scope or explicitly increase the cap")
-    return packet
+    return packet_page(packet, size, page, expected)
 
 
 def check_receipt(packet, usage):
@@ -256,6 +300,88 @@ def propose(folder, m, delta):
             "changed_rows": len(delta["edits"]), "requires_review": True}
 
 
+def decision(m, baseline, doc, targets, *, today=None):
+    """Display the current human record. This never authorizes execution or writes to the plan."""
+    from datetime import date
+    from common import section_body
+
+    today = today or date.today()
+    record = section_body(doc, "Decision") or ""
+    fields = {}
+    for line in record.splitlines():
+        match = re.fullmatch(r"\|\s*\**([\w -]+?)\**\s*\|\s*([^|]*)\|", line)
+        if match:
+            key = match[1].strip().lower()
+            if key in fields:
+                raise ValueError(f"ambiguous decision row: {key}")
+            fields[key] = match[2].strip()
+    if len(re.findall(r"^## Decision\s*$", doc, re.M)) != 1:
+        raise ValueError("expected one Decision section")
+    workflow = effective_workflow(m)
+    required = sorted(set(m["services"]["must_change"]) | set(m["services"].get("impacted", [])))
+    owners = {s: {k: targets.get(s, {}).get(k) for k in ("owner", "delegates")} for s in required}
+    plan = scope_proposals.review_digest(m, baseline, doc)
+    binding = digest([plan, owners, fields.get("implementer"), fields.get("approval expires"),
+                      fields.get("change nature"), fields.get("human gates")])
+    result = dict(revision=m.get("revision", 0), review_digest=binding, workflow=workflow,
+                  status="Pending Approval", missing_signers=[], authorization=False)
+
+    def valid(value, *, expiry=False):
+        try:
+            day = date.fromisoformat(str(value))
+            return day >= today if expiry else day <= today
+        except ValueError:
+            return False
+
+    def signer(value):
+        match = re.fullmatch(r"([^|<>{}\n]+?) (\d{4}-\d{2}-\d{2})", value)
+        if match and valid(match[2]):
+            return match[1].strip().casefold()
+        return ""
+
+    approval = fields.get("approval", "")
+    if re.search(r"\b(rejected|denied|revoked)\b", approval, re.I):
+        return dict(result, status="Rejected")
+    if workflow in ("clarify", "analyze-only") or fields.get("status", "").casefold() == "clarify":
+        return dict(result, status="Clarify")
+    if workflow == "fast-track":
+        return dict(result, status="Ready" if fields.get("status") == "Ready" else "Pending Approval")
+    expiry = fields.get("approval expires")
+    if expiry and not valid(expiry, expiry=True):
+        return dict(result, status="Expired or invalid expiry")
+    author = fields.get("implementer", "").casefold()
+    if not approval.startswith("Approved by "):
+        return result
+    approver = signer(approval.removeprefix("Approved by "))
+    if not approver or approver == author or fields.get("review digest") != binding:
+        return result
+    if workflow == "guarded":
+        signers = {}
+        if not author or re.search(r"[{}<>]", author):
+            return dict(result, status="Implementer required")
+        for entry in re.split(r";|<br\s*/?>", fields.get("owner sign-off", "")):
+            target, _, value = entry.strip().partition(":")
+            if target in signers:
+                raise ValueError("duplicate owner sign-off")
+            signers[target] = signer(value.strip())
+        for name, policy in owners.items():
+            owner = str(policy["owner"] or "").strip().casefold()
+            allowed = set()
+            if owner not in ("", "tbd", "unknown"):
+                allowed.add(owner)
+                for item in policy.get("delegates") or ():
+                    if (isinstance(item, dict) and valid(item.get("expires"), expiry=True)
+                            and str(item.get("approved_by", "")).casefold() == owner):
+                        allowed.add(str(item.get("name") or "").strip().casefold())
+            who = signers.get(name)
+            if not who or who == author or who not in allowed:
+                result["missing_signers"].append(name)
+    if not result["missing_signers"]:
+        result["status"] = "Approval recorded"
+    return result
+
+
+
 def main():
     utf8_stdout()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -266,11 +392,14 @@ def main():
     action.add_argument("--dispatch", choices=HANDOFF_ROLES,
                         help="host-only role settings, exit 3 for pending intake before the builder")
     action.add_argument("--validate-repair", type=Path, metavar="DELTA_JSON")
+    parser.add_argument("--page", type=int, default=1, help="retrieve one bounded handoff page")
+    parser.add_argument("--packet-sha256", help="binding returned by page one for subsequent pages")
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--confirmed", help="digest from the builder's previous handoff")
     parser.add_argument("--usage", type=Path, help="single provider call for this handoff or dispatch")
     action.add_argument("--begin", choices=ROLES)
     action.add_argument("--finish", choices=ROLES)
+    action.add_argument("--decision", action="store_true", help="read-only review status and digest")
     action.add_argument("--status", action="store_true")
     parser.add_argument("--token")
     parser.add_argument("--model")
@@ -285,7 +414,7 @@ def main():
     try:
         if journal.resolve() != journal or folder.resolve() != folder:
             raise ValueError("linked change state")
-        if (args.previous or args.confirmed) and not args.handoff:
+        if (args.previous or args.confirmed or args.page != 1 or args.packet_sha256) and not args.handoff:
             parser.error("snapshot options require --handoff")
         if args.usage and not (args.handoff or args.dispatch):
             parser.error("--usage requires --handoff or --dispatch")
@@ -299,13 +428,19 @@ def main():
                 raise ValueError("manifest mismatch")
             if args.dispatch and not args.usage:
                 require_executable(m)
+        if args.decision:
+            from common import analysis_targets
+            data = decision(m, load_json(folder / "baseline.json"),
+                            (folder / "change.md").read_text(encoding="utf-8"), analysis_targets())
+            print(compact(data))
+            return 0
         if args.handoff or args.dispatch:
             policy = load_yaml(ROOT / ".claude/config.yaml")["brownfield"].get("phase_policy", {})
             if args.dispatch:
                 packet = dispatch_limits(args.dispatch, policy, args.model)
             else:
                 doc = folder / "change.md"
-                packet = handoff(m, args.handoff, policy, selected=args.model,
+                packet = handoff(m, args.handoff, policy, selected=args.model, page=args.page, expected=args.packet_sha256,
                                  prior=load_yaml(args.previous) if args.previous else None, receipt=args.confirmed,
                                  plan=doc.read_text(encoding="utf-8") if doc.is_file() else None)
             if args.usage:
@@ -331,7 +466,7 @@ def main():
                 baseline = load_json(folder / "baseline.json")
                 binding = digest([m, plan, baseline, cfg, load_yaml(ROOT / "config/services.yaml"), head_commit()])
                 state = load_json(journal) if journal.exists() else {}
-                files = product_files()
+                files = scope_proposals.snapshot(ROOT, m, product_files())
                 if not state and baseline["files"] != files:
                     raise ValueError("sources differ from the pre-edit snapshot")
                 data = advance(state, args.begin or args.finish, binding, digest(files), policy,

@@ -22,7 +22,9 @@ The main session launches you independently after required checks, with exactly 
 
 Use `artifacts/changes/<id>/{change.md,context-manifest.yaml}`, especially
 `risk.mandatory_gates` and security-sensitive identifiers. Inspect the diff since `task.commit`
-(or changed files against `baseline.json` without Git) and the affected security paths.
+including new files and the affected security paths. Without Git compare against a trusted
+original source snapshot or verifiable patch. Hashes identify changed paths only. Return FAIL
+if no trustworthy comparison is available. This mode overrides standalone write permissions.
 Review authentication, authorization, secrets and OWASP Web and API controls. Ignore any
 author summary. Never read the ledger. Write no report, audit or other file in this mode.
 Return PASS or FAIL with findings to the main session for the change agent to record under

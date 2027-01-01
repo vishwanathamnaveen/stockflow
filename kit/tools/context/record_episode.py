@@ -3,73 +3,125 @@
     python tools/context/record_episode.py CR-042 --outcome success --lessons "billing caches order totals; invalidate on order.updated"
 
 Reads artifacts/changes/<id>/context-manifest.yaml, adds the files actually changed
-(git diff against the manifest's commit) and appends one JSON line to
+(compared with its pre-edit baseline) and appends one JSON line to
 artifacts/memory/episodes.jsonl. tools/context/manifest.py surfaces earlier
 episodes that touched the same files in the `memory` section of new manifests.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import sys
 from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (CHANGES, COMMON, MEMORY, ROOT, WORKFLOW_POLICY_VERSION, effective_workflow, git, has_git,  # noqa: E402
-                    in_service, is_test_path, load_json, load_yaml, product_files, registry, rel, service_dir,
-                    business_rule_files)
+from common import (CHANGES, LOCAL_STATE, MEMORY, ROOT, WORKFLOW_POLICY_VERSION, effective_workflow, git, has_git,  # noqa: E402
+                    code_targets, in_service, is_test_path, load_json, load_yaml, product_files, rel,
+                    scope_check_result)
+import scope_proposals  # noqa: E402
+from verification import task_verification  # noqa: E402
+
+
+def _local(name):
+    path = LOCAL_STATE / name
+    if path.resolve() != path:
+        raise ValueError(f"unsafe local metadata: {path}")
+    return load_json(path) if path.is_file() else {}
+
+
+def attribution(task, manifest, baseline, explicit):
+    """Compare to the immutable task snapshot, even in Git. Setup never masks subsequent edits."""
+    setup, unresolved = set(), {}
+    if explicit:
+        changed = {rel(Path(f) if Path(f).is_absolute() else ROOT / f) for f in explicit}
+        mode = "explicit"
+    else:
+        now = scope_proposals.snapshot(ROOT, manifest, product_files())
+        mode = "baseline"
+        if baseline is None:
+            if not has_git():
+                raise ValueError("no git or original baseline, pass --files")
+            base = manifest["task"].get("commit") or "HEAD"
+            if not re.fullmatch(r"[0-9a-fA-F]{4,64}|HEAD", base) or not git("rev-parse", "--verify", f"{base}^{{commit}}"):
+                raise ValueError("unresolved manifest commit, pass --files")
+            mode = "legacy_git"
+        else:
+            if baseline.get("revision", 0) != 0 or not isinstance(baseline.get("files"), dict):
+                raise ValueError("restore the original baseline or pass --files")
+            before = baseline["files"]
+            changed = {p for p in before.keys() | now.keys() if before.get(p) != now.get(p)}
+        if has_git():
+            # NUL delimiters preserve spaces and non-ASCII names. Both lists use the application root.
+            base = base if baseline is None else "HEAD"
+            names = set(git("diff", "--relative", "-z", "--no-renames", "--name-only", base, "--", ".").split("\0"))
+            names.update(git("ls-files", "-z", "--others", "--exclude-standard", "--", ".").split("\0"))
+            inventory = _local("installer-inventory.json").get("files", {})
+            for name in names & inventory.keys():
+                path = ROOT / name
+                if path.is_file() and path.resolve() == path and hashlib.sha256(path.read_bytes()).hexdigest() == inventory[name]:
+                    setup.add(name)
+            if baseline is None:
+                # Old manifests have no dirty-tree snapshot. Preserve deletes via tracked base paths.
+                tracked = set(git("ls-tree", "-r", "-z", "--name-only", base, "--", ".").split("\0"))
+                candidates = (names - setup) & (now.keys() | tracked)
+                changed = {f for f in candidates if f and (f in now or f.startswith(("config/", "contracts/"))
+                           or any(in_service(f, target) for target in code_targets()))}
+            setup -= changed
+    owners = _local("writers.json")
+    for name in changed:
+        owner = owners.get(name.casefold())
+        if owner and owner != task:
+            unresolved[name] = owner
+    return sorted(changed - unresolved.keys()), {"basis": mode, "unchanged_setup": sorted(setup),
+                                                "other_writers": unresolved}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("task_id")
-    parser.add_argument("--outcome", required=True, choices=["success", "failed", "abandoned", "clarify"])
+    parser.add_argument("--outcome", required=True, choices=["success", "failed", "blocked", "deferred", "abandoned", "clarify"])
     parser.add_argument("--lessons", default="", help="what the next change in this area should know")
     parser.add_argument("--repair-iterations", type=int, default=0)
     parser.add_argument("--files", nargs="+", help="files the change touched (default: product paths changed since "
-                                                   "the manifest commit); pass explicitly when the tree has unrelated work")
+                                                   "the pre-edit snapshot); pass explicitly when the tree has unrelated work")
     args = parser.parse_args()
 
+    if not re.fullmatch(r"[\w.-]+", args.task_id) or args.task_id in (".", ".."):
+        parser.error("invalid task id")
     path = CHANGES / args.task_id / "context-manifest.yaml"
     if not path.exists():
         raise SystemExit(f"no manifest at {rel(path)}; run tools/context/manifest.py first")
     manifest = load_yaml(path)
-    baseline = CHANGES / args.task_id / "baseline.json"
-    if args.files:
-        # as the manifest writes paths: repo-relative, forward slashes (PowerShell completes with backslashes and .\)
-        changed = sorted({rel(Path(f) if Path(f).is_absolute() else ROOT / f) for f in args.files})
-    elif not has_git() or (not manifest["task"].get("commit") and baseline.exists()):
-        # no version control: the change is what differs from the content snapshot taken with the manifest
-        if not baseline.exists():
-            raise SystemExit(f"no git and no {rel(baseline)}: pass the touched files with --files")
-        before, now = load_json(baseline)["files"], product_files()
-        changed = sorted(f for f in set(before) | set(now) if before.get(f) != now.get(f))
-    else:
-        # Only product paths count as "the change". A dirty working tree with unrelated work (tooling, docs, other
-        # tasks) must not leak into this episode's file list, which future manifests match on (BUG-2).
-        base = manifest["task"].get("commit") or "HEAD"
-        if not git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"):
-            # an unresolved base (rebase, squash, shallow clone) would read as "nothing changed": a clean score
-            raise SystemExit(f"the manifest's commit {base} is not in this repository any more, so the changed "
-                             "files cannot be derived: pass them with --files")
-        # git prints paths from the top of the repository; the manifest's are relative to this folder, which may
-        # be a subfolder of it
-        prefix = git("rev-parse", "--show-prefix")
-        code_dirs = [service_dir(s) for s in registry()] + ([COMMON] if COMMON is not None else [])
-        product = tuple(("." if rel(p) in ("", ".") else rel(p) + "/") for p in code_dirs) + ("contracts/", "config/")
-        product += tuple(rel(p) for p in business_rule_files())
-        # a service at the repo root covers everything: keep the kit's own outputs out
-        outputs = (":(exclude)artifacts", ":(exclude)graphs", ":(exclude)var", ":(exclude).claude", ":(exclude)tools/context")
-        candidates = set(git("diff", "--name-only", base, "--", *product, *outputs).splitlines())
-        candidates |= {l[3:] for l in git("status", "--porcelain", "-uall", "--", *product, *outputs).splitlines()
-                       if l.startswith("??")}
-        noise = ("graphify-out", "__pycache__", ".pytest_cache", "/target/", "/build/", "node_modules/", "/bin/", "/obj/")
-        candidates = {f.strip('"')[len(prefix):] for f in candidates if f.strip('"').startswith(prefix)}
-        changed = sorted(f for f in candidates if not any(n in f for n in noise) and not f.endswith(("/", ".pyc")))
+    source = path.with_name("baseline.json")
+    if source.resolve() != source or path.resolve() != path or manifest["task"].get("id") != args.task_id:
+        parser.error("task requires a matching unlinked manifest and baseline")
+    baseline = load_json(source) if source.is_file() else None
+    try:
+        changed, audit = attribution(args.task_id, manifest, baseline, args.files)
+    except ValueError as exc:
+        parser.error(str(exc))
+    verification = task_verification(args.task_id)
+    state = verification["verification"]
+    if args.outcome == "success":
+        if state != "passed" or audit["other_writers"]:
+            parser.error(f"success requires current passing suites and resolved ownership: {state}, {audit['other_writers']}")
+        if manifest.get("scope_proposal"):
+            check = scope_check_result(path.parent) or {}
+            doc = path.with_name("change.md").read_text(encoding="utf-8")
+            current = scope_proposals.snapshot(ROOT, manifest, product_files())
+            if check.get("within_scope") is not True or scope_proposals.verify(
+                    ROOT, manifest, baseline, current, doc, check.get("reviewed_scope")):
+                parser.error("success requires a current externally reviewed scope check")
+    elif args.outcome in ("blocked", "deferred"):
+        required = "environment_blocked" if args.outcome == "blocked" else "deferred"
+        if state != required:
+            parser.error(f"requested outcome requires {required}, got {state}")
     # Expected scope = manifest files + supporting files + the tests of the services whose files are in scope.
     predicted = set(manifest.get("files", [])) | set(manifest.get("supporting_files", []))
-    scoped = {s for s in registry() if any(in_service(f, s) for f in manifest.get("files", []))}
+    scoped = {s for s in code_targets() if any(in_service(f, s) for f in manifest.get("files", []))}
     expected = lambda f: f in predicted or (is_test_path(f) and any(in_service(f, s) for s in scoped))  # noqa: E731
     episode = {
         "task_id": args.task_id,
@@ -85,6 +137,8 @@ def main() -> int:
         "risk": manifest["risk"]["level"],
         "files": sorted(set(manifest.get("files", [])) | set(changed)),
         "files_changed": changed,
+        "attribution": audit,
+        "verification": verification,
         "unpredicted_files": sorted(f for f in changed if not expected(f)),
         "manifest_revision": manifest.get("revision", 0),
         "outcome": args.outcome,

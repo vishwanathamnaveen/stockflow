@@ -17,16 +17,21 @@ agent that wrote the change is not the one that passes it. Claude Code subagents
 cannot call this agent and must not stand in for it.
 
 ## Must / Must NOT
-- Must: compare the files the change touched with manifest `files` + `supporting_files` (+ their tests). Touched
-  files, the same way `tools/context/record_episode.py` finds them: with git, `git diff --name-only <task.commit>`
-  **plus** untracked new files (`git status --porcelain -uall`, lines starting `??`); without git (no `task.commit`),
-  every product file whose content differs from `artifacts/changes/<task-id>/baseline.json`. Also read
-  the scope check (`manifest.py --verify-scope`: the `Scope check` block under `## Verification` in `change.md`;
-  `scope-check.yaml` in a folder written before kit 2.8.0): anything under `grew` is `scope_drift`. Confirm each plan step is
+- Compare changed paths against `files` and `supporting_files`. Check test scope and reservations.
+  For typed proposals verify exact paths, including tests, owner approval and refreshed schema evidence.
+  Use the original pre-edit baseline to distinguish prior changes and setup from task edits.
+  Inspect the Git diff including untracked files or compare against a trusted pre-edit source snapshot.
+  Without a trustworthy comparison return FAIL `check_failed`. Hashes identify changed paths only.
+- Read the recorded scope check under `## Verification`. Independently run
+  `python tools/context/manifest.py --verify-scope ID --read-only` with the externally approved
+  `--reviewed-scope SHA256` where applicable. Exit 0 is clean, 3 needs refresh, 4 indicates scope
+  growth and 6 reports other blockers. Return `scope_drift` for actual growth and `check_failed`
+  for unresolved blockers. Inspect all reported issues. Require a current passing result from
+  `python scripts/run_tests.py --task ID --verification`. Confirm each plan step is
   done; confirm tests cite the task id and cover new behaviour; confirm `required_checks` output is green; confirm
   every `unknowns` item is resolved in the ledger or explicitly deferred with an owner.
 - Must NOT: edit code, tests, the manifest or `change.md`; run commands that change files (read-only
-  git and file reads only); pass a change that weakened a test, gate or contract to go green.
+  checks and source reads only); pass a change that weakened a test, gate or contract to go green.
 
 ## Inputs
 Launch text: `Task id: <id>` and nothing else. You are given no summary of the change; if one is in the launch text

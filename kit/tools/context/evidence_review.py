@@ -164,3 +164,30 @@ def validate(root, review, rows, acs, scope, steps):
         if not supported.intersection(paths):
             problems.append(f"Check the missing dependency for `{service}` at `{paths[0]}` or correct the seeds")
     return dict(decisions=decisions, coverage=coverage, problems=problems)
+
+
+def validate_behavior(root, claims, rows):
+    """Bind plan claims to evidence without treating line existence as proof of meaning."""
+    missing = claims.copy()
+    problems = []
+    for row in rows:
+        if len(row) != 5:
+            problems.append("Behavior evidence needs Step, Symbol, Source, SHA256 and Outcome")
+            continue
+        step, symbol, location, digest, outcome = (cell.strip("`") for cell in row)
+        path, _, line = location.rpartition(":")
+        if (step, symbol) not in claims:
+            problems.append(f"step {step}: no behavior claim for {symbol}")
+            continue
+        if (not re.fullmatch("[a-f0-9]{64}", digest) or not re.fullmatch("[1-9][0-9]{0,8}", line)
+                or not outcome.strip() or path.startswith(("/", "\\")) or ".." in Path(path).parts):
+            problems.append(f"step {step}: invalid versioned behavior citation for {symbol}")
+            continue
+        reason = _verify(root, path, int(line), digest)
+        if reason:
+            problems.append(f"step {step}: {symbol} — {reason}")
+        else:
+            missing.discard((step, symbol))
+    for step, symbol in sorted(missing):
+        problems.append(f"step {step}: cite checked source, pinned API metadata or contract test for {symbol} in Behavior evidence")
+    return problems

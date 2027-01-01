@@ -12,6 +12,20 @@ The kit and rollout workflow now use `codex/brownfield-pilot-rc4` and the instal
 
 The release addresses failures seen when the same kit runs on machines with different filesystems, shell conventions and character encodings. The fixes use the existing installer, test runner and model setup. They introduce no new application language requirement or graph service.
 
+### Field findings K-01 through K-39
+
+The comparison starts at `f077ac3`. Section 15 of the testing guide and the
+**K register** worksheet map findings to tests and distinguish kit controls
+from downstream application evidence.
+
+| Findings | Problem and change | Regression coverage |
+|---|---|---|
+| 01, 02, 15, 29, 30 | A leaf edit repeated aggregate symbol work. Graph receipts now bind generated outputs, target inventory, extra provider inputs and scan policy. Reuse verified mappings while refreshing global topology. Report busy writers and retain unverified archives. | `test_graph_sync.py` |
+| 03–05, 28, 35, 38 | Environment failures and installer files distorted verification and scoring. Use the configured runner, current suite evidence and a pre-edit snapshot. Keep help read-only, isolate other writers and limit signed deferrals to review. | `test_verification.py`, `test_episode_install.py` |
+| 06–08, 13, 22, 23, 31 | Shared code, dormant settings and new files lacked a uniform path to approval. Validate typed proposals and ordered schema rollout against the original baseline. Bind reservations and checks to the exact reviewed scope. Separate stale inputs and ownership from genuine growth. | `test_scope_proposals.py`, `test_field_evidence.py` |
+| 09–12, 14, 16–19, 37 | Ambiguous references, inferred targets and missing coverage obscured the work. Separate discovery from safety floors, distinguish edit and review roles, find constructor tests, check sensitive intent and require source-bound behavior evidence. Batch Git history and show discovery progress. | `test_field_evidence.py` |
+| 20, 21, 24–27, 32–34, 36, 39 | Conflicting agent instructions and stale decisions could cause repeated work. One session records answers and independent verdicts. Show current approval evidence, preserve notes and line endings, page large packets, invalidate stale deltas and audit role contracts on each platform. | `test_field_workflow.py`, `test_field_evidence.py`, native rollout matrix |
+
 ### Six RC4 follow-ups
 
 | Area | Why it changed | Implementation and verification |

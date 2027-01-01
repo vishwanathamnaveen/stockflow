@@ -20,8 +20,20 @@ Refuse `clarify`, `analyze-only`, disabled must-change services and incomplete p
 Only `Status: Ready` is executable. A human's dated approval of the plan and its assumptions
 releases `Pending Approval` under rule 40.9. For `plan-approve-execute` or `guarded`, require
 `Approved by <name> <YYYY-MM-DD>` in the Decision **Approval** row. For `guarded` also require
-a dated **Owner sign-off** for every impacted service. Never fill those rows or infer consent.
+a dated **Owner sign-off** for every must-change and impacted target, including shared code.
+Record the **Implementer** before guarded review and set an optional **Approval expires** date
+(`YYYY-MM-DD`) before requesting the digest. Never fill those rows or infer consent.
+Read `python tools/context/workflow.py ID --decision` for current status. Where human approval is
+required, the human enters the matching SHA256 under **Review digest** in Decision alongside
+their dated approval. This command grants no permission. Verify local owner authority and
+expiry against the approved project policy. Reject self-approval and stale or missing sign-offs.
+Recheck whenever the scope, owner, implementer, expiry or plan changes. A status command
+returning exit 0 means the record was read. It cannot grant approval or waive any check.
 A fast-track continuation from `/build-context` still passes these checks.
+
+For a typed file proposal also verify the externally approved `--check-plan` digest used with
+`--reviewed-scope`. For a dependency-only amendment use the approved amendment digest.
+Do not substitute a handoff hash, a recovery receipt or an unrelated approval.
 
 ## Execution and independent review
 
@@ -29,6 +41,9 @@ A fast-track continuation from `/build-context` still passes these checks.
    defines the gate, manifest freshness and semantic checks, write reservations, tests first,
    ordered implementation and validation. Require `/refresh-context <id> --tests` and scope verification
    after the last edit, every required check and evidence under `## Verification`.
+   Require `python scripts/run_tests.py --verification --task ID` to return 0. Nonzero, deferred
+   or missing evidence cannot count as passed. Without Git provide reviewers access to a trusted
+   pre-edit source snapshot or a verifiable patch. Hashes alone leave a blocking comparison gap.
    Never weaken tests, coverage or contracts. Stop on a missing decision and ask the requester.
 2. On "ready for review", launch `change-judge` and `code-review-agent` in separate fresh contexts
    with exactly `Task id: <id>`. For guarded changes also launch `security-agent` independently
