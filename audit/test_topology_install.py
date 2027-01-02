@@ -177,7 +177,8 @@ def _exercise(pairs=0, *, scale=False, release=None, previous_local=False):
                 if previous_local:
                     import numpy as np
                     meta = json.loads((app / "graphs/semantic/meta.json").read_bytes())
-                    assert bool(meta.get("encoder_session")) == candidate, (mode, changed)
+                    session_expected = candidate or (release / "kit/tools/context/embedding_session.py").is_file()
+                    assert bool(meta.get("encoder_session")) == session_expected, (mode, changed)
                     assert meta["embedded_now"] == (2 if scale else 1), meta["embedded_now"]
                     ids, matrix = vectors()
                     if prior_vectors is not None:
@@ -192,6 +193,9 @@ def _exercise(pairs=0, *, scale=False, release=None, previous_local=False):
                     assert evidence["refreshed"]["topology"]["mode"] == "scoped", changed
                     metrics = evidence["refreshed"]["topology"]
                     assert metrics["changed"] == (2 if scale else 1), metrics
+                    if candidate:
+                        assert metrics["delta"] and metrics["indexed"], metrics
+                        assert sum(p["parsed"] for p in metrics["passes"]) == metrics["changed"], metrics
                     row[mode + "_parses"] = metrics["passes"]
                     row[mode + "_topology_s"] = {k: v for k, v in metrics.items() if k.endswith("_s")}
                     assert overall.read_bytes() == (baseline if candidate else classic_overall)

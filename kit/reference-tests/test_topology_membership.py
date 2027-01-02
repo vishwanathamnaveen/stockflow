@@ -98,21 +98,20 @@ def test_unrelated_importer_reuses_its_parse(project, monkeypatch):
     assert "util.py" in _calls(baseline, "display.py")
     _write(root, "pending.py", "def calculate(): return 3\n")
 
-    # Count cache hits on the actual unrelated importer, not a percentage that
-    # could also be satisfied by cache hits on files without dependencies.
+    # Neither a parse nor a cache read should be needed for this importer.
     hits = set()
     load = provider.load_cached
 
     def track(path, *args, **kwargs):
-        cached = load(path, *args, **kwargs)
-        if cached is not None:
-            hits.add(path)
-        return cached
+        hits.add(path)
+        return load(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(provider, "load_cached", track)
         result = topology.refresh(root, state)
-    assert unrelated in hits
+    assert unrelated not in hits
+    assert result["metrics"]["selected"] == 2
+    assert result["metrics"]["delta"]
     assert "pending.py" in _calls(result["snapshot"], "consumer.py")
     assert _facts(result["snapshot"]) == _facts(topology.refresh(root, state, clean=True)["snapshot"])
 

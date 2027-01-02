@@ -1,6 +1,7 @@
 """Five alternating before/after pairs on identical generated topology snapshots."""
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import hashlib
 from pathlib import Path
 import platform
 import shutil
@@ -30,9 +31,12 @@ def fixture():
 
 def measure(old_tree, work):
     stores = {"previous": module(old_tree), "candidate": module(Path(__file__).resolve().parents[1])}
-    seed = work / "baseline.db"
     data = fixture()
-    initial = stores["previous"].publish(seed, data, expected=None, verify=lambda: True)
+    seeds = {}
+    for name, store in stores.items():
+        seed = work / (name + ".db")
+        generation = store.publish(seed, data, expected=None, verify=lambda: True)
+        seeds[name] = seed, generation, hashlib.sha256(seed.read_bytes()).digest()
     data["files"]["unit-0"]["digest"] = "next"
     data["nodes"][0]["label"] = "revision"
     data["edges"][0]["target"] = "symbol-908"
@@ -40,14 +44,30 @@ def measure(old_tree, work):
     for iteration in range(5):
         for name in (list(stores) if iteration % 2 == 0 else list(reversed(stores))):
             path = work / "current.db"
+            seed, initial, digest = seeds[name]
             shutil.copyfile(seed, path)
             store = stores[name]
             start = perf_counter()
-            previous = store.load(path)
+            if name == "candidate":
+                with path.open("rb") as stream:
+                    assert hashlib.file_digest(stream, "sha256").digest() == digest
+                previous = store.summary(path)
+                part = store.region(path, {"unit-0"}, expected=initial)
+            else:
+                previous = store.load(path)
             loaded = perf_counter()
             assert previous["generation"] == initial
-            kw = {"previous": previous} if name == "candidate" else {}
-            updated = store.publish(path, data, expected=initial, verify=lambda: True, **kw)
+            if name == "candidate":
+                part["files"]["unit-0"]["digest"] = "next"
+                part["nodes"][0]["label"] = "revision"
+                part["edges"] = [e for e in data["edges"] if e["source_file"] == "unit-0"]
+                updated = store.patch(path, part, {"unit-0"}, expected=initial,
+                                      verify=lambda: True)["generation"]
+                with path.open("rb") as stream:
+                    hashlib.file_digest(stream, "sha256")
+            else:
+                kw = {"previous": previous} if hasattr(store, "_Verified") else {}
+                updated = store.publish(path, data, expected=initial, verify=lambda: True, **kw)
             end = perf_counter()
             assert store.load(path) == dict(data, generation=updated)
             rows.append(dict(arm=name, read_ms=round(1000 * (loaded - start), 2),

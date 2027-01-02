@@ -33,6 +33,8 @@ def run(work):
             raise AssertionError(f"{label} diverged from clean topology")
         stats = result["metrics"]
         row = dict(case=label, mode=stats["mode"], changed=stats["changed"],
+                   requested=sum(p["requested"] for p in stats["passes"]),
+                   delta=stats.get("delta", False),
                    nodes=stats["nodes"], edges=stats["edges"], gaps=stats["gaps"],
                    incremental_s=stats["seconds"], clean_s=oracle["metrics"]["seconds"],
                    parsed=sum(p["parsed"] for p in stats["passes"]),
@@ -68,8 +70,8 @@ def run(work):
         row = check(case)
         if case == "same-size" and (row["mode"] != "scoped" or row["parsed"] != 2):
             raise AssertionError("stable definitions must parse just the two edited files")
-        if case == "new-caller" and row["mode"] != "resolve":
-            raise AssertionError("a new cross-file call must be resolved")
+        if case == "new-caller" and (not row["delta"] or row["requested"] >= len(files)):
+            raise AssertionError("a new cross-file call should resolve using local context")
         if case == "case-rename" and row["changed"] != 2:
             raise AssertionError("case-only rename must remove and add an identity")
         for name in edits:

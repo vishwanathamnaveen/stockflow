@@ -8,7 +8,6 @@ from collections import Counter
 from contextlib import redirect_stdout
 from contextvars import Context
 from functools import cache
-import hashlib
 from importlib import metadata
 import os
 from pathlib import Path
@@ -17,22 +16,18 @@ import sys
 import tempfile
 import time
 
-from graph_state import DOC_EXCLUDES, POLICY
+from graph_state import DOC_EXCLUDES, POLICY, digest
+from common import write_atomic
+import topology_references as refs
 from retrieval import _stamp as source_stamp
 import topology_store as store
+import topology_cache
 
 DB = "topology.sqlite3"
-FORMAT = 4
-
-
-def _fingerprint(path):
-    # Graphify can bind an edited reference to a file outside the old neighborhood.
-    # A different identifier sequence forces global resolution even if a subset
-    # extractor would emit no edges for the newly referenced name.
-    data = path.read_bytes()
-    words = re.findall(rb"[A-Za-z_\x80-\xff][A-Za-z_0-9\x80-\xff]*", data)
-    return dict(digest=hashlib.sha256(data).hexdigest(),
-                identifiers=hashlib.sha256(b"\0".join(words)).hexdigest())
+FORMAT = 5
+# Bound the amount of neighborhood data decoded before using wider evidence.
+_REGION_LIMIT = 128
+_MAX_EXPANSIONS = 4
 
 
 class _Progress:
@@ -93,9 +88,9 @@ def inventory(root, cache, owners, previous):
         # Windows creation time is insufficient. The existing retrieval helper
         # returns None without an independent change indicator, forcing a read.
         if stamp and prior and stamp == prior.get("stamp"):
-            facts = {k: prior[k] for k in ("digest", "identifiers")}
+            facts = {"digest": prior["digest"]}
         else:
-            facts = _fingerprint(path)
+            facts = {"digest": digest(path)}
             if stamp and stamp != source_stamp(path):
                 raise ValueError("source changed while reading topology facts")
         files[name] = dict(**facts, stamp=stamp, owner=owner, code=name in paths,
@@ -103,15 +98,19 @@ def inventory(root, cache, owners, previous):
     return files
 
 
-def _extract(root, cache, names, changed, stats, before=None):
+def _extract(root, cache, names, changed, stats, before=None, *, files=None, config=None):
     from graphify.build import build_from_json
     from graphify.extract import extract
     out = _Progress()
     start = time.monotonic()
     paths = [root / p for p in sorted(names)]
+    reuse = None
+    if files is not None:
+        extract, reuse = topology_cache.wrap(extract, root, cache, files, config, changed & names)
     context = {}
     if before:
-        context = {n["id"]: n for n in before["nodes"] if n.get("source_file") not in names}
+        context = {n["id"]: n for n in before["nodes"] if n.get("source_file") not in names
+                   and (not n.get("source_file") or files is None or n["source_file"] in files)}
     context_edges = [e for e in before["edges"] if e["source"] in context and
                      e["target"] in context and e.get("source_file") not in names] if context else []
     with redirect_stdout(out):
@@ -130,6 +129,7 @@ def _extract(root, cache, names, changed, stats, before=None):
     match = out.cache
     counts = dict(requested=len(paths), forced=len(changed & names), parsed=int(match[3]) if match else None,
                   reused=int(match[1]) if match else None)
+    topology_cache.adjust(counts, reuse)
     counts["extraction_s"] = round(time.monotonic() - start, 4)
     start = time.monotonic()
     graph = build_from_json(raw, root=root)
@@ -151,7 +151,7 @@ def _extract(root, cache, names, changed, stats, before=None):
         edge = dict(source=row.get("_src", a), target=row.get("_tgt", b), relation=row["relation"])
         edge.update({k: v for k, v in row.items()
                      if (k.startswith("_") and k not in ("_src", "_tgt")) or k == "metadata"})
-        for k in ("source_file", "source_location", "confidence"):
+        for k in ("source_file", "source_location", "confidence", "context", "reverse_import", "reverse_calls"):
             if k in row:
                 edge[k] = row[k]
         if edge.get("source_file"):
@@ -167,21 +167,11 @@ def _extract(root, cache, names, changed, stats, before=None):
     return nodes, edges, gaps
 
 
-def _scope(before, changed, names):
-    # Start with prior reverse references. Resolve each caller in the presence
-    # of its direct dependencies, including targets outside its own service.
-    impacted = store.affected(before, changed) & names
-    files = {n["id"]: n.get("source_file") for n in before["nodes"]}
-    neighbors = {files[e["target"]] for e in before["edges"] if files[e["source"]] in impacted}
-    return impacted, impacted | (neighbors & names)
-
-
 def _membership_inputs(root, before, changed, names, stats):
     """Ask the installed provider which cached imports need to be parsed again.
 
-    Keep the complete corpus in the resolution pass. Only the forced AST
-    invalidations are narrowed. A provider without this capability must not
-    silently reuse pre-bound imports.
+    Keep the full path inventory available to the provider. Missing hooks
+    require a conservative reparse to avoid pre-bound imports.
     """
     try:
         from graphify.watch import _incremental_partners, _deleted_import_partners
@@ -214,54 +204,150 @@ def _membership_inputs(root, before, changed, names, stats):
         return names
 
 
-def _merge(before, part, impacted, selected):
-    """Only reuse a boundary whose definitions and external bindings are stable."""
-    nodes, edges, gaps = part
-    if gaps or set(before["meta"]["gaps"]) & selected:
-        return None
-    prior = {n["id"]: n for n in before["nodes"]}
-    seen = {n["id"]: n for n in nodes}
-    def signatures(rows):
-        return {key: tuple(n.get(k) for k in ("label", "source_file", "signature", "kind", "qualified_name"))
-                for key, n in rows.items() if n.get("source_file") in selected}
-    if signatures(prior) != signatures(seen):
-        return None  # New definitions can resolve previously missing or ambiguous calls anywhere.
-    ids = {k for k, n in prior.items() if n.get("source_file") in impacted}
-    if not ids or any(k not in prior for k in seen):
-        return None
-    def touched(rows):
-        return [e for e in rows if e["source"] in ids or e.get("source_file") in impacted]
-    old, fresh = touched(before["edges"]), touched(edges)
-    # Changed cross-file bindings, imports or ambiguous stubs require provider-wide
-    # resolution. Only edges entirely internal to the same file can change here.
-    def boundary(links):
-        return Counter((e["source"], e["target"], e["relation"]) for e in links
-                       if not prior[e["source"]].get("source_file")
-                       or prior[e["source"]].get("source_file") != prior[e["target"]].get("source_file")
-                       or e["relation"] != "calls")
-    if boundary(old) != boundary(fresh):
-        return None
-    retained = [e for e in before["edges"]
-                if e["source"] not in ids and e.get("source_file") not in impacted]
-    return ([seen[k] if k in ids else n for k, n in prior.items()],
-            retained + fresh, set(before["meta"]["gaps"]))
+def _definitions(nodes, paths):
+    # A changed comment, a new local variable and shifted line numbers do
+    # not by themselves create a new binding for a caller in another file.
+    return {(n["id"], n.get("label"), n.get("source_file"),
+             store._json([n.get(k) for k in ("signature", "kind", "qualified_name", "_callable", "metadata")])): n
+            for n in nodes if n.get("source_file") in paths}
 
 
-def refresh(root: Path, state_dir: Path, *, clean=False, owners=None, evidence=None, verify=None):
-    """Calculate and atomically publish one analysis generation, or an uncached test reference."""
+def _boundary(nodes, edges, paths):
+    owners = {n["id"]: n.get("source_file") for n in nodes}
+    return Counter((e["source"], e["target"], e["relation"]) for e in edges
+                   if (owners.get(e["source"]) in paths or e.get("source_file") in paths)
+                   and (owners.get(e["source"]) != owners.get(e["target"]) or e["relation"] != "calls"))
+
+
+def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, full):
+    """Return file-owned replacements. Widen on binding changes, never on text alone."""
+    path = state / DB
+    expected = old["generation"]
+    membership = changed - {name for name in changed if name in old["files"] and name in names}
+    if not changed:
+        return set(), ([], [], set())
+    if changed >= names:
+        return None
+
+    # Try the small path with only incident endpoints. If the source
+    # mentions a new outside definition the resolver needs wider context.
+    if not membership:
+        # Include every candidate, even a name previously seen only in a
+        # comment. A token-set diff alone misses new calls to such names.
+        mentions = set()
+        for p in changed:
+            mentions.update(refs.tokens((root / p).read_bytes()))
+        context = changed | (idx.definers(mentions) & names)
+        if len(context) <= _REGION_LIMIT:
+            region = store.region(path, context, expected=expected)
+            old_defs = _definitions(region["nodes"], changed)
+            part = extract(changed, changed, region)
+            nodes, edges, gaps = part
+            if (not gaps and not set(old["meta"]["gaps"]) & changed
+                    and not any(not n.get("source_file") and not n.get("external") for n in nodes)
+                    and old_defs.keys() == _definitions(nodes, changed).keys()
+                    and _boundary(region["nodes"], region["edges"], changed) ==
+                        _boundary(nodes, edges, changed)):
+                stats["context_nodes"] = len(region["nodes"])
+                return changed, part
+
+    # Reuse the previous graph as read-only provider context. Explicitly
+    # exclude removed sources and let the provider supply collision partners.
+    before = full()
+    stats["context_nodes"] = len(before["nodes"])
+    start = time.monotonic()
+    forced = _membership_inputs(root, before, changed, names, stats)
+    invalidate.update(forced)
+    stats["partner_s"] = round(time.monotonic() - start, 4)
+    stats["membership"] = bool(membership)
+    if "partner_fallback" in stats:
+        return None
+    selected = changed | forced
+    if membership:
+        # The provider qualifies file labels on basename collisions.
+        stems = {Path(p).name.casefold() for p in membership}
+        selected.update(p for p in names if Path(p).name.casefold() in stems)
+    owners = {n["id"]: n.get("source_file") for n in before["nodes"]}
+    # A provider can assign file-dependent IDs to anonymous, non-external
+    # symbols. The previous graph cannot prove their owners or reproduce
+    # their identities from a partial extraction. Avoid a speculative pass.
+    anonymous = {n["id"] for n in before["nodes"] if not n.get("source_file") and not n.get("external")}
+    unsafe = set()
+    for edge in before["edges"]:
+        owner = owners[edge["source"]]
+        origin = edge.get("source_file")
+        if edge["target"] in anonymous or edge["source"] in anonymous or (owner and origin and owner != origin):
+            unsafe.update((owner, origin))
+    for _ in range(_MAX_EXPANSIONS):
+        if selected & unsafe:
+            stats["scope_fallback"] = "ambiguous provider ownership"
+            return None
+        active = selected & names
+        if len(active) >= len(names):
+            stats["wide_scope"] = True
+            return None
+        nodes, edges, gaps = extract(active, forced, before) if active else ([], [], set())
+        if gaps or any(not n.get("source_file") and not n.get("external") for n in nodes):
+            stats["scope_fallback"] = "incomplete provider ownership"
+            return None
+        left = _definitions(before["nodes"], selected)
+        right = _definitions(nodes, selected)
+        removed, added = left.keys() - right.keys(), right.keys() - left.keys()
+        symbols = refs.symbols([left[k] for k in removed] + [right[k] for k in added])
+        symbols.update(refs.path_symbols(membership))
+        # Previously unresolved/ambiguous uses have no reliable reverse edge.
+        required = idx.users(symbols) | idx.definers(symbols)
+        prior = {left[k]["id"] for k in removed}
+        touched = {n["id"] for n in nodes if n.get("source_file") in selected}
+        for e in before["edges"]:
+            if e["target"] in prior:
+                required.add(owners[e["source"]] or e.get("source_file"))
+        # The provider projects reciprocal edges onto a single pair. Revisit
+        # the other owner whenever this edit might change the winning leg.
+        incoming = {(e["target"], e["source"]) for e in before["edges"]
+                    if e["target"] in touched and owners[e["source"]] not in selected}
+        for edge in edges:
+            if (edge["source"], edge["target"]) in incoming:
+                required.add(owners.get(edge["target"]))
+        more = (required & names) - selected
+        if not more:
+            stats["binding_changes"] = len(removed) + len(added)
+            return selected, (nodes, edges, gaps)
+        selected |= more
+    stats["wide_scope"] = True
+    return None
+
+
+def _previous(path):
+    # Validate the compact receipt and on-disk bytes before trusting indexed
+    # reads. No graph deserialization on an ordinary file-local edit.
+    try:
+        proof = store._local(path.with_suffix(".sha256"))
+        if path.is_file() and digest(path) == proof.read_text(encoding="ascii"):
+            prior = store.summary(path)
+            if prior:
+                return prior
+    except (OSError, ValueError):
+        pass
+    return store.load(path)
+
+
+def refresh(root: Path, state_dir: Path, *, clean=False, owners=None, evidence=None, verify=None,
+            materialize=True):
+    """The installed refresh consumes counts. Comparisons also read the complete graph."""
     if clean:
         with tempfile.TemporaryDirectory(prefix="bf-ref-") as scratch:
-            return _run(root.resolve(), Path(scratch).resolve(), True, owners or {}, {}, None)
-    return _run(root.resolve(), state_dir.absolute(), False, owners or {}, evidence or {}, verify)
+            return _run(root.resolve(), Path(scratch).resolve(), True, owners or {}, {}, None, True)
+    return _run(root.resolve(), state_dir.absolute(), False, owners or {}, evidence or {}, verify, materialize)
 
 
-def _run(root, state, clean, owners, evidence, verify):
+def _run(root, state, clean, owners, evidence, verify, materialize):
     started = time.monotonic()
     if state.resolve() != state or state.is_symlink() or (state / "graphify-out").is_symlink():
         raise ValueError("linked topology state")
     state.mkdir(parents=True, exist_ok=True)
     path = state / DB
-    prev = None if clean else store.load(path)
+    prev = None if clean else _previous(path)
     load_s = time.monotonic() - started
     if not clean and prev is None and path.exists():
         store.quarantine(path)
@@ -270,60 +356,114 @@ def _run(root, state, clean, owners, evidence, verify):
     files = inventory(root, state, owners, previous)
     names = {k for k, v in files.items() if v["code"]}
     changed = store.changes(previous, files)
-    membership = files.keys() != previous.keys()
     reset = (not prev or prev["meta"].get("config") != config or
              any(files.get(k, {}).get("resolution") or previous.get(k, {}).get("resolution")
                  for k in changed))
     stats = dict(files=len(names), changed=len(changed), passes=[], load_s=round(load_s, 4),
                  scan_s=round(time.monotonic()-started, 4))
+
     def finish(snapshot):
-        stats.update(seconds=round(time.monotonic()-started, 4), nodes=len(snapshot["nodes"]),
-                     edges=len(snapshot["edges"]), gaps=len(snapshot["meta"]["gaps"]))
+        stats.update(seconds=round(time.monotonic()-started, 4), gaps=len(snapshot["meta"]["gaps"]),
+                     nodes=snapshot.get("node_count", len(snapshot.get("nodes", ()))),
+                     edges=snapshot.get("edge_count", len(snapshot.get("edges", ()))))
+        if materialize and "nodes" not in snapshot:
+            current = store.load(path)
+            if not current or current["generation"] != snapshot["generation"]:
+                raise ValueError("topology generation changed")
+            snapshot = current
         return {"snapshot": snapshot, "metrics": stats}
-    result = None
-    attempted = False
-    if not reset and not membership:
-        if not changed:
-            stats["mode"] = "reuse"
-            if prev["meta"].get("evidence") == evidence:
-                if verify is not None and not verify():
-                    raise ValueError("source generation moved before topology reuse")
-                return finish(prev)
-            result = prev["nodes"], prev["edges"], prev["meta"]["gaps"]
-        elif changed <= names and all(previous[p]["identifiers"] == files[p]["identifiers"] for p in changed):
-            impacted, selected = _scope(prev, changed, names)
-            stats.update(impacted=len(impacted), selected=len(selected))
-            if selected < names:
-                attempted = True
-                part = _extract(root, state, selected, changed, stats, prev)
-                result = _merge(prev, part, impacted, selected)
-                if result:
-                    stats["mode"] = "scoped"
-    if result is None:
+
+    def stable():
+        return inventory(root, state, owners, files) == files and (verify is None or verify())
+
+    refreshed = set()
+
+    def extract(selected, forced, before=None):
+        result = _extract(root, state, selected, forced - refreshed, stats, before,
+                          files=None if clean else files, config=config)
+        refreshed.update(selected & forced)
+        return result
+
+    if not reset and not changed and prev["meta"].get("evidence") == evidence:
+        if verify is not None and not verify():
+            raise ValueError("source generation moved before topology reuse")
+        stats["mode"] = "reuse"
+        return finish(prev)
+
+    expected = prev and prev["generation"]
+    idx = None if reset else refs.load(state, expected)
+    context = None
+
+    def full():
+        nonlocal context
+        if context is None:
+            context = prev if "nodes" in prev else store.load(path)
+            if not context or context["generation"] != expected:
+                raise ValueError("topology generation changed")
+        return context
+
+    patch = None
+    invalidate = set(changed)
+    if idx:
+        try:
+            patch = _delta(root, state, prev, idx, names, changed, stats, extract, invalidate, full)
+        except ValueError as exc:
+            invalidate = names
+            stats["scope_fallback"] = str(exc)
+    elif not reset:
+        stats["scope_fallback"] = "missing or stale reference index"
+    if patch:
+        selected, (nodes, edges, gaps) = patch
+        gaps = (set(prev["meta"]["gaps"]) - selected) | gaps
+        stats.update(mode="scoped" if selected else "reuse", selected=len(selected))
+    else:
         stats["mode"] = "clean" if clean else "bootstrap" if not prev else "rebuild" if reset else "resolve"
-        if reset:
-            force = names
-        elif membership:
-            start = time.monotonic()
-            force = _membership_inputs(root, prev, changed, names, stats)
-            stats["partner_s"] = round(time.monotonic() - start, 4)
-            stats["membership"] = True
-        else:
-            force = set() if attempted else changed
-        result = _extract(root, state, names, force, stats)
-    nodes, edges, gaps = result
+        nodes, edges, gaps = extract(names, names if reset or not idx or "partner_fallback" in stats else invalidate)
     snapshot = dict(files=files, nodes=nodes, edges=edges,
                     meta=dict(config=config, evidence=evidence, gaps=sorted(gaps)))
-    if not clean:
-        if prev and changed:
-            # Include callers of deleted symbols as well as new or newly bound callers.
-            impacted = store.affected(prev, changed) | store.affected(snapshot, changed)
-            stats["affected_targets"] = sorted({registry[p]["owner"] for p in impacted
-                                                for registry in (previous, files) if p in registry})
-        def stable():
-            return inventory(root, state, owners, files) == files and (verify is None or verify())
-        start = time.monotonic()
-        snapshot["generation"] = store.publish(path, snapshot, expected=prev and prev["generation"],
-                                               verify=stable, previous=prev)
-        stats["publish_s"] = round(time.monotonic() - start, 4)
-    return finish(snapshot)
+    if clean:
+        return finish(snapshot)
+    impacted = set()
+    roots = selected if patch else changed
+    if prev and changed:
+        if not reset:
+            impacted = store.reverse(path, roots, expected=expected)
+        else:
+            impacted = store.affected(full(), changed)
+    start = time.monotonic()
+    if patch:
+        try:
+            published = store.patch(path, snapshot, selected, expected=expected, verify=stable)
+        except ValueError as exc:
+            if "inputs changed" in str(exc) or "generation changed" in str(exc):
+                raise
+            stats.update(mode="resolve", scope_fallback=str(exc))
+            patch = None
+            nodes, edges, gaps = extract(names, invalidate)
+            start = time.monotonic()
+            snapshot.update(nodes=nodes, edges=edges)
+            snapshot["meta"]["gaps"] = sorted(gaps)
+    if not patch:
+        snapshot["generation"] = store.publish(path, snapshot, expected=expected, verify=stable,
+                                               previous=context or prev)
+        published = snapshot
+    write_atomic(store._local(path.with_suffix(".sha256")), digest(path))
+    stats["publish_s"] = round(time.monotonic()-start, 4)
+    start = time.monotonic()
+    postings = selected if patch else None
+    if not patch and context and idx:
+        # Full resolution may rebind other definitions, but an unchanged
+        # file with identical definitions retains its lexical postings.
+        prior = _definitions(context["nodes"], previous)
+        current = _definitions(nodes, files)
+        postings = changed | {key[2] for key in prior.keys() ^ current.keys()}
+    stats["indexed"] = refs.publish(root, state, published["generation"], files, nodes,
+                                   previous=idx, changed=postings)
+    stats["index_s"] = round(time.monotonic()-start, 4)
+    stats["delta"] = bool(patch)
+    stats["repository_resolution"] = any(p["requested"] == len(names) for p in stats["passes"])
+    if prev and changed:
+        impacted |= store.reverse(path, roots, expected=published["generation"])
+        stats.update(impacted=len(impacted), affected_targets=sorted({registry[p]["owner"] for p in impacted
+                    for registry in (previous, files) if p in registry}))
+    return finish(published)

@@ -149,13 +149,28 @@ def _validate(snapshot):
             raise ValueError("incomplete topology edge")
 
 
-def _save_rows(db, table, rows, checksum, hints):
+# A block commits to row identities and their stamps. Updating a neighborhood
+# only recomputes affected blocks. Original row order stays in the header.
+_BLOCK = 512
+
+
+def _blocks(stamps):
+    checks = {}
+    for idx in sorted(stamps):
+        block = str(idx // _BLOCK)
+        if block not in checks:
+            checks[block] = hashlib.sha256()
+        checks[block].update(idx.to_bytes(8, "big") + stamps[idx])
+    return {k: v.hexdigest() for k, v in checks.items()}
+
+
+def _save_rows(db, table, rows, hints=None, old=None):
     a, b = _TABLES[table]
-    old = {key: (i, stamp) for key, i, stamp in db.execute(f"SELECT key,id,stamp FROM {table}")}
-    order = []
+    if old is None:
+        old = {key: (i, stamp) for key, i, stamp in db.execute(f"SELECT key,id,stamp FROM {table}")}
+    stamps = {}
     for key, first, second, data, verified in _facts(table, rows, hints):
         stamp = verified or _stamp(key, first, second, data)
-        checksum.update(stamp)
         idx, previous = old.pop(key, (None, None))
         if verified and previous != verified:
             raise ValueError("verified topology row changed during refresh")
@@ -165,9 +180,9 @@ def _save_rows(db, table, rows, checksum, hints):
         elif previous != stamp:
             db.execute(f"UPDATE {table} SET {a}=?,{b}=?,data=?,stamp=? WHERE id=?",
                        (first, second, data, stamp, idx))
-        order.append(idx)
+        stamps[idx] = stamp
     db.executemany(f"DELETE FROM {table} WHERE id=?", ((idx,) for idx, _ in old.values()))
-    return order
+    return stamps
 
 
 def _head(db):
@@ -179,6 +194,8 @@ def _head(db):
     header = json.loads(row[0])
     if not header.get("generation"):
         raise ValueError("missing topology generation")
+    if "blocks" in header and hashlib.sha256(row[0]).digest() != row[1]:
+        raise ValueError("topology receipt mismatch")
     return header, row[1]
 
 
@@ -198,6 +215,8 @@ def _read(db):
             by_id[idx] = key, value, stamp
             if table != "files" and (identity := _identity(value)) is not None:
                 hints.setdefault(identity, (key, stamp))
+        if "blocks" in header and _blocks({i: r[2] for i, r in by_id.items()}) != header["blocks"][table]:
+            raise ValueError("damaged topology block")
         rows = []
         for idx in header[table]:
             key, value, stamp = by_id.pop(idx)
@@ -206,9 +225,10 @@ def _read(db):
         if by_id:
             raise ValueError("orphaned topology rows")
         out[table] = dict(rows) if table == "files" else rows
-    checksum.update(_json(header))
-    if checksum.digest() != expected:
-        raise ValueError("topology receipt mismatch")
+    if "blocks" not in header:  # previous flat receipts upgrade on full publication
+        checksum.update(_json(header))
+        if checksum.digest() != expected:
+            raise ValueError("topology receipt mismatch")
     _validate(out)
     return out
 
@@ -240,16 +260,15 @@ def publish(path: Path, snapshot: dict, *, expected: str | None, verify, previou
             _create(db)
         elif _head(db)[0]["generation"] != expected:
             raise ValueError("topology generation changed")
-        checksum = hashlib.sha256()
         hints = previous.hints if isinstance(previous, _Verified) and previous.generation == expected else {}
-        header = {table: _save_rows(db, table, snapshot[table], checksum, hints.get(table))
-                  for table in _TABLES}
-        header.update(meta=snapshot["meta"], generation=uuid4().hex)
-        data = _json(header)
-        checksum.update(data)
-        db.execute("INSERT OR REPLACE INTO receipt VALUES(1,?,?)", (data, checksum.digest()))
-        if verify() is not True:
-            raise ValueError("topology inputs changed during refresh")
+        header = dict(blocks={}, provenance={})
+        for table in _TABLES:
+            stamps = _save_rows(db, table, snapshot[table], hints.get(table))
+            header[table] = list(stamps)
+            header["blocks"][table] = _blocks(stamps)
+        owners = {n["id"]: n.get("source_file") for n in snapshot["nodes"]}
+        _provenance(header, header["edges"], snapshot["edges"], owners)
+        _commit(db, header, snapshot["meta"], verify)
     return header["generation"]
 
 
@@ -278,3 +297,242 @@ def quarantine(path: Path) -> Path | None:
             raise ValueError("outstanding topology journal")
         return path.rename(path.with_name(path.name + ".corrupt-" + uuid4().hex))
     raise ValueError("refusing to quarantine a valid topology generation")
+
+
+def _commit(db, header, meta, verify):
+    if not isinstance(meta, dict):
+        raise ValueError("invalid topology metadata")
+    header.update(meta=meta, generation=uuid4().hex)
+    data = _json(header)
+    db.execute("INSERT OR REPLACE INTO receipt VALUES(1,?,?)", (data, hashlib.sha256(data).digest()))
+    if verify() is not True:
+        raise ValueError("topology inputs changed during refresh")
+
+
+def _provenance(header, ids, edges, owners):
+    # Most edges belong to their source node. Index exceptional provenance
+    # separately so a file-owned edge from a synthetic node is still found.
+    for idx, edge in zip(ids, edges):
+        path = edge.get("source_file")
+        if path and path != owners.get(edge["source"]):
+            header["provenance"].setdefault(path, []).append(idx)
+
+
+def _rows(db, table, field=None, values=None):
+    """Read checked rows selected through a bounded number of SQLite parameters."""
+    a, b = _TABLES[table]
+    query = f"SELECT id,key,{a},{b},data,stamp FROM {table}"
+    keys = list(set(values)) if field else [None]
+    for start in range(0, len(keys), 400):
+        batch = keys[start:start + 400]
+        sql = query + f" WHERE {field} IN ({','.join('?' * len(batch))})" if field else query
+        for idx, key, first, second, data, stamp in db.execute(sql, batch if field else ()):
+            if stamp != _stamp(key, first, second, data):
+                raise ValueError("damaged topology row")
+            yield idx, (key, _decode(data.decode("utf-8")), stamp)
+
+
+def _current(db, expected):
+    header, _ = _head(db)
+    if header["generation"] != expected:
+        raise ValueError("topology generation changed")
+    if "blocks" not in header:
+        raise ValueError("topology requires receipt upgrade")
+    return header
+
+
+def _summary(header, files):
+    return dict(meta=header["meta"], generation=header["generation"], files=files,
+                node_count=len(header["nodes"]), edge_count=len(header["edges"]))
+
+
+def _files(db, header):
+    rows = dict(_rows(db, "files"))
+    if _blocks({i: row[2] for i, row in rows.items()}) != header["blocks"]["files"]:
+        raise ValueError("damaged topology file block")
+    return {rows[i][0]: rows[i][1] for i in header["files"]}
+
+
+def summary(path: Path):
+    """Read receipts only. The caller binds the prior database digest before local reuse."""
+    try:
+        path = _local(path)
+        if path.is_file():
+            with closing(_open(path, "ro")) as db:
+                db.execute("BEGIN")
+                header, _ = _head(db)
+                if "blocks" not in header:
+                    return _summary(header, _read(db)["files"])
+                return _summary(header, _files(db, header))
+    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+        return None
+    return None
+
+
+def _region(db, header, paths):
+    owned = dict(_rows(db, "nodes", "source_file", paths))
+    ids = {row[0] for row in owned.values()}
+    extra = {i for p in paths for i in header["provenance"].get(p, ())}
+    edges = dict(_rows(db, "edges", "id", extra))
+    for field in ("source", "target"):
+        edges.update(_rows(db, "edges", field, ids))
+    endpoints = {row[1][k] for row in edges.values() for k in ("source", "target")}
+    neighbors = dict(_rows(db, "nodes", "key", endpoints - ids))
+    if len(neighbors) != len(endpoints - ids):
+        raise ValueError("unresolved topology endpoint")
+    return owned, neighbors, edges
+
+
+def region(path: Path, paths, *, expected):
+    """A closed view of incident edges, the selected nodes and their boundary endpoints."""
+    with closing(_open(_local(path), "ro")) as db:
+        db.execute("BEGIN")
+        header = _current(db, expected)
+        owned, neighbors, edges = _region(db, header, set(paths))
+        nodes = owned | neighbors
+        return dict(meta=header["meta"], generation=expected, files=_files(db, header),
+                    nodes=[nodes[i][1] for i in header["nodes"] if i in nodes],
+                    edges=[edges[i][1] for i in header["edges"] if i in edges])
+
+
+def reverse(path: Path, paths, *, expected):
+    """Follow incoming links through the existing target and source-file indices."""
+    with closing(_open(_local(path), "ro")) as db:
+        db.execute("BEGIN")
+        header = _current(db, expected)
+        provenance = {i: name for name, rows in header["provenance"].items() for i in rows}
+        result = set(paths)
+        pending = list(result)
+        # Even a single changed input can have thousands of callers. Walk
+        # the indexed ownership columns, without decoding their AST facts.
+        while pending:
+            batch = pending[-400:]
+            del pending[-400:]
+            sql = f"""SELECT DISTINCT src.source_file,
+                        CASE WHEN coalesce(src.source_file,'')='' THEN e.id END
+                      FROM nodes dest
+                      CROSS JOIN edges e ON e.target=dest.key
+                      CROSS JOIN nodes src ON src.key=e.source
+                      WHERE dest.source_file IN ({','.join('?' * len(batch))})"""
+            callers = {owner or provenance.get(idx) for owner, idx in db.execute(sql, batch)}
+            fresh = callers - result - {None, ""}
+            pending.extend(fresh)
+            result.update(fresh)
+        return result
+
+
+def _replace(db, header, table, prior, rows):
+    old = {key: (i, stamp) for i, (key, _, stamp) in prior.items()}
+    stamps = _save_rows(db, table, rows, old=old)
+    removed = prior.keys() - stamps.keys()
+    # Fill existing positions first. Changed edge facts have new identity
+    # keys even when their position within a source is unchanged.
+    slots = iter(stamps)
+    ordered = [next(slots, None) if i in prior else i for i in header[table]]
+    header[table] = [i for i in ordered if i is not None]
+    header[table].extend(slots)
+    dirty = removed | {i for i, stamp in stamps.items() if i not in prior or prior[i][2] != stamp}
+    checks = header["blocks"][table]
+    for block in {i // _BLOCK for i in dirty}:
+        start = block * _BLOCK
+        updated = dict(db.execute(f"SELECT id,stamp FROM {table} WHERE id>=? AND id<?",
+                                  (start, start + _BLOCK)))
+        # Verify old block digests before accepting the edited block. Never
+        # absorb a concurrent missing row or damaged neighboring stamp.
+        original = {i: stamp for i, stamp in updated.items() if i not in dirty}
+        original.update((i, prior[i][2]) for i in dirty & prior.keys() if i // _BLOCK == block)
+        if checks.get(str(block)) != _blocks(original).get(str(block)):
+            raise ValueError("damaged prior topology block")
+        checks.pop(str(block), None)
+        checks.update(_blocks(updated))
+    return stamps
+
+
+def patch(path: Path, snapshot: dict, paths, *, expected, verify):
+    """Atomically replace file-owned facts. Ambiguous deltas need wider extraction.
+
+    The caller holds the refresh lock and supplies a generation bound to the
+    prior database digest. Context rows are read-only. Never turn a partial
+    provider result into a tombstone for a different caller's relationships.
+    """
+    paths = set(paths)
+    files = snapshot["files"]
+    with closing(_open(_local(path), "rw")) as db, db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+        header = _current(db, expected)
+        prior_files = dict(_rows(db, "files"))
+        if changes({k: row for k, row, _ in prior_files.values()}, files) - paths:
+            raise ValueError("topology scope misses changed files")
+        owned, neighbors, edges = _region(db, header, paths)
+        prior_ids = {n[0] for n in owned.values()}
+        nodes = [n for n in snapshot["nodes"] if n.get("source_file") in paths]
+        ids = {n.get("id") for n in nodes}
+        _validate(dict(nodes=nodes, edges=[], meta=snapshot["meta"]))
+        if any(n["source_file"] not in files for n in nodes):
+            raise ValueError("topology node belongs to deleted file")
+        # A formerly missing module can now have a real definition under
+        # the same ID. All holders must participate in this transaction.
+        promoted = {i: row for i, row in _rows(db, "nodes", "key", ids - prior_ids)}
+        if any(n.get("source_file") for _, n, _ in promoted.values()):
+            raise ValueError("foreign topology node collision")
+
+        prior_edges = {i: row for i, row in edges.items()
+                       if row[1]["source"] in prior_ids or row[1].get("source_file") in paths}
+        outgoing = [e for e in snapshot["edges"] if e.get("source") in ids or e.get("source_file") in paths]
+        endpoints = {e.get(k) for e in outgoing for k in ("source", "target")}
+        external = {key: row for _, (key, row, _) in _rows(db, "nodes", "key", endpoints - ids)}
+        # A new external endpoint needs its own provider fact. Existing context
+        # identities are read-only even if the new provider result uses the
+        # same id for a stub and a formerly source-owned node.
+        added = []
+        demoted = set()
+        for n in snapshot["nodes"]:
+            key = n.get("id")
+            if key not in endpoints or n.get("source_file"):
+                continue
+            if key in prior_ids - ids and n.get("external"):
+                demoted.add(key)
+                added.append(n)
+                continue
+            if key in ids or (key in external and external[key] != n):
+                raise ValueError("foreign topology stub collision")
+            if key not in external:
+                added.append(n)
+        _validate(dict(nodes=added, edges=[], meta=snapshot["meta"]))
+        owners = {k: n.get("source_file") for k, n in external.items()}
+        owners.update((n["id"], n.get("source_file")) for n in nodes + added)
+        # Atomic stub transitions require a complete set of prior callers.
+        transitions = demoted | {row[0] for row in promoted.values()}
+        for field in ("target", "source"):
+            if any(i not in prior_edges for i, _ in _rows(db, "edges", field, transitions)):
+                raise ValueError("unrefreshed caller of a changed stub")
+        owned.update(promoted)
+        removed = prior_ids - ids - demoted
+        if (endpoints - owners.keys() or endpoints & removed
+                or any(not e.get("relation") for e in outgoing)):
+            raise ValueError("incomplete topology edge")
+        prior_owners = {key: n.get("source_file") for key, n, _ in (*owned.values(), *neighbors.values())}
+        moved = {n["id"] for n in nodes if n["id"] in prior_ids and prior_owners[n["id"]] != n["source_file"]}
+        displaced = removed | moved
+        if any(e["target"] in displaced for i, (_, e, _) in edges.items() if i not in prior_edges):
+            raise ValueError("unrefreshed caller of a moved or deleted topology node")
+        if (any(owners[e["source"]] and owners[e["source"]] not in paths for e in outgoing)
+                or any(prior_owners[e["source"]] and prior_owners[e["source"]] not in paths
+                       for _, e, _ in prior_edges.values())):
+            raise ValueError("mixed topology edge ownership")
+
+        _replace(db, header, "files", prior_files, files)
+        edge_ids = _replace(db, header, "edges", prior_edges, outgoing)
+        header["provenance"] = {p: kept for p, old in header["provenance"].items()
+                                if (kept := [i for i in old if i not in prior_edges])}
+        _provenance(header, edge_ids, outgoing, owners)
+
+        # Only stubs which actually lost their last reference may disappear.
+        stubs = {key for key, n, _ in neighbors.values() if not n.get("source_file")}
+        for field in ("target", "source"):
+            stubs -= {e[field] for _, (_, e, _) in _rows(db, "edges", field, stubs)}
+        owned.update({i: row for i, row in neighbors.items() if row[0] in stubs})
+        _replace(db, header, "nodes", owned, nodes + added)
+        _commit(db, header, snapshot["meta"], verify)
+        return _summary(header, files)

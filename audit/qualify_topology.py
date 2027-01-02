@@ -102,7 +102,7 @@ def measured(refresh, root, state, clean=False):
     if "passes" in metrics:
         passes = metrics["passes"]
         stats["passes"] = len(passes)
-        for name in ("parsed", "reused", "requested", "forced", "skipped", "failed", "extraction_s", "normalize_s"):
+        for name in ("parsed", "reused", "requested", "forced", "facts_reused", "failures_reused", "skipped", "failed", "extraction_s", "normalize_s"):
             if passes and not any(name in row for row in passes):
                 continue
             counts = [row.get(name) for row in passes]

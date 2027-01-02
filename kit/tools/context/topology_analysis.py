@@ -41,7 +41,7 @@ def update():
         raise ValueError("incremental analysis needs a separate aggregate and the writer lock")
     evidence = _evidence()
     owners = {rel(service_dir(s)): s for s in code_targets()}
-    result = topology.refresh(ROOT, STATE, owners=owners, evidence=evidence,
+    result = topology.refresh(ROOT, STATE, owners=owners, evidence=evidence, materialize=False,
                               verify=lambda: evidence == _evidence())
     db = STATE / topology.DB
     if evidence != _evidence() or RECORD.resolve() != RECORD:

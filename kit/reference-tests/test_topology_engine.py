@@ -37,7 +37,8 @@ def test_resolve_previously_unlinked_caller(project, files, old, new):
     (app / first).write_text(files[first].replace(old, new), encoding="utf-8")
     current = topology.refresh(app, db)
     clean = topology.refresh(app, db, clean=True)
-    assert current["metrics"]["mode"] == "resolve"
+    assert current["metrics"]["mode"] == "scoped"
+    assert all(p["requested"] == 1 for p in current["metrics"]["passes"])
     assert facts(clean["snapshot"]) == facts(current["snapshot"])
     calls = lambda g: {(e["source"], e["target"]) for e in g["edges"] if e["relation"] == "calls"}
     assert calls(current["snapshot"]) - calls(baseline)
