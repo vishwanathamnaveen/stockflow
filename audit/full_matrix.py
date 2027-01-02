@@ -83,6 +83,18 @@ def run(base):
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             print("```json", json.dumps(results, indent=2), "```", sep="\n", file=out)
+    # The opt-in experiment uses the existing locked environment and cached
+    # encoder. The regular rollout workflow pays no extra installation cost.
+    if not bad and (revision := os.getenv("TOPOLOGY_BASE")):
+        import tarfile
+        archive = base / "baseline.tar"
+        subprocess.run(["git", "archive", "--format=tar", f"--output={archive}", revision],
+                       cwd=ROOT, check=True)
+        with tarfile.open(archive) as source:
+            source.extractall(base / "release", filter="data")
+        print("Topology baseline", revision, flush=True)
+        subprocess.run([exe, ROOT / "audit/test_topology_install.py", "--scale", "--pairs", "5",
+                        "--release", base / "release"], cwd=ROOT, env=env, check=True)
     return int(bad)
 
 

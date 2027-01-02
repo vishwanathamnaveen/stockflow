@@ -60,6 +60,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
+      TOPOLOGY_BASE: fdb5d52f84e82bb701070ca403bfe3389119fff5
       PYTHONUTF8: '1'
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
     steps:

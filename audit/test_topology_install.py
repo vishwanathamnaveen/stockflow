@@ -1,4 +1,4 @@
-"""Exercise the opt-in CLI in an installed application. Substitute only the offline encoder."""
+"""Compare installed refreshes. The native release comparison requires the cached kit encoder."""
 from __future__ import annotations
 
 import argparse
@@ -32,15 +32,32 @@ class SentenceTransformer:
 """
 
 
-def _exercise(pairs=0, *, scale=False):
+PROBE = """
+import json,sys
+sys.path.insert(0, "tools/context")
+import semantic_index as si
+index, docs, meta, lex = si._loaded()
+assert index.d == 384 and index.ntotal == len(docs) and lex
+assert meta['model'] == 'BAAI/bge-small-en-v1.5'
+top = []
+for query in ('billing total', 'billing fee'):
+    hits = si.search(query, k=3, types={'code'})
+    assert hits and any(h['service'] == 'billing' for h in hits)
+    top.append([h['id'] for h in hits])
+print('PROBE ' + json.dumps([meta['model'], meta['encoder'].get('revision'), len(docs), top]))
+"""
+
+
+def _exercise(pairs=0, *, scale=False, release=None):
     """Zero runs the regression alone. Timed pairs restore the same complete warm checkout."""
     with tempfile.TemporaryDirectory(prefix="bf-local-") as work:
         folder = Path(work).resolve()
         app = folder / "Team space"
         app.mkdir()
         offline = folder / "encoder"
-        offline.mkdir()
-        (offline / "sentence_transformers.py").write_text(ENCODER, encoding="utf-8")
+        if not release:
+            offline.mkdir()
+            (offline / "sentence_transformers.py").write_text(ENCODER, encoding="utf-8")
         env = dict(os.environ, PYTHONUTF8="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                    GRAPHIFY_MAX_WORKERS="1", PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
                    OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
@@ -53,7 +70,7 @@ def _exercise(pairs=0, *, scale=False):
             assert proc.returncode == expected, (args, output[-5000:])
             return output
 
-        run(ROOT / "install.py", app, "--apply", "--no-dashboard", "--no-discover")
+        (app / "config").mkdir()
         config = app / "config/services.yaml"
         config.write_text("services:\n  billing:\n    path: billing\n    owner: commerce\n"
                           "  profiles:\n    path: profiles\n    owner: identity\n", encoding="utf-8")
@@ -81,6 +98,21 @@ def _exercise(pairs=0, *, scale=False):
         snapshot = state / "snapshot.json"
         overall = app / "graphify-out/graph.json"
         other = profiles.parent / "graphify-out/graph.json"
+        # Install each revision on identical generated inputs at the same absolute
+        # path. Neither branch reads the other's graphs, vectors or receipts.
+        warm = folder / "warm"
+        original = folder / "sources"
+        classic = folder / "regular" if release else warm
+        if release:
+            shutil.copytree(app, original)
+            run(release / "install.py", app, "--apply", "--no-dashboard", "--no-discover")
+            run(refresh, "--stale")
+            run(*check)
+            classic_other = other.read_bytes()
+            shutil.copytree(app, classic)
+            shutil.rmtree(app)
+            shutil.copytree(original, app)
+        run(ROOT / "install.py", app, "--apply", "--no-dashboard", "--no-discover")
         run(refresh, "--stale")
         run(*check)
         baseline, untouched = overall.read_bytes(), other.read_bytes()
@@ -88,7 +120,6 @@ def _exercise(pairs=0, *, scale=False):
         assert db.is_file() and not pending.exists(), first
         assert "graphify_all.py" not in first, first
         regular = (refresh, "--stale")
-        warm = folder / "warm"
         if pairs:
             shutil.copytree(app, warm)
         rows = []
@@ -98,30 +129,39 @@ def _exercise(pairs=0, *, scale=False):
             output = run(*args)
             return output, round((time.perf_counter() - start) * 1000, 2)
 
+        def probe():
+            output = run("-c", PROBE)
+            return json.loads(next(line[6:] for line in output.splitlines() if line.startswith("PROBE ")))
+
+        def generation():
+            return db.stat().st_mtime_ns if db.exists() else None, snapshot.read_bytes()
+
         for index in range(pairs or 1):
             order = ["regular", "incremental"] if pairs else ["incremental"]
             if index % 2:
                 order.reverse()
             row = {"pair": index + 1, "order": order}
             for mode in order:
+                scoped = mode == "incremental"
                 if pairs:
                     print(f"Timing pair {index + 1}/{pairs} {mode}", flush=True)
                     # Keep the absolute checkout path and all graph receipts identical.
                     shutil.rmtree(app)
-                    shutil.copytree(warm, app)
-                scoped = mode == "incremental"
+                    shutil.copytree(warm if scoped else classic, app)
                 cmd = local if scoped else regular
                 billing.write_text("def total(n):\n    return n + 2\n", encoding="utf-8")
                 if scale:
                     fee.write_text("def fee(n):\n    return n + 4\n", encoding="utf-8")
-                run(*check, "--incremental-topology", expected=2)
+                run(*check, *(["--incremental-topology"] if scoped else []), expected=2)
                 changed, row[mode + "_edit_ms"] = timed(*cmd)
                 evidence = json.loads(snapshot.read_bytes())
                 assert evidence["refreshed"]["graphify"] == ["billing"], changed
                 assert len(evidence["attempts"]) == 1, changed
                 row[mode + "_stages_s"] = {s["stage"]: s["seconds"] for s in evidence["stages"]}
                 row[mode + "_semantic"] = evidence["semantic_index"]
-                assert other.read_bytes() == untouched
+                assert other.read_bytes() == (classic_other if release and not scoped else untouched)
+                if release and index == 0:
+                    row[mode + "_search"] = probe()
                 if scoped:
                     assert evidence["analysis_only"] and pending.is_file(), changed
                     assert evidence["refreshed"]["topology"]["mode"] == "scoped", changed
@@ -131,13 +171,13 @@ def _exercise(pairs=0, *, scale=False):
                     assert overall.read_bytes() == baseline
                 else:
                     assert "topology" not in evidence["refreshed"] and not pending.exists(), changed
-                generation = db.stat().st_mtime_ns, snapshot.read_bytes()
+                saved = generation()
                 output, row[mode + "_noop_ms"] = timed(*cmd)
                 assert "No refresh needed" in output, output
                 if scoped:
                     run(*check, "--incremental-topology")
                     run(*check, expected=2)
-                assert generation == (db.stat().st_mtime_ns, snapshot.read_bytes())
+                assert generation() == saved
                 if scoped:
                     output, row["catch_up_ms"] = timed(*regular)
                     assert "graphify_all.py" in output, output
@@ -145,6 +185,9 @@ def _exercise(pairs=0, *, scale=False):
                 run(*check)
                 assert not pending.exists()
                 assert json.loads(snapshot.read_bytes())["status"]["overall-graph"]["state"] == "fresh"
+            if release and index == 0:
+                assert row["regular_search"] == row["incremental_search"], row
+                print("BGE_SEARCH_MATCH " + json.dumps(row["incremental_search"]), flush=True)
             rows.append(row)
         return rows
 
@@ -157,14 +200,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, choices=range(1, 6), default=3)
     parser.add_argument("--scale", action="store_true", help="500 files with two edited in one service")
+    parser.add_argument("--release", type=Path, help="compare to a separate kit source tree with the real cached BGE model")
     args = parser.parse_args()
     if not __debug__:
         parser.error("timing requires enabled validation assertions")
-    results = _exercise(args.pairs, scale=args.scale)
+    results = _exercise(args.pairs, scale=args.scale, release=args.release.resolve() if args.release else None)
     medians = {k: round(median(row[k] for row in results), 2) for k in results[0] if k.endswith("_ms")}
     report = dict(os=platform.system(), release=platform.release(), arch=platform.machine(),
                   python=platform.python_version(), graphify=version("graphifyy"), faiss=version("faiss-cpu"),
-                  encoder="offline test double", services=2, files=500 if args.scale else 2,
+                  encoder="BGE" if args.release else "offline test double", services=2, files=500 if args.scale else 2,
                   edited_files=2 if args.scale else 1, pairs=args.pairs,
                   medians=medians, maxima={k: max(row[k] for row in results) for k in medians}, runs=results)
     print("INSTALLED_TIMING " + json.dumps(report), flush=True)
