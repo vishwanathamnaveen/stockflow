@@ -1,6 +1,7 @@
 """Disposable public fixtures. The application revision and tests belong only to this benchmark."""
 from __future__ import annotations
 
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -82,6 +83,7 @@ def graphs(work):
     run(app, exe, Path(__file__).resolve(), "queries")
     saved = work / "prepared"
     shutil.copytree(app, saved)
+    mismatches = []
     for number, name in enumerate(CASES):
         if number:
             app.rename(work / "first")
@@ -97,7 +99,14 @@ def graphs(work):
         print("REPLAY_RESULT", json.dumps(dict(case=name, edit_s=seconds, noop_s=noop, sync_s=sync,
               passes=metrics["passes"], mode=metrics["mode"], gaps=metrics["gaps"],
               broad=metrics["repository_resolution"], semantic=snapshot["semantic_index"])), flush=True)
-        run(app, exe, Path(__file__).resolve(), "compare", name)
+        # A mismatch on one story must fail this job without suppressing
+        # evidence from the next independent warm checkout.
+        try:
+            run(app, exe, Path(__file__).resolve(), "compare", name)
+        except subprocess.CalledProcessError:
+            mismatches.append(name)
+    if mismatches:
+        raise SystemExit("Topology comparison failed for " + ", ".join(mismatches))
 
 
 def inspect(mode):
@@ -118,8 +127,16 @@ def inspect(mode):
     cached = topology.store.load(Path.cwd() / "var/context/topology" / topology.DB)
     fresh = topology.refresh(Path.cwd(), Path.cwd(), clean=True)["snapshot"]
     left, right = facts(fresh), facts(cached)
-    print("REPLAY_PARITY", json.dumps(dict(case=sys.argv[2], counts=compare(left, right))), flush=True)
-    assert left == right and fresh["meta"]["gaps"] == cached["meta"]["gaps"]
+    same_gaps = fresh["meta"]["gaps"] == cached["meta"]["gaps"]
+    details = {}
+    for label, diff in (("missing", left["links"] - right["links"]),
+                        ("extra", right["links"] - left["links"])):
+        details[label] = dict(relations=Counter(row[2] for row in diff.elements()),
+                              source_files=len({row[3] for row in diff}))
+    print("REPLAY_PARITY", json.dumps(dict(case=sys.argv[2], counts=compare(left, right),
+          same_gaps=same_gaps, link_differences=details)), flush=True)
+    if left != right or not same_gaps:
+        raise SystemExit("Incremental output differs from a clean graph")
 
 
 def tests(work):
