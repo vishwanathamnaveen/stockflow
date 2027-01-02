@@ -219,6 +219,20 @@ def _boundary(nodes, edges, paths):
                    and (owners.get(e["source"]) != owners.get(e["target"]) or e["relation"] != "calls"))
 
 
+def _importers(graph, changed):
+    # Exports can change without altering either endpoint of an import.
+    owners = {n["id"]: n.get("source_file") for n in graph["nodes"]}
+    return {e.get("source_file") or owners.get(e["source"]) for e in graph["edges"]
+            if e["relation"] in {"imports", "imports_from", "re_exports"}
+            and owners.get(e["target"]) in changed} - {None, ""} - changed
+
+
+def _reexports(edges, changed):
+    # An alias can change with identical module endpoints and definition IDs.
+    return {e["source_file"] for e in edges if e.get("source_file") in changed
+            and e["relation"] == "re_exports"}
+
+
 def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, full):
     """Return file-owned replacements. Widen on binding changes, never on text alone."""
     path = state / DB
@@ -240,16 +254,24 @@ def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, fu
         context = changed | (idx.definers(mentions) & names)
         if len(context) <= _REGION_LIMIT:
             region = store.region(path, context, expected=expected)
-            old_defs = _definitions(region["nodes"], changed)
-            part = extract(changed, changed, region)
-            nodes, edges, gaps = part
-            if (not gaps and not set(old["meta"]["gaps"]) & changed
-                    and not any(not n.get("source_file") and not n.get("external") for n in nodes)
-                    and old_defs.keys() == _definitions(nodes, changed).keys()
-                    and _boundary(region["nodes"], region["edges"], changed) ==
-                        _boundary(nodes, edges, changed)):
-                stats["context_nodes"] = len(region["nodes"])
-                return changed, part
+            imports = _importers(region, changed) & names
+            active = changed | imports
+            if imports:
+                context |= imports | (idx.definers(idx.words(imports)) & names)
+                if len(context) <= _REGION_LIMIT:
+                    region = store.region(path, context, expected=expected)
+            if len(context) <= _REGION_LIMIT and not _reexports(region["edges"], active):
+                old_defs = _definitions(region["nodes"], active)
+                part = extract(active, changed, region)
+                nodes, edges, gaps = part
+                if (not gaps and not set(old["meta"]["gaps"]) & active
+                        and not any(not n.get("source_file") and not n.get("external") for n in nodes)
+                        and not _reexports(edges, active)
+                        and old_defs.keys() == _definitions(nodes, active).keys()
+                        and _boundary(region["nodes"], region["edges"], active) ==
+                            _boundary(nodes, edges, active)):
+                    stats["context_nodes"] = len(region["nodes"])
+                    return active, part
 
     # Reuse the previous graph as read-only provider context. Explicitly
     # exclude removed sources and let the provider supply collision partners.
@@ -262,7 +284,9 @@ def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, fu
     stats["membership"] = bool(membership)
     if "partner_fallback" in stats:
         return None
-    selected = changed | forced
+    # Revisit unchanged importers with the fresh module in the same batch.
+    # Their ordinary parses remain reusable unless binding evidence moved.
+    selected = changed | forced | (_importers(before, changed) & names)
     if membership:
         # The provider qualifies file labels on basename collisions.
         stems = {Path(p).name.casefold() for p in membership}
@@ -302,8 +326,29 @@ def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, fu
         for e in before["edges"]:
             if e["target"] in prior:
                 required.add(owners[e["source"]] or e.get("source_file"))
-        # The provider projects reciprocal edges onto a single pair. Revisit
-        # the other owner whenever this edit might change the winning leg.
+        # The provider projects reciprocal edges onto a single pair. If the
+        # retained leg disappears, the opposite direction may become visible.
+        old_links = _boundary(before["nodes"], before["edges"], selected)
+        new_links = _boundary(nodes, edges, selected)
+        lost = old_links - new_links
+        for _, target, _ in lost:
+            required.add(owners.get(target))
+
+        # Re-exporting a different definition can change a caller two or more
+        # hops away even though the exporting file declares the same names.
+        # Follow the actual incoming links and candidate uses of the module.
+        changed_sources = {owners.get(source) for source, _, relation in
+                           (lost + (new_links - old_links)) if relation != "calls"}
+        changed_sources.update(_reexports(before["edges"], changed))
+        changed_sources.update(_reexports(edges, changed))
+        changed_sources.discard(None)
+        if changed_sources:
+            reroute = store.affected(before, changed_sources) | idx.users(refs.path_symbols(changed_sources))
+            required |= reroute
+            forced.update((reroute & names) - selected)
+            invalidate.update(forced)
+
+        # Also handle a new reciprocal edge against a retained incoming one.
         incoming = {(e["target"], e["source"]) for e in before["edges"]
                     if e["target"] in touched and owners[e["source"]] not in selected}
         for edge in edges:

@@ -106,3 +106,99 @@ def test_verified_local_edit_never_loads_all_graph_rows(project, monkeypatch):
     assert result["metrics"]["indexed"]
     assert _facts({"snapshot": topology.store.load(state / topology.DB)}) == _facts(
         topology.refresh(root, state, clean=True))
+
+
+def test_removing_one_leg_of_mutual_calls_restores_the_other_direction(project):
+    root, state = project
+    caller = root / "a.py"
+    original = "def first(): return second()\n"
+    caller.write_text(original, encoding="utf-8")
+    (root / "b.py").write_text("def second(): return first()\n", encoding="utf-8")
+    before = topology.refresh(root, state)
+    assert _calls(before) == {("a.py", "b.py")}
+    caller.write_text("def first(): return 1\n", encoding="utf-8")
+    after = topology.refresh(root, state)
+    assert _calls(after) == {("b.py", "a.py")}
+    assert _facts(after) == _facts(topology.refresh(root, state, clean=True))
+    caller.write_text(original, encoding="utf-8")
+    restored = topology.refresh(root, state)
+    assert _facts(restored) == _facts(before) == _facts(topology.refresh(root, state, clean=True))
+
+
+def test_switching_a_reexport_rebinds_the_unchanged_consumer_and_undo(project):
+    root, state = project
+    package = root / "mod" / "__init__.py"
+    package.parent.mkdir()
+    original = "from a import action\n"
+    package.write_text(original, encoding="utf-8")
+    (root / "a.py").write_text("def action(): return 1\n", encoding="utf-8")
+    (root / "b.py").write_text("def action(): return 2\n", encoding="utf-8")
+    (root / "consume.py").write_text(
+        "from mod import action\ndef run(): return action()\n", encoding="utf-8")
+    before = topology.refresh(root, state)
+    assert _calls(before) == {("consume.py", "a.py")}
+    package.write_text("from b import action\n", encoding="utf-8")
+    after = topology.refresh(root, state)
+    assert _calls(after) == {("consume.py", "b.py")}
+    assert _facts(after) == _facts(topology.refresh(root, state, clean=True))
+    package.write_text(original, encoding="utf-8")
+    restored = topology.refresh(root, state)
+    assert _facts(restored) == _facts(before) == _facts(topology.refresh(root, state, clean=True))
+
+
+@pytest.mark.parametrize("sources,provider,consumer,implementation", [
+    pytest.param({
+        "a.py": "def action(): return 1\n",
+        "b.py": "def action(): return 2\n",
+        "mod/__init__.py": "from a import action as alias\n",
+        "consume.py": "from mod import alias\ndef run(): return alias()\n",
+    }, "mod/__init__.py", "consume.py", "a.py", id="package"),
+    pytest.param({
+        "a.ts": "export function foo(){return 1}",
+        "b.ts": "export function foo(){return 2}",
+        "barrel.ts": "export { foo as alias } from './a'",
+        "consumer.ts": "import { alias } from './barrel'; export function baz() {return alias()}",
+    }, "barrel.ts", "consumer.ts", "a.ts", id="barrel"),
+])
+def test_renaming_only_the_export_alias_invalidates_consumers_and_undo(
+        project, sources, provider, consumer, implementation):
+    root, state = project
+    for name, text in sources.items():
+        path = root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    before = topology.refresh(root, state)
+    assert (consumer, implementation) in _calls(before)
+    # Both endpoints of the export relationship stay the same.
+    source = root / provider
+    source.write_text(sources[provider].replace("alias", "different"), encoding="utf-8")
+    after = topology.refresh(root, state)
+    assert (consumer, implementation) not in _calls(after)
+    assert _facts(after) == _facts(topology.refresh(root, state, clean=True))
+    source.write_text(sources[provider], encoding="utf-8")
+    restored = topology.refresh(root, state)
+    assert _facts(restored) == _facts(before) == _facts(topology.refresh(root, state, clean=True))
+
+
+@pytest.mark.parametrize("original,changed,imported", [
+    pytest.param("function foo(){return 1}; export { foo as alias }",
+                 "function foo(){return 1}; export { foo as different }", "{ alias }", id="direct-alias"),
+    pytest.param("export default function foo(){return 1}",
+                 "export function foo(){return 1}", "alias", id="default"),
+])
+def test_direct_export_change_with_unchanged_definition_and_undo(project, original, changed, imported):
+    root, state = project
+    source = root / "impl.ts"
+    source.write_text(original, encoding="utf-8")
+    (root / "other.ts").write_text("export function foo(){return 2}", encoding="utf-8")
+    (root / "consumer.ts").write_text(
+        f"import {imported} from './impl'; export function baz() {{return alias()}}", encoding="utf-8")
+    before = topology.refresh(root, state)
+    assert ("consumer.ts", "impl.ts") in _calls(before)
+    source.write_text(changed, encoding="utf-8")
+    after = topology.refresh(root, state)
+    assert ("consumer.ts", "impl.ts") not in _calls(after)
+    assert _facts(after) == _facts(topology.refresh(root, state, clean=True))
+    source.write_text(original, encoding="utf-8")
+    restored = topology.refresh(root, state)
+    assert _facts(restored) == _facts(before) == _facts(topology.refresh(root, state, clean=True))
