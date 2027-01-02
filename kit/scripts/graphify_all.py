@@ -146,12 +146,31 @@ def _retired_placeholders(previous, ids, changed):
                and (not n.get("origin_file") or n["origin_file"].replace("\\", "/") in changed)}
     if not missing:
         return set()
+    from graphify.build import edge_evidence
+
+    def accounted_for(edge):
+        # Graphify folds duplicate sites and reciprocal calls onto one link.
+        # A reverse import flag records no source for the other direction.
+        if edge.get("reverse_import"):
+            return False
+        for row in (edge, edge["reverse_call"]) if "reverse_call" in edge else (edge,):
+            if not isinstance(row, dict) or not isinstance(row.get("also_seen", []), list):
+                return False
+            sites = edge_evidence(row)
+            if len(sites) != 1 + len(row.get("also_seen", [])):
+                return False  # the provider skips malformed evidence
+            for site in sites:
+                path = site.get("source_file")
+                if not isinstance(path, str) or path.replace("\\", "/") not in changed:
+                    return False
+        return True
+
     explained = set()
     for edge in previous["links"]:
         for key in (edge["source"], edge["target"]):
             if key not in missing:
                 continue
-            if (edge.get("source_file") or "").replace("\\", "/") in changed:
+            if accounted_for(edge):
                 explained.add(key)
             else:
                 # One unknown or unchanged contributor vetoes retirement.
@@ -201,7 +220,7 @@ def _clean_extract(cmd, directory, env, policy):
     reject semantic layers, and check provenance before publishing the new graph.
     """
     from graphify.export import backup_if_protected
-    from common import load_json, write_atomic
+    from common import load_json
     out = directory / "graphify-out"
     if (out / ".graphify_semantic_marker").exists():
         raise ValueError("semantic layer requires a reviewed rebuild")
@@ -217,18 +236,14 @@ def _clean_extract(cmd, directory, env, policy):
         if not (stage / ".graphify_root").exists() or Path((stage / ".graphify_root").read_text(
                 encoding="utf-8").strip()).resolve() != directory.resolve():
             raise ValueError("wrong extraction root")
-        def manifest(folder):
-            return {k.replace("\\", "/"): v for k, v in load_json(folder / "manifest.json").items()}
-        old_files, new_files = manifest(out), manifest(stage)
+        old_files, new_files = graph_state.manifest(out), graph_state.manifest(stage)
         for name in old_files.keys() - new_files.keys():
             if not policy and (directory / name).exists():
                 raise ValueError(f"file unexpectedly excluded: {name}")
         _validate_clean(previous, load_json(stage / "graph.json"), old_files, new_files)
         backup_if_protected(out)
-        for name in (".graphify_root", ".graphify_build.json", ".graphify_analysis.json",
-                     ".graphify_partition_cache.json", "manifest.json", "graph.json"):
-            if (stage / name).is_file():
-                write_atomic(out / name, (stage / name).read_bytes())
+        graph_state.publish_staged(out, stage, (".graphify_root", ".graphify_build.json", ".graphify_analysis.json",
+                                                ".graphify_partition_cache.json", "manifest.json"))
         return result
 
 
@@ -448,11 +463,9 @@ def build_selected(args, scratch):
             # reconciler runs against the untouched previous graph.
             print(f"Aggregate: deferred export unavailable ({exc})", flush=True)
     if promoted:
-        stage, changed = promoted
-        prior = scratch / "previous.json"
-        shutil.copyfile(ROOT / "graphify-out/graph.json", prior)
-        topology_export.publish(stage)
-        extra.add("overall")
+        stage, changed, files = promoted
+        topology_export.publish(stage, changed, files)
+        graph_state.publish()
         print(f"Aggregate: verified local topology, {len(changed)} changed leaves, no extraction", flush=True)
     elif args.sync_aggregate and "overall" in available:
         fallback = not check or (check["state"] != "fresh" and not check.get("reuse")) or args.full or args.label
@@ -497,9 +510,6 @@ def build_selected(args, scratch):
             cmd = [sys.executable, str(ROOT / "tools/context" / script), *ready]
             if prior and script == "enrich_graph.py":
                 cmd.extend(["--previous-overall", str(prior)])
-                if promoted:
-                    for leaf in changed:
-                        cmd.append("--changed-leaf=" + leaf)
             if args.label and script == "community_names.py":
                 cmd.append("--keep-labels")
             print(f"  {script} ({len(ready)} targets)", flush=True)
@@ -508,9 +518,9 @@ def build_selected(args, scratch):
                 return 1
         if args.sync_aggregate or set(ready) == set(available):
             graph_state.publish()
-        if args.retain_archives is not None:
-            removed = sum(graph_state.retain(d / "graphify-out", args.retain_archives) for d in available.values())
-            print(f"Removed {removed} verified graph archives", flush=True)
+    if (promoted or ready) and not args.viewers and args.retain_archives is not None:
+        removed = sum(graph_state.retain(d / "graphify-out", args.retain_archives) for d in available.values())
+        print(f"Removed {removed} verified graph archives", flush=True)
     print("\nall graphs built")
     return 0
 

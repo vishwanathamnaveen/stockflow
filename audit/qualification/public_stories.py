@@ -85,13 +85,15 @@ def graphs(work):
     saved = work / "prepared"
     shutil.copytree(app, saved)
     mismatches = []
+    pending = app / "var/context/aggregate-pending.json"
+    receipt = app / "var/context/snapshot.json"
     for number, name in enumerate(CASES):
         if number:
             app.rename(work / "first")
             shutil.copytree(saved, app)
         run(app, "git", "apply", work / (name + ".diff"))
         seconds = run(app, *edit)
-        snapshot = json.loads((app / "var/context/snapshot.json").read_bytes())
+        snapshot = json.loads(receipt.read_bytes())
         metrics = snapshot["refreshed"].get("topology")
         recovery = 0
         fallback = snapshot["refreshed"].get("topology_fallback")
@@ -102,7 +104,7 @@ def graphs(work):
                   semantic=snapshot["semantic_index"])), flush=True)
             run(app, *check)
             recovery = run(app, *edit)
-            rebuilt = json.loads((app / "var/context/snapshot.json").read_bytes())
+            rebuilt = json.loads(receipt.read_bytes())
             metrics = rebuilt["refreshed"].get("topology")
             if not metrics:
                 print("No current local topology for", name, flush=True)
@@ -110,17 +112,22 @@ def graphs(work):
                 continue
         run(app, *check, "--incremental-topology")
         noop = run(app, *edit)
+        deferred = pending.is_file()
         started = time.monotonic()
         completion = subprocess.run([*refresh, "--stale"], cwd=app, check=True, stdout=subprocess.PIPE,
                                     text=True, encoding="utf-8", errors="replace")
         sync = round(time.monotonic() - started, 3)
         print(completion.stdout, flush=True)
         reused = "Aggregate: verified local topology" in completion.stdout
+        shared = json.loads(receipt.read_bytes())
         if fallback or not reused:
             mismatches.append(name + " (unexpected extraction)")
+        if not deferred or pending.exists():
+            mismatches.append(name + " (incorrect publication state)")
         run(app, *check)
         print("REPLAY_RESULT", json.dumps(dict(case=name, edit_s=seconds, noop_s=noop, sync_s=sync,
               recovery_s=recovery, fallback=fallback, sync_reused=reused, passes=metrics["passes"],
+              deferred=deferred, edit_stages=snapshot["stages"], sync_stages=shared["stages"],
               mode=metrics["mode"], gaps=metrics["gaps"],
               broad=metrics.get("repository_resolution"), semantic=snapshot["semantic_index"])), flush=True)
         # A mismatch on one story must fail this job without suppressing

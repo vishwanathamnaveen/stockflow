@@ -296,8 +296,9 @@ def protect_labels(directory: Path, graph: dict) -> None:
             write_atomic(_review_file(directory), json.dumps(reviewed, ensure_ascii=False))
 
 
-def apply(graph_dir: Path, *, keep_labels: bool = False, write: bool = True) -> dict:
-    out_dir = graph_dir / "graphify-out"
+def apply(graph_dir: Path, *, keep_labels: bool = False, write: bool = True, staged: Path | None = None) -> dict:
+    # The checkout owns overrides and saved labels even when building in isolation.
+    out_dir = staged or graph_dir / "graphify-out"
     graph_path, labels_path = out_dir / "graph.json", out_dir / LABELS
     graph = load_json(graph_path)
     previous = _saved_labels(labels_path)

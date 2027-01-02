@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import tempfile
 from datetime import date
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -32,6 +34,39 @@ def tracked():
 
 def separate():
     return tracked() and all(service_dir(name).resolve() != ROOT for name in code_targets())
+
+
+def manifest(folder):
+    return {k.replace("\\", "/"): v for k, v in load_json(folder / "manifest.json").items()}
+
+
+def publish_staged(out, stage, companions):
+    """Commit graph.json last. Restore its previous companions if a file replacement fails."""
+    replaced = []
+    with tempfile.TemporaryDirectory(dir=stage, ignore_cleanup_errors=True) as undo:
+        try:
+            for name in companions:
+                source, target = stage / name, out / name
+                if not source.is_file():
+                    continue
+                if target.is_symlink():
+                    raise ValueError(f"linked graph artifact {target}")
+                saved = Path(undo) / name if target.exists() else None
+                if saved:
+                    shutil.copyfile(target, saved)
+                write_atomic(target, source.read_bytes())
+                replaced.append((target, saved))
+            write_atomic(out / "graph.json", (stage / "graph.json").read_bytes())
+        except BaseException as failure:
+            for target, saved in reversed(replaced):
+                try:
+                    if saved:
+                        write_atomic(target, saved.read_bytes())
+                    else:
+                        target.unlink(missing_ok=True)
+                except OSError as exc:
+                    failure.add_note(f"Could not restore {target}: {exc}")
+            raise
 
 
 # Shared with the Graphify CLI. Do not copy provider-specific package or language lists.

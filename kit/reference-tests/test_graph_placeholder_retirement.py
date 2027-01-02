@@ -32,6 +32,39 @@ def test_placeholder_loses_all_references_from_changed_or_deleted_input(retireme
     graphify_all._validate_clean(previous, current, old, new)
 
 
+def test_merged_contributor_must_also_change(retirement):
+    from graphify.build import build
+
+    previous, current, old, new = retirement
+    link = previous["links"][0]
+    graph = build([dict(nodes=previous["nodes"], edges=[
+        dict(link, source_file=path, confidence="EXTRACTED", source_location="L1")
+        for path in ("pkg/client", "stable")])])
+    row = graph["c"]["dep"]
+    previous["links"] = [dict(row, source="c", target="dep")]
+    assert {row["source_file"], row["also_seen"][0]["source_file"]} == set(old)
+    new = dict(old)
+    new[row["source_file"]] = {"ast_hash": "v2"}
+    with pytest.raises(ValueError, match="unexplained symbol loss"):
+        graphify_all._validate_clean(previous, current, old, new)
+    new[row["also_seen"][0]["source_file"]] = {"ast_hash": "v2"}
+    graphify_all._validate_clean(previous, current, old, new)
+
+
+@pytest.mark.parametrize("metadata", [
+    {"reverse_call": {"source_file": "stable"}},
+    {"reverse_call": {"source_file": "pkg/client", "also_seen": [{"source_file": "stable"}]}},
+    {"reverse_import": True},
+    {"also_seen": [{"source_location": "L2"}]},
+    {"also_seen": [None]},
+])
+def test_hidden_or_incomplete_contributor_blocks_retirement(retirement, metadata):
+    previous, current, old, new = retirement
+    previous["links"][0].update(metadata)
+    with pytest.raises(ValueError, match="unexplained symbol loss"):
+        graphify_all._validate_clean(previous, current, old, new)
+
+
 @pytest.mark.parametrize("case", ["unchanged", "no-edges", "shared", "unknown", "missing-source",
                                   "other-origin", "located", "lost-definition", "missing-hash", "dangling"])
 def test_sourceless_exception_needs_complete_provenance(retirement, case):
