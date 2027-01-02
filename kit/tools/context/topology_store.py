@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from contextlib import closing
+from functools import lru_cache
 import hashlib
 import json
+from operator import itemgetter
 from pathlib import Path, PureWindowsPath
 import sqlite3
 from uuid import uuid4
@@ -76,15 +78,40 @@ def _create(db):
     db.execute("PRAGMA user_version=1")
 
 
+_encode = json.JSONEncoder(sort_keys=True, allow_nan=False, separators=(",", ":")).encode
+_decode = json.JSONDecoder().decode
+
+
 def _json(data):
-    return json.dumps(data, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
+    return _encode(data).encode()
+
+
+class _Verified(dict):
+    """Ordinary snapshot plus transient hints from the last verified read."""
+    __slots__ = ("generation", "hints")
+
+
+@lru_cache(maxsize=64)
+def _projection(fields):
+    ordered = tuple(sorted(fields))
+    return ordered, itemgetter(*ordered)
+
+
+def _identity(row):
+    # Only immutable scalar facts can reuse a verified stamp. Mutable/nested values
+    # and numbers (including 0 == False) must take the complete serialization path.
+    for value in row.values():
+        if type(value) is not str and value is not None and type(value) is not bool:
+            return None
+    fields, values = _projection(tuple(row))
+    return fields, values(row)
 
 
 def _stamp(key, a, b, data):
     return hashlib.sha256(_json([key, a, b]) + data).digest()
 
 
-def _facts(table, rows):
+def _facts(table, rows, hints):
     if table == "files":
         for path, row in rows.items():
             if (not path or PureWindowsPath(path).anchor or "\\" in path or
@@ -92,17 +119,23 @@ def _facts(table, rows):
                     not isinstance(row.get("owner"), str) or not isinstance(row.get("digest"), str)
                     or not row["digest"]):
                 raise ValueError("invalid topology file receipt")
-            yield path, row["owner"], row["digest"], _json(row)
-    elif table == "nodes":
-        for row in rows:
-            yield row["id"], row.get("source_file"), row.get("label"), _json(row)
-    else:
-        counts = Counter()
-        for row in rows:
-            data = _json(row)
-            identity = hashlib.sha256(data).hexdigest()
+            yield path, row["owner"], row["digest"], _json(row), None
+        return
+    counts = Counter()
+    first, second = _TABLES[table]
+    for row in rows:
+        known = hints.get(_identity(row)) if hints else None
+        data = None if known else _json(row)
+        if table == "nodes":
+            key = row["id"]
+        else:
+            identity = known[0].partition(":")[0] if known else hashlib.sha256(data).hexdigest()
             counts[identity] += 1
-            yield f"{identity}:{counts[identity]}", row["source"], row["target"], data
+            key = f"{identity}:{counts[identity]}"
+        # A second occurrence of an identical multiedge needs its own stamp.
+        if known and known[0] != key:
+            known, data = None, _json(row)
+        yield key, row.get(first), row.get(second), data, known[1] if known else None
 
 
 def _validate(snapshot):
@@ -116,14 +149,16 @@ def _validate(snapshot):
             raise ValueError("incomplete topology edge")
 
 
-def _save_rows(db, table, rows, checksum):
+def _save_rows(db, table, rows, checksum, hints):
     a, b = _TABLES[table]
     old = {key: (i, stamp) for key, i, stamp in db.execute(f"SELECT key,id,stamp FROM {table}")}
     order = []
-    for key, first, second, data in _facts(table, rows):
-        stamp = _stamp(key, first, second, data)
+    for key, first, second, data, verified in _facts(table, rows, hints):
+        stamp = verified or _stamp(key, first, second, data)
         checksum.update(stamp)
         idx, previous = old.pop(key, (None, None))
+        if verified and previous != verified:
+            raise ValueError("verified topology row changed during refresh")
         if idx is None:
             idx = db.execute(f"INSERT INTO {table}(key,{a},{b},data,stamp) VALUES(?,?,?,?,?)",
                              (key, first, second, data, stamp)).lastrowid
@@ -149,15 +184,20 @@ def _head(db):
 
 def _read(db):
     header, expected = _head(db)
-    out = dict(meta=header["meta"], generation=header["generation"])
+    out = _Verified(meta=header["meta"], generation=header["generation"])
+    out.generation, out.hints = header["generation"], {}
     checksum = hashlib.sha256()
     for table, (a, b) in _TABLES.items():
         by_id = {}
+        hints = out.hints[table] = {}
         for idx, key, first, second, data, stamp in db.execute(
                 f"SELECT id,key,{a},{b},data,stamp FROM {table}"):
             if stamp != _stamp(key, first, second, data):
                 raise ValueError("damaged topology row")
-            by_id[idx] = key, json.loads(data), stamp
+            value = _decode(data.decode("utf-8"))
+            by_id[idx] = key, value, stamp
+            if table != "files" and (identity := _identity(value)) is not None:
+                hints.setdefault(identity, (key, stamp))
         rows = []
         for idx in header[table]:
             key, value, stamp = by_id.pop(idx)
@@ -186,7 +226,7 @@ def load(path: Path) -> dict | None:
     return None
 
 
-def publish(path: Path, snapshot: dict, *, expected: str | None, verify) -> str:
+def publish(path: Path, snapshot: dict, *, expected: str | None, verify, previous=None) -> str:
     """Only a verified, current writer may replace the last complete generation."""
     _validate(snapshot)
     path = _local(path)
@@ -201,7 +241,9 @@ def publish(path: Path, snapshot: dict, *, expected: str | None, verify) -> str:
         elif _head(db)[0]["generation"] != expected:
             raise ValueError("topology generation changed")
         checksum = hashlib.sha256()
-        header = {table: _save_rows(db, table, snapshot[table], checksum) for table in _TABLES}
+        hints = previous.hints if isinstance(previous, _Verified) and previous.generation == expected else {}
+        header = {table: _save_rows(db, table, snapshot[table], checksum, hints.get(table))
+                  for table in _TABLES}
         header.update(meta=snapshot["meta"], generation=uuid4().hex)
         data = _json(header)
         checksum.update(data)

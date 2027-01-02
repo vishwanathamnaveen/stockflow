@@ -13,7 +13,7 @@ RECORD = STATE / "analysis.json"
 
 
 def _evidence():
-    return dict(graph=graph_state.inventory(), provider=topology._provider(),
+    return dict(format=topology.FORMAT, graph=graph_state.inventory(), provider=topology._provider(),
                 base=graph_state.digest(graph_state.RECEIPT), pending=graph_state.pending())
 
 

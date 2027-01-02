@@ -93,8 +93,13 @@ def run(base):
         with tarfile.open(archive) as source:
             source.extractall(base / "release", filter="data")
         print("Topology baseline", revision, flush=True)
-        subprocess.run([exe, ROOT / "audit/test_topology_install.py", "--scale", "--pairs", "5",
-                        "--release", base / "release"], cwd=ROOT, env=env, check=True)
+        subprocess.run([exe, ROOT / "audit/topology_store_trial.py", base / "release"],
+                       cwd=ROOT, env=env, check=True)
+        env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
+                   PYTHONHASHSEED="0", GRAPHIFY_MAX_WORKERS="1")
+        subprocess.run([exe, ROOT / "kit/tools/context/semantic_index.py", "session", "--",
+                        exe, ROOT / "audit/test_topology_install.py", "--scale", "--pairs", "5",
+                        "--release", base / "release", "--previous-local"], cwd=ROOT, env=env, check=True)
     return int(bad)
 
 

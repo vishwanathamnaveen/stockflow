@@ -48,7 +48,7 @@ print('PROBE ' + json.dumps([meta['model'], meta['encoder'].get('revision'), len
 """
 
 
-def _exercise(pairs=0, *, scale=False, release=None):
+def _exercise(pairs=0, *, scale=False, release=None, previous_local=False):
     """Zero runs the regression alone. Timed pairs restore the same complete warm checkout."""
     with tempfile.TemporaryDirectory(prefix="bf-local-") as work:
         folder = Path(work).resolve()
@@ -108,7 +108,10 @@ def _exercise(pairs=0, *, scale=False, release=None):
             run(release / "install.py", app, "--apply", "--no-dashboard", "--no-discover")
             run(refresh, "--stale")
             run(*check)
-            classic_other = other.read_bytes()
+            if previous_local:
+                run(*local)
+                assert db.is_file() and not pending.exists()
+            classic_other, classic_overall = other.read_bytes(), overall.read_bytes()
             shutil.copytree(app, classic)
             shutil.rmtree(app)
             shutil.copytree(original, app)
@@ -136,18 +139,29 @@ def _exercise(pairs=0, *, scale=False, release=None):
         def generation():
             return db.stat().st_mtime_ns if db.exists() else None, snapshot.read_bytes()
 
+        def vectors():
+            import numpy as np
+            folder = app / "graphs/semantic"
+            docs = [json.loads(line)["id"] for line in (folder / "docs.jsonl").read_bytes().splitlines()]
+            matrix = np.load(folder / "vectors.npy", allow_pickle=False)
+            assert len(set(docs)) == len(docs) == len(matrix)
+            return sorted(docs), matrix[np.argsort(docs)]
+
+        control = "previous" if previous_local else "regular"
         for index in range(pairs or 1):
-            order = ["regular", "incremental"] if pairs else ["incremental"]
+            prior_vectors = None
+            order = [control, "incremental"] if pairs else ["incremental"]
             if index % 2:
                 order.reverse()
             row = {"pair": index + 1, "order": order}
             for mode in order:
-                scoped = mode == "incremental"
+                candidate = mode == "incremental"
+                scoped = candidate or previous_local
                 if pairs:
                     print(f"Timing pair {index + 1}/{pairs} {mode}", flush=True)
                     # Keep the absolute checkout path and all graph receipts identical.
                     shutil.rmtree(app)
-                    shutil.copytree(warm if scoped else classic, app)
+                    shutil.copytree(warm if candidate else classic, app)
                 cmd = local if scoped else regular
                 billing.write_text("def total(n):\n    return n + 2\n", encoding="utf-8")
                 if scale:
@@ -159,7 +173,18 @@ def _exercise(pairs=0, *, scale=False, release=None):
                 assert len(evidence["attempts"]) == 1, changed
                 row[mode + "_stages_s"] = {s["stage"]: s["seconds"] for s in evidence["stages"]}
                 row[mode + "_semantic"] = evidence["semantic_index"]
-                assert other.read_bytes() == (classic_other if release and not scoped else untouched)
+                assert other.read_bytes() == (classic_other if release and not candidate else untouched)
+                if previous_local:
+                    import numpy as np
+                    meta = json.loads((app / "graphs/semantic/meta.json").read_bytes())
+                    assert bool(meta.get("encoder_session")) == candidate, (mode, changed)
+                    assert meta["embedded_now"] == (2 if scale else 1), meta["embedded_now"]
+                    ids, matrix = vectors()
+                    if prior_vectors is not None:
+                        assert ids == prior_vectors[0]
+                        row["max_vector_delta"] = float(np.max(np.abs(prior_vectors[1] - matrix)))
+                        np.testing.assert_allclose(prior_vectors[1], matrix, rtol=1e-5, atol=1e-6)
+                    prior_vectors = (ids, matrix)
                 if release and index == 0:
                     row[mode + "_search"] = probe()
                 if scoped:
@@ -167,8 +192,9 @@ def _exercise(pairs=0, *, scale=False, release=None):
                     assert evidence["refreshed"]["topology"]["mode"] == "scoped", changed
                     metrics = evidence["refreshed"]["topology"]
                     assert metrics["changed"] == (2 if scale else 1), metrics
-                    row["parses"] = metrics["passes"]
-                    assert overall.read_bytes() == baseline
+                    row[mode + "_parses"] = metrics["passes"]
+                    row[mode + "_topology_s"] = {k: v for k, v in metrics.items() if k.endswith("_s")}
+                    assert overall.read_bytes() == (baseline if candidate else classic_overall)
                 else:
                     assert "topology" not in evidence["refreshed"] and not pending.exists(), changed
                 saved = generation()
@@ -179,14 +205,15 @@ def _exercise(pairs=0, *, scale=False, release=None):
                     run(*check, expected=2)
                 assert generation() == saved
                 if scoped:
-                    output, row["catch_up_ms"] = timed(*regular)
+                    sync_key = "catch_up_ms" if candidate else mode + "_catch_up_ms"
+                    output, row[sync_key] = timed(*regular)
                     assert "graphify_all.py" in output, output
-                    row["incremental_plus_catch_up_ms"] = round(row["incremental_edit_ms"] + row["catch_up_ms"], 2)
+                    row[mode + "_plus_catch_up_ms"] = round(row[mode + "_edit_ms"] + row[sync_key], 2)
                 run(*check)
                 assert not pending.exists()
                 assert json.loads(snapshot.read_bytes())["status"]["overall-graph"]["state"] == "fresh"
             if release and index == 0:
-                assert row["regular_search"] == row["incremental_search"], row
+                assert row[control + "_search"] == row["incremental_search"], row
                 print("BGE_SEARCH_MATCH " + json.dumps(row["incremental_search"]), flush=True)
             rows.append(row)
         return rows
@@ -201,10 +228,15 @@ if __name__ == "__main__":
     parser.add_argument("--pairs", type=int, choices=range(1, 6), default=3)
     parser.add_argument("--scale", action="store_true", help="500 files with two edited in one service")
     parser.add_argument("--release", type=Path, help="compare to a separate kit source tree with the real cached BGE model")
+    parser.add_argument("--previous-local", action="store_true",
+                        help="compare both local paths inside an encoder session using --release as the previous version")
     args = parser.parse_args()
+    if args.previous_local and (not args.release or not os.environ.get("BROWNFIELD_ENCODER_SESSION")):
+        parser.error("--previous-local requires --release and an encoder session")
     if not __debug__:
         parser.error("timing requires enabled validation assertions")
-    results = _exercise(args.pairs, scale=args.scale, release=args.release.resolve() if args.release else None)
+    results = _exercise(args.pairs, scale=args.scale, release=args.release.resolve() if args.release else None,
+                        previous_local=args.previous_local)
     medians = {k: round(median(row[k] for row in results), 2) for k in results[0] if k.endswith("_ms")}
     report = dict(os=platform.system(), release=platform.release(), arch=platform.machine(),
                   python=platform.python_version(), graphify=version("graphifyy"), faiss=version("faiss-cpu"),

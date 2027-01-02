@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import redirect_stdout
 from contextvars import Context
+from functools import cache
 import hashlib
 from importlib import metadata
 import os
@@ -21,6 +22,7 @@ from retrieval import _stamp as source_stamp
 import topology_store as store
 
 DB = "topology.sqlite3"
+FORMAT = 4
 
 
 def _fingerprint(path):
@@ -51,7 +53,9 @@ class _Progress:
 def _provider():
     packages = {}
     for dist in metadata.distributions():
-        name = (dist.metadata.get("Name") or "").lower().replace("_", "-")
+        # On PathDistribution this reads the directory name. Avoid opening
+        # every unrelated METADATA file on each independent evidence check.
+        name = (getattr(dist, "_normalized_name", None) or dist.metadata.get("Name") or "").lower().replace("_", "-")
         if name == "graphifyy" or name.startswith("tree-sitter"):
             packages[name] = dist.version
     return packages
@@ -124,14 +128,17 @@ def _extract(root, cache, names, changed, stats, before=None):
         new_ids = {n["id"] for n in raw["nodes"]}
         raw["nodes"].extend(context[k] for k in sorted(endpoints - new_ids) if k in context)
     match = out.cache
-    counts = dict(requested=len(paths), parsed=int(match[3]) if match else None,
+    counts = dict(requested=len(paths), forced=len(changed & names), parsed=int(match[3]) if match else None,
                   reused=int(match[1]) if match else None)
     counts["extraction_s"] = round(time.monotonic() - start, 4)
     start = time.monotonic()
     graph = build_from_json(raw, root=root)
     nodes = []
     for key, row in graph.nodes(data=True):
-        node = {"id": key}
+        # Preserve provider resolver markers (including future grammars) rather
+        # than encoding a list of language-specific fields in this kit.
+        node = {k: v for k, v in row.items() if k.startswith("_") or k == "metadata"}
+        node["id"] = key
         for k in ("label", "source_file", "source_location", "file_type", "kind", "signature",
                   "external", "_origin", "qualified_name"):
             if k in row:
@@ -142,7 +149,9 @@ def _extract(root, cache, names, changed, stats, before=None):
     edges = []
     for a, b, row in graph.edges(data=True):
         edge = dict(source=row.get("_src", a), target=row.get("_tgt", b), relation=row["relation"])
-        for k in ("source_file", "source_location", "confidence", "_origin"):
+        edge.update({k: v for k, v in row.items()
+                     if (k.startswith("_") and k not in ("_src", "_tgt")) or k == "metadata"})
+        for k in ("source_file", "source_location", "confidence"):
             if k in row:
                 edge[k] = row[k]
         if edge.get("source_file"):
@@ -167,23 +176,42 @@ def _scope(before, changed, names):
     return impacted, impacted | (neighbors & names)
 
 
-def _membership_inputs(before, changed, names):
-    """Invalidate previous callers and importers if paths were added, moved or removed.
+def _membership_inputs(root, before, changed, names, stats):
+    """Ask the installed provider which cached imports need to be parsed again.
 
-    A newly added definition can bind a formerly external import with no incoming
-    edges in the old graph. Include stubs and ambiguous references explicitly.
-    Re-resolve over the whole provider inventory, reusing other cached parses.
+    Keep the complete corpus in the resolution pass. Only the forced AST
+    invalidations are narrowed. A provider without this capability must not
+    silently reuse pre-bound imports.
     """
-    origins = {n["id"]: n.get("source_file") for n in before["nodes"]}
-    rerun = set(changed)
-    for edge in before["edges"]:
-        target = origins[edge["target"]]
-        if (target in changed or not target or edge["relation"] == "imports"
-                or edge.get("confidence") == "AMBIGUOUS"):
-            source = origins[edge["source"]] or edge.get("source_file")
-            if source in names:
-                rerun.add(source)
-    return (store.affected(before, changed) | rerun) & names
+    try:
+        from graphify.watch import _incremental_partners, _deleted_import_partners
+        live = {name: root / name for name in names}
+        corpus = list(live.values())
+        targets = [live[name] for name in sorted(changed & names)]
+        deleted = {(root / name).as_posix() for name in changed - names}
+
+        @cache
+        def identity(raw):
+            if not raw:
+                return None
+            path = root / raw
+            if not path.is_relative_to(root) or ".." in path.parts:
+                raise ValueError("non-local provider identity")
+            return path.as_posix()
+
+        partners = _incremental_partners(targets, deleted, corpus, before, identity, root, set())
+        # Follow importers of removed paths even after collision/shadow widening.
+        if deleted:
+            partners += _deleted_import_partners(targets + partners, deleted, corpus,
+                                                 before["nodes"], before["edges"], identity, set())
+        extra = {path.relative_to(root).as_posix() for path in partners}
+        if not extra <= names:
+            raise ValueError("provider selected a path outside the live inventory")
+        stats["import_partners"] = len(extra)
+        return (changed & names) | extra
+    except (AttributeError, ImportError, KeyError, OSError, TypeError, ValueError) as exc:
+        stats["partner_fallback"] = type(exc).__name__
+        return names
 
 
 def _merge(before, part, impacted, selected):
@@ -234,9 +262,10 @@ def _run(root, state, clean, owners, evidence, verify):
     state.mkdir(parents=True, exist_ok=True)
     path = state / DB
     prev = None if clean else store.load(path)
+    load_s = time.monotonic() - started
     if not clean and prev is None and path.exists():
         store.quarantine(path)
-    config = dict(format=3, root=root.as_posix(), provider=_provider(), excludes=list(DOC_EXCLUDES))
+    config = dict(format=FORMAT, root=root.as_posix(), provider=_provider(), excludes=list(DOC_EXCLUDES))
     previous = prev["files"] if prev else {}
     files = inventory(root, state, owners, previous)
     names = {k for k, v in files.items() if v["code"]}
@@ -245,7 +274,7 @@ def _run(root, state, clean, owners, evidence, verify):
     reset = (not prev or prev["meta"].get("config") != config or
              any(files.get(k, {}).get("resolution") or previous.get(k, {}).get("resolution")
                  for k in changed))
-    stats = dict(files=len(names), changed=len(changed), passes=[],
+    stats = dict(files=len(names), changed=len(changed), passes=[], load_s=round(load_s, 4),
                  scan_s=round(time.monotonic()-started, 4))
     def finish(snapshot):
         stats.update(seconds=round(time.monotonic()-started, 4), nodes=len(snapshot["nodes"]),
@@ -261,11 +290,10 @@ def _run(root, state, clean, owners, evidence, verify):
                     raise ValueError("source generation moved before topology reuse")
                 return finish(prev)
             result = prev["nodes"], prev["edges"], prev["meta"]["gaps"]
-        else:
+        elif changed <= names and all(previous[p]["identifiers"] == files[p]["identifiers"] for p in changed):
             impacted, selected = _scope(prev, changed, names)
             stats.update(impacted=len(impacted), selected=len(selected))
-            same_names = all(previous[p]["identifiers"] == files[p]["identifiers"] for p in changed)
-            if selected < names and changed <= names and same_names:
+            if selected < names:
                 attempted = True
                 part = _extract(root, state, selected, changed, stats, prev)
                 result = _merge(prev, part, impacted, selected)
@@ -276,7 +304,9 @@ def _run(root, state, clean, owners, evidence, verify):
         if reset:
             force = names
         elif membership:
-            force = _membership_inputs(prev, changed, names)
+            start = time.monotonic()
+            force = _membership_inputs(root, prev, changed, names, stats)
+            stats["partner_s"] = round(time.monotonic() - start, 4)
             stats["membership"] = True
         else:
             force = set() if attempted else changed
@@ -292,5 +322,8 @@ def _run(root, state, clean, owners, evidence, verify):
                                                 for registry in (previous, files) if p in registry})
         def stable():
             return inventory(root, state, owners, files) == files and (verify is None or verify())
-        snapshot["generation"] = store.publish(path, snapshot, expected=prev and prev["generation"], verify=stable)
+        start = time.monotonic()
+        snapshot["generation"] = store.publish(path, snapshot, expected=prev and prev["generation"],
+                                               verify=stable, previous=prev)
+        stats["publish_s"] = round(time.monotonic() - start, 4)
     return finish(snapshot)

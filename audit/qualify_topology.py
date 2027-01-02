@@ -102,9 +102,11 @@ def measured(refresh, root, state, clean=False):
     if "passes" in metrics:
         passes = metrics["passes"]
         stats["passes"] = len(passes)
-        for name in ("parsed", "reused", "requested"):
+        for name in ("parsed", "reused", "requested", "forced", "skipped", "failed", "extraction_s", "normalize_s"):
+            if passes and not any(name in row for row in passes):
+                continue
             counts = [row.get(name) for row in passes]
-            stats[name] = sum(counts) if all(type(v) is int for v in counts) else None
+            stats[name] = round(sum(counts), 4) if all(type(v) in (int, float) for v in counts) else None
     return facts(result["snapshot"]), timing
 
 

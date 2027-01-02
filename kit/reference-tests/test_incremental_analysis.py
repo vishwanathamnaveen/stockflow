@@ -63,7 +63,7 @@ def run(tmp_path, monkeypatch):
         assert common.refresh_in_progress()
         state.events.append("pending")
         state.pending = True
-        state.ordinary = {"state": "stale", "reason": "deferred aggregate"}
+        state.ordinary = {"state": "stale", "pending": True, "reason": "deferred aggregate"}
 
     def update():
         assert common.refresh_in_progress()
@@ -108,14 +108,14 @@ def test_opt_in_defers_and_ordinary_refresh_catches_up(run, capsys):
     assert refresh.main(FAST) == 0
     assert run.events == []
     assert refresh.main(["--stale"]) == 0
-    assert run.events == [["scripts/graphify_all.py", "--sync-aggregate"], SEMANTIC]
+    assert run.events == [["scripts/graphify_all.py", "--sync-aggregate"]]
     assert refresh.main(["--check", "--analysis"]) == 0
 
 
 def test_missing_sidecar_never_fans_out_when_every_leaf_is_fresh(run):
     run.leaves.clear()
     assert refresh.main(FAST) == 0
-    assert run.events == ["update", SEMANTIC]
+    assert run.events == ["update"]
     run.semantic = "stale"
     assert refresh.main(CHECK) == 2
     run.semantic = "fresh"
@@ -221,9 +221,32 @@ def test_sidecar_bootstrap_preserves_only_matching_suite_evidence(run, monkeypat
     evidence = json.dumps(prior)
     refresh.SNAPSHOT.write_text(evidence, encoding="utf-8")
     assert refresh.main(FAST) == 0
-    assert run.events == ["update", SEMANTIC]
+    assert run.events == ["update"]
     if mutation == "none":
         assert refresh.SNAPSHOT.read_text(encoding="utf-8") == evidence
     else:
         saved = json.loads(refresh.SNAPSHOT.read_bytes())
         assert saved["analysis_only"] and "artifact_hashes" not in saved
+
+def test_aggregate_only_sync_verifies_index_before_reusing(run, monkeypatch):
+    assert refresh.main(FAST) == 0
+    run.events.clear()
+    monkeypatch.setattr(refresh, "_semantic_counts", lambda: dict(documents=17, embedded_now=3, reused=14))
+    assert refresh.main(["--stale"]) == 0
+    assert SEMANTIC not in run.events
+    state = json.loads(refresh.SNAPSHOT.read_bytes())
+    assert state["refreshed"]["semantic_reused"]
+    assert state["semantic_index"] == dict(documents=17, embedded_now=0, reused=17, removed=0)
+
+
+def test_stale_model_cannot_skip_build_during_sidecar_bootstrap(run, monkeypatch):
+    run.leaves.clear()
+    run.semantic = "stale"
+    original = refresh._run
+    def rebuild(cmd):
+        if cmd[1:] == SEMANTIC:
+            run.semantic = "fresh"
+        return original(cmd)
+    monkeypatch.setattr(refresh, "_run", rebuild)
+    assert refresh.main(FAST) == 0
+    assert run.events == ["update", SEMANTIC]

@@ -167,3 +167,53 @@ def test_no_generation_on_invalid_input(path):
         publish(path, data)
     assert store.load(path) is None
     assert publish(path, snapshot())
+
+
+def test_warm_publish_reuses_verified_flat_rows(path, monkeypatch):
+    data = snapshot()
+    data["edges"].pop(2)
+    old = publish(path, data)
+    previous = store.load(path)
+    # Fresh provider output can arrive in a different order from the stored JSON.
+    data["nodes"].reverse()
+    data["edges"].reverse()
+    original = store._json
+    encoded = []
+
+    def count(value):
+        if isinstance(value, dict) and ("id" in value or "source" in value):
+            encoded.append(value)
+        return original(value)
+
+    monkeypatch.setattr(store, "_json", count)
+    data["edges"][0]["source_location"] = "L7"
+    new = store.publish(path, data, expected=old, previous=previous, verify=lambda: True)
+    assert encoded == [data["edges"][0]]
+    assert store.load(path) == dict(data, generation=new)
+
+
+def test_cache_never_masks_mutation_or_numeric_type_changes(path):
+    data = snapshot()
+    data["nodes"][0]["external"] = False
+    data["nodes"][1]["metadata"] = {"aliases": ["old"]}
+    old = publish(path, data)
+    current = store.load(path)
+    current["nodes"][0]["external"] = 0
+    current["nodes"][1]["metadata"]["aliases"][0] = "new"
+    current["nodes"][2]["label"] = "replacement"
+    current["edges"].append(dict(current["edges"][2]))
+    new = store.publish(path, current, expected=old, previous=current, verify=lambda: True)
+    result = store.load(path)
+    assert type(result["nodes"][0]["external"]) is int
+    assert result == dict(current, generation=new)
+
+
+def test_stale_optional_hint_does_not_reuse_prior_rows(path):
+    data = snapshot()
+    publish(path, data)
+    stale = store.load(path)
+    replacement = snapshot()
+    replacement["edges"].clear()
+    latest = publish(path, replacement, stale["generation"])
+    new = store.publish(path, data, expected=latest, previous=stale, verify=lambda: True)
+    assert store.load(path) == dict(data, generation=new)

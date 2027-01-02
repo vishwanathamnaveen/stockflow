@@ -334,7 +334,14 @@ def refresh_once(explicit: list[str], stale: bool, scope=None, retry=(), overall
                 except TOPOLOGY_ERRORS as exc:
                     done["topology_fallback"] = str(exc)
                     print("Local topology unavailable, using synchronized graph:", exc, flush=True)
-    if not _run([sys.executable, "tools/context/semantic_index.py", "build"]):
+    # A sidecar bootstrap or aggregate-only catch-up has no new leaf
+    # documents. Verify the actual index (including model and integrity)
+    # before avoiding its subprocess. Changed leaves always use normal build.
+    if (not graphify and not enrich and not rebuild_services
+            and (local or (overall and overall.get("pending")))
+            and _index_freshness()["state"] == "fresh"):
+        done["semantic_reused"] = True
+    elif not _run([sys.executable, "tools/context/semantic_index.py", "build"]):
         return False, done
     if (_kb_freshness()["state"] not in ("absent", "fresh")
             and not _run([sys.executable, "tools/context/knowledge_base.py", "build"])):
@@ -674,6 +681,10 @@ def main(argv: list[str] | None = None) -> int:
                             "attempts": attempts, "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
                             "refreshed": done, "semantic_index": _semantic_counts(),
                             "knowledge_base": _kb_counts(), "status": report}
+                if done.get("semantic_reused"):
+                    # The on-disk metadata describes its last actual build.
+                    sem = snapshot["semantic_index"]
+                    sem.update(embedded_now=0, reused=sem.get("documents", 0), removed=0)
                 if args.incremental_topology:
                     snapshot["analysis_only"] = True
                 elif args.task and not args.tests:

@@ -34,6 +34,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -643,8 +644,13 @@ def build(full: bool = False, *, progress=False) -> dict:
     if not reuse_index:
         faiss = load_faiss()
         import numpy as np
-    encoder = None
-    if todo:
+    encoder = session = None
+    pending = INDEX_DIR / ".pending"
+    if (todo and not full and device == "cpu" and os.environ.get("BROWNFIELD_ENCODER_SESSION")
+            and pending.resolve() == pending.absolute() and not any(pending.glob("*.batch"))):
+        import embedding_session
+        session = embedding_session.request(cfg, profile, EMBED_VERSION, todo, batch_size)
+    if todo and session is None:
         if progress:
             print(f"  Loading encoder for {len(todo)}/{len(docs)} documents on {device}", file=sys.stderr, flush=True)
         encoder = model(cfg["model"]) if device == "cpu" else model(cfg["model"], device=device)
@@ -653,12 +659,15 @@ def build(full: bool = False, *, progress=False) -> dict:
                       cfg.get("checkpoint_windows", 128), resume=not full)
     threads = None
     if todo:
-        batches.progress = progress
-        with build_threads(device, cfg.get("cpu_threads")) as threads:
-            if progress:
-                detail = f", {threads} CPU threads" if threads else ""
-                print(f"  Preparing windows (batch {batch_size}{detail})", file=sys.stderr, flush=True)
-            fresh, _ = encode_texts(encoder, [d["text"] for d in todo], batch_size=batch_size, batches=batches)
+        if session is not None:
+            fresh, threads, batches.encoded, batches.tokens, batches.duplicates = session
+        else:
+            batches.progress = progress
+            with build_threads(device, cfg.get("cpu_threads")) as threads:
+                if progress:
+                    detail = f", {threads} CPU threads" if threads else ""
+                    print(f"  Preparing windows (batch {batch_size}{detail})", file=sys.stderr, flush=True)
+                fresh, _ = encode_texts(encoder, [d["text"] for d in todo], batch_size=batch_size, batches=batches)
         for d, vec in zip(todo, fresh):
             cached[d["hash"]] = np.asarray(vec, dtype="float32")
     if encoder_profile(cfg["model"]) != profile:
@@ -693,6 +702,8 @@ def build(full: bool = False, *, progress=False) -> dict:
             "by_type": dict(Counter(d["type"] for d in docs)), "commit": head_commit(), **state,
             "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "docs_sha": _sha(docs_bytes), "vectors_sha": _sha(vec_bytes), "index_sha": index_sha, "index_reused": reuse_index}
+    if session is not None:
+        meta["encoder_session"] = True
     if isinstance(docs, Corpus):
         meta.update(groups_reused=docs.reused, groups_regenerated=docs.regenerated)
         docs.save(meta["docs_sha"])
@@ -1008,6 +1019,8 @@ def seed_candidates(query: str, k: int = 10, expansions: list[str] | None = None
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
+    session = sub.add_parser("session", help="reuse one offline encoder across a local command and its children")
+    session.add_argument("command", nargs=argparse.REMAINDER, help="-- COMMAND [ARG ...]")
     b = sub.add_parser("build")
     b.add_argument("--full", action="store_true", help="re-embed every document (e.g. after changing the model)")
     s = sub.add_parser("search")
@@ -1022,6 +1035,12 @@ def main() -> int:
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if args.cmd == "session":
+        import embedding_session
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        if not command:
+            parser.error("session requires -- COMMAND [ARG ...]")
+        return embedding_session.launch(sys.modules[__name__], command)
     if args.cmd == "build":
         meta = build(full=args.full, progress=True)
         print(f"semantic index: {meta['documents']} docs ({meta['embedded_now']} embedded, {meta['reused']} reused, "
