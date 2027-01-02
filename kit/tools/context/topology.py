@@ -22,9 +22,10 @@ import topology_references as refs
 from retrieval import _stamp as source_stamp
 import topology_store as store
 import topology_cache
+import topology_ownership as ownership
 
 DB = "topology.sqlite3"
-FORMAT = 5
+FORMAT = 6
 # Bound the amount of neighborhood data decoded before using wider evidence.
 _REGION_LIMIT = 128
 _MAX_EXPANSIONS = 4
@@ -98,7 +99,7 @@ def inventory(root, cache, owners, previous):
     return files
 
 
-def _extract(root, cache, names, changed, stats, before=None, *, files=None, config=None):
+def _extract(root, cache, names, changed, stats, before=None, *, files=None, config=None, capture=None):
     from graphify.build import build_from_json
     from graphify.extract import extract
     out = _Progress()
@@ -106,7 +107,9 @@ def _extract(root, cache, names, changed, stats, before=None, *, files=None, con
     paths = [root / p for p in sorted(names)]
     reuse = None
     if files is not None:
-        extract, reuse = topology_cache.wrap(extract, root, cache, files, config, changed & names)
+        extract, reuse = topology_cache.wrap(
+            extract, root, cache, files, config, changed & names,
+            observe=capture.observe if capture is not None else None)
     context = {}
     if before:
         context = {n["id"]: n for n in before["nodes"] if n.get("source_file") not in names
@@ -118,8 +121,10 @@ def _extract(root, cache, names, changed, stats, before=None, *, files=None, con
         # from another extraction in this process, especially after a reversal.
         raw = Context().run(extract, paths, root=root, cache_root=cache, parallel=False,
                       refresh_paths=[root / p for p in changed & names],
-                      resolution_context_nodes=list(context.values()) or None,
+                      resolution_context_nodes=[n for n in context.values() if not n.get("external")] or None,
                       resolution_context_edges=context_edges or None)
+    if capture is not None:
+        capture.finish(raw, root)
     if context:
         # build_from_json drops a link when either endpoint is absent. Restore
         # only endpoints used by this selection, with the original identities.
@@ -233,7 +238,7 @@ def _reexports(edges, changed):
             and e["relation"] == "re_exports"}
 
 
-def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, full):
+def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, full, captured):
     """Return file-owned replacements. Widen on binding changes, never on text alone."""
     path = state / DB
     expected = old["generation"]
@@ -245,6 +250,7 @@ def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, fu
 
     # Try the small path with only incident endpoints. If the source
     # mentions a new outside definition the resolver needs wider context.
+    part = None
     if not membership:
         # Include every candidate, even a name previously seen only in a
         # comment. A token-set diff alone misses new calls to such names.
@@ -265,6 +271,8 @@ def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, fu
                 part = extract(active, changed, region)
                 nodes, edges, gaps = part
                 if (not gaps and not set(old["meta"]["gaps"]) & active
+                        and not captured.terms(ownership.STUB, active)
+                        and not idx.claims(ownership.STUB, paths=active)
                         and not any(not n.get("source_file") and not n.get("external") for n in nodes)
                         and not _reexports(edges, active)
                         and old_defs.keys() == _definitions(nodes, active).keys()
@@ -286,26 +294,88 @@ def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, fu
         return None
     # Revisit unchanged importers with the fresh module in the same batch.
     # Their ordinary parses remain reusable unless binding evidence moved.
-    selected = changed | forced | (_importers(before, changed) & names)
+    selected = changed | forced
+    importers = _importers(before, changed) & names
     if membership:
         # The provider qualifies file labels on basename collisions.
         stems = {Path(p).name.casefold() for p in membership}
         selected.update(p for p in names if Path(p).name.casefold() in stems)
     owners = {n["id"]: n.get("source_file") for n in before["nodes"]}
-    # A provider can assign file-dependent IDs to anonymous, non-external
-    # symbols. The previous graph cannot prove their owners or reproduce
-    # their identities from a partial extraction. Avoid a speculative pass.
-    anonymous = {n["id"] for n in before["nodes"] if not n.get("source_file") and not n.get("external")}
-    unsafe = set()
-    for edge in before["edges"]:
-        owner = owners[edge["source"]]
-        origin = edge.get("source_file")
-        if edge["target"] in anonymous or edge["source"] in anonymous or (owner and origin and owner != origin):
-            unsafe.update((owner, origin))
-    for _ in range(_MAX_EXPANSIONS):
-        if selected & unsafe:
-            stats["scope_fallback"] = "ambiguous provider ownership"
+    # Recover identities from the provider's per-file phase. A preflight
+    # pass warms only changed sources. It never publishes its partial graph.
+    probe = forced & names
+    if not probe:
+        captured.begin()
+        part = ([], [], set())
+    elif captured.rows.keys() != probe or not part:
+        part = extract(probe, forced)
+    needs_owners = bool(idx.claims(ownership.STUB, paths=selected)
+                        or captured.terms(ownership.STUB, selected))
+    if not needs_owners:
+        needs_owners = any((edge.get("source_file") in selected and
+                            (not owners[edge["target"]] or owners[edge["source"]] != edge.get("source_file")))
+                           for edge in before["edges"])
+    if needs_owners:
+        probe_nodes, probe_edges, gaps = part
+        captured.complete(probe)
+        if gaps:
+            raise ValueError("incomplete ownership inputs")
+        left = _definitions(before["nodes"], changed)
+        right = _definitions(probe_nodes, changed)
+        prior = {key[:3]: node for key, node in left.items()}
+        current = {key[:3]: node for key, node in right.items()}
+        symbols = refs.symbols([prior[k] for k in prior.keys() - current.keys()] +
+                               [current[k] for k in current.keys() - prior.keys()])
+        symbols.update(refs.path_symbols(membership))
+        # A direct alias may change while its declaration stays put.
+        # Compare per source so an unrelated addition cannot mask it.
+        shifted = {k[2] for k in prior.keys() ^ current.keys()}
+        stable_exports = (changed & names) - shifted
+        if stable_exports:
+            selected |= _importers(before, stable_exports) & names
+        moved = {key[0] for key in prior.keys() - current.keys()}
+        for e in before["edges"]:
+            if e["target"] in moved:
+                selected.add(owners[e["source"]] or e.get("source_file"))
+        selected.discard(None)
+        exports = _reexports(before["edges"], changed) | _reexports(probe_edges, changed)
+        if exports:
+            selected |= store.affected(before, exports) & names
+        support, candidates = ownership.plan(root, idx, captured, changed, selected, names, before, owners, symbols)
+        active = selected & names
+        batch = active | support
+        if batch >= names:
+            stats["scope_fallback"] = "ownership spans live inventory"
             return None
+        if not active:
+            captured.begin()
+            return selected, ([], [], set())
+        # Replaced stubs cannot serve as context for their own removal.
+        owned = idx.claims(ownership.CONTRIBUTOR, paths=selected)
+        prior_claims = idx.claims(ownership.CONTRIBUTOR, terms=owned)
+        retired = {k for k in owned if prior_claims[k] <= selected}
+        view = dict(before, nodes=[n for n in before["nodes"] if n["id"] not in retired])
+        nodes, edges, gaps = extract(batch, forced, view)
+        captured.complete(batch)
+        ownership.qualify_labels(before, nodes, batch, names)
+        selected -= candidates - ownership.bound_callers(candidates, changed, before, nodes, edges, symbols)
+        active = selected & names
+        stats["support_files"] = len(batch - active)
+        # The provider projects mutual relationships onto a single pair.
+        # A newly visible reverse leg owned by a read-only dependency
+        # cannot be committed as an edit to the original caller alone.
+        prior_pairs = {(e["source"], e["target"]) for e in before["edges"]
+                       if e.get("source_file") in selected}
+        if any((e["target"], e["source"]) in prior_pairs
+               and e.get("source_file") not in selected for e in edges):
+            raise ValueError("reciprocal edge changed ownership")
+        if gaps & active:
+            raise ValueError("incomplete ownership inputs")
+        stats["ownership_scoped"] = True
+        return selected, (nodes, edges, gaps & active)
+
+    selected |= importers
+    for _ in range(_MAX_EXPANSIONS):
         active = selected & names
         if len(active) >= len(names):
             stats["wide_scope"] = True
@@ -422,10 +492,13 @@ def _run(root, state, clean, owners, evidence, verify, materialize):
         return inventory(root, state, owners, files) == files and (verify is None or verify())
 
     refreshed = set()
+    captured = ownership.Capture()
+    contributors = None
 
     def extract(selected, forced, before=None):
+        captured.begin()
         result = _extract(root, state, selected, forced - refreshed, stats, before,
-                          files=None if clean else files, config=config)
+                          files=None if clean else files, config=config, capture=None if clean else captured)
         refreshed.update(selected & forced)
         return result
 
@@ -451,8 +524,14 @@ def _run(root, state, clean, owners, evidence, verify, materialize):
     invalidate = set(changed)
     if idx:
         try:
-            patch = _delta(root, state, prev, idx, names, changed, stats, extract, invalidate, full)
+            patch = _delta(root, state, prev, idx, names, changed, stats, extract, invalidate, full, captured)
+            if patch and patch[0]:
+                selected = patch[0]
+                if not (selected & names) <= captured.rows.keys():
+                    raise ValueError("incomplete pre-merge ownership capture")
+                _, contributors = ownership.overlay(idx, captured, selected, ownership.CONTRIBUTOR)
         except ValueError as exc:
+            patch = None
             invalidate = names
             stats["scope_fallback"] = str(exc)
     elif not reset:
@@ -478,7 +557,8 @@ def _run(root, state, clean, owners, evidence, verify, materialize):
     start = time.monotonic()
     if patch:
         try:
-            published = store.patch(path, snapshot, selected, expected=expected, verify=stable)
+            published = store.patch(path, snapshot, selected, expected=expected, verify=stable,
+                                    ownership=contributors)
         except ValueError as exc:
             if "inputs changed" in str(exc) or "generation changed" in str(exc):
                 raise
@@ -496,15 +576,14 @@ def _run(root, state, clean, owners, evidence, verify, materialize):
     stats["publish_s"] = round(time.monotonic()-start, 4)
     start = time.monotonic()
     postings = selected if patch else None
-    if not patch and context and idx:
-        # Full resolution may rebind other definitions, but an unchanged
-        # file with identical definitions retains its lexical postings.
-        prior = _definitions(context["nodes"], previous)
-        current = _definitions(nodes, files)
-        postings = changed | {key[2] for key in prior.keys() ^ current.keys()}
+    # An unchanged definition may gain a shared identity when resolution
+    # widens. A full result must also republish its complete ownership index.
     stats["indexed"] = refs.publish(root, state, published["generation"], files, nodes,
-                                   previous=idx, changed=postings)
+                                   previous=idx, changed=postings, claims=captured.rows)
+    stats["ownership_files"] = len(captured.rows)
     stats["index_s"] = round(time.monotonic()-start, 4)
+    if not patch:
+        stats.pop("ownership_scoped", None)
     stats["delta"] = bool(patch)
     stats["repository_resolution"] = any(p["requested"] == len(names) for p in stats["passes"])
     if prev and changed:

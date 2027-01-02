@@ -448,15 +448,56 @@ def _replace(db, header, table, prior, rows):
     return stamps
 
 
-def patch(path: Path, snapshot: dict, paths, *, expected, verify):
+def _origin_edges(edges, prior, outgoing, before, after, paths):
+    """Allow the provider to emit a link from a foreign node on behalf of its target."""
+    def local(edge, owners):
+        source = owners.get(edge["source"])
+        origin = edge.get("source_file")
+        if source and origin and source != origin and not {source, origin} <= paths:
+            if origin != owners.get(edge["target"]):
+                raise ValueError("mixed topology edge ownership")
+            return origin in paths
+        return True
+
+    # Some providers project both directions onto a single pair. A delta
+    # cannot choose a different winner over a retained foreign relationship.
+    prior = {i: row for i, row in prior.items() if local(row[1], before)}
+    retained = defaultdict(list)
+    for i, (_, edge, _) in edges.items():
+        if i not in prior:
+            retained[frozenset((edge["source"], edge["target"]))].append(edge)
+    result = []
+    for edge in outgoing:
+        pair = frozenset((edge["source"], edge["target"]))
+        if not local(edge, after):
+            if edge not in retained.get(pair, ()):
+                raise ValueError("changed foreign topology edge")
+            # Context can repeat a retained multiedge, but cannot silently
+            # increase its multiplicity. Keep the pair reserved even at zero.
+            retained[pair].remove(edge)
+            continue
+        if pair in retained:
+            raise ValueError("conflicting foreign topology edge")
+        result.append(edge)
+    return prior, result
+
+
+def patch(path: Path, snapshot: dict, paths, *, expected, verify, ownership=None):
     """Atomically replace file-owned facts. Ambiguous deltas need wider extraction.
 
     The caller holds the refresh lock and supplies a generation bound to the
     prior database digest. Context rows are read-only. Never turn a partial
     provider result into a tombstone for a different caller's relationships.
+    When supplied, ownership maps affected sourceless IDs to their complete
+    surviving contributor sets. Some such IDs have no incident edges at all.
     """
     paths = set(paths)
     files = snapshot["files"]
+    contributors = ownership or {}
+    if any(not isinstance(key, str) or not key or not isinstance(group, (set, frozenset))
+           or not group <= files.keys() for key, group in contributors.items()):
+        raise ValueError("invalid topology contributors")
+    active = {key for key, group in contributors.items() if group}
     with closing(_open(_local(path), "rw")) as db, db:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("BEGIN IMMEDIATE")
@@ -481,18 +522,34 @@ def patch(path: Path, snapshot: dict, paths, *, expected, verify):
                        if row[1]["source"] in prior_ids or row[1].get("source_file") in paths}
         outgoing = [e for e in snapshot["edges"] if e.get("source") in ids or e.get("source_file") in paths]
         endpoints = {e.get(k) for e in outgoing for k in ("source", "target")}
-        external = {key: row for _, (key, row, _) in _rows(db, "nodes", "key", endpoints - ids)}
+        # Include prior isolated stubs, which an incident-edge lookup misses.
+        external = {}
+        for i, row in _rows(db, "nodes", "key", (endpoints | contributors.keys()) - ids):
+            key, n, _ = row
+            external[key] = n
+            if key in contributors and not n.get("source_file"):
+                neighbors[i] = row
         # A new external endpoint needs its own provider fact. Existing context
         # identities are read-only even if the new provider result uses the
         # same id for a stub and a formerly source-owned node.
         added = []
         demoted = set()
+        rebound = set()
         for n in snapshot["nodes"]:
             key = n.get("id")
-            if key not in endpoints or n.get("source_file"):
+            if (key not in endpoints and key not in active) or n.get("source_file"):
                 continue
-            if key in prior_ids - ids and n.get("external"):
+            if key in prior_ids - ids and (n.get("external") or key in active):
                 demoted.add(key)
+                added.append(n)
+                continue
+            if (key in contributors and key in external and not external[key].get("source_file")
+                    and bool(external[key].get("external")) != bool(n.get("external"))
+                    and contributors[key] <= paths and bool(contributors[key]) != bool(n.get("external"))):
+                # The provider can replace a minted import endpoint with a
+                # real declaration under the same ID, or undo that change.
+                # All incident records must be replaced in this transaction.
+                rebound.add(key)
                 added.append(n)
                 continue
             if key in ids or (key in external and external[key] != n):
@@ -502,25 +559,31 @@ def patch(path: Path, snapshot: dict, paths, *, expected, verify):
         _validate(dict(nodes=added, edges=[], meta=snapshot["meta"]))
         owners = {k: n.get("source_file") for k, n in external.items()}
         owners.update((n["id"], n.get("source_file")) for n in nodes + added)
-        # Atomic stub transitions require a complete set of prior callers.
-        transitions = demoted | {row[0] for row in promoted.values()}
-        for field in ("target", "source"):
-            if any(i not in prior_edges for i, _ in _rows(db, "edges", field, transitions)):
-                raise ValueError("unrefreshed caller of a changed stub")
-        owned.update(promoted)
+        if any(key not in owners or owners[key] for key in active):
+            raise ValueError("missing or conflicting topology contributor fact")
         removed = prior_ids - ids - demoted
         if (endpoints - owners.keys() or endpoints & removed
                 or any(not e.get("relation") for e in outgoing)):
             raise ValueError("incomplete topology edge")
         prior_owners = {key: n.get("source_file") for key, n, _ in (*owned.values(), *neighbors.values())}
-        moved = {n["id"] for n in nodes if n["id"] in prior_ids and prior_owners[n["id"]] != n["source_file"]}
-        displaced = removed | moved
-        if any(e["target"] in displaced for i, (_, e, _) in edges.items() if i not in prior_edges):
-            raise ValueError("unrefreshed caller of a moved or deleted topology node")
-        if (any(owners[e["source"]] and owners[e["source"]] not in paths for e in outgoing)
+        if ownership is not None:
+            prior_edges, outgoing = _origin_edges(edges, prior_edges, outgoing, prior_owners, owners, paths)
+        elif (any(owners[e["source"]] and owners[e["source"]] not in paths for e in outgoing)
                 or any(prior_owners[e["source"]] and prior_owners[e["source"]] not in paths
                        for _, e, _ in prior_edges.values())):
             raise ValueError("mixed topology edge ownership")
+        # Atomic stub transitions require a complete set of prior callers.
+        owned.update({i: row for i, row in neighbors.items() if row[0] in rebound})
+        transitions = demoted | rebound | {row[0] for row in promoted.values()}
+        for field in ("target", "source"):
+            if any(i not in prior_edges for i, _ in _rows(db, "edges", field, transitions)):
+                raise ValueError("unrefreshed caller of a changed stub")
+        owned.update(promoted)
+        moved = {n["id"] for n in nodes if n["id"] in prior_ids and prior_owners[n["id"]] != n["source_file"]}
+        displaced = removed | moved
+        if any(e["target"] in displaced or e["source"] in displaced
+               for i, (_, e, _) in edges.items() if i not in prior_edges):
+            raise ValueError("unrefreshed caller of a moved or deleted topology node")
 
         _replace(db, header, "files", prior_files, files)
         edge_ids = _replace(db, header, "edges", prior_edges, outgoing)
@@ -529,7 +592,7 @@ def patch(path: Path, snapshot: dict, paths, *, expected, verify):
         _provenance(header, edge_ids, outgoing, owners)
 
         # Only stubs which actually lost their last reference may disappear.
-        stubs = {key for key, n, _ in neighbors.values() if not n.get("source_file")}
+        stubs = {key for key, n, _ in neighbors.values() if not n.get("source_file")} - active
         for field in ("target", "source"):
             stubs -= {e[field] for _, (_, e, _) in _rows(db, "edges", field, stubs)}
         owned.update({i: row for i, row in neighbors.items() if row[0] in stubs})

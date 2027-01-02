@@ -22,7 +22,7 @@ from graph_state import digest
 import topology_store as store
 
 DB = "references.sqlite3"
-_VERSION = 1
+_VERSION = 4
 _WORD = re.compile(rb"[A-Za-z_\x80-\xff][A-Za-z_0-9\x80-\xff]*")
 _ERRORS = (OSError, sqlite3.Error, ValueError, RuntimeError, TypeError, KeyError)
 
@@ -113,6 +113,26 @@ class Index:
             raise ValueError("reference index unavailable") from exc
         return matches
 
+    def claims(self, kind, *, paths=None, terms=None):
+        """Exact provider identities must never go through lexical normalization."""
+        reverse = paths is None
+        values = tuple(terms if reverse else paths)
+        column = "term" if reverse else "path"
+        result = defaultdict(set)
+        try:
+            with closing(store._open(store._local(self.path), "ro")) as db:
+                db.execute("BEGIN")
+                _check(db, self.generation)
+                for i in range(0, len(values), 400):
+                    batch = values[i:i+400]
+                    sql = ("SELECT term,path FROM postings JOIN files ON files.id=postings.file "
+                           f"WHERE kind=? AND {column} IN ({','.join('?' * len(batch))})")
+                    for term, path in db.execute(sql, (kind, *batch)):
+                        result[term].add(path)
+        except _ERRORS as exc:
+            raise ValueError("ownership index unavailable") from exc
+        return result
+
     def names(self, paths):
         return self._lookup(paths, True, True)
 
@@ -153,7 +173,7 @@ def _create(db):
                   PRIMARY KEY(file,kind,term)) WITHOUT ROWID""")
 
 
-def _update(db, root, files, nodes, selected):
+def _update(db, root, files, nodes, selected, claims):
     definitions = defaultdict(set)
     for node in nodes:
         name = node.get("source_file")
@@ -173,11 +193,12 @@ def _update(db, root, files, nodes, selected):
             raise ValueError("source changed while indexing references")
         key = db.execute("INSERT INTO files(path) VALUES(?)", (name,)).lastrowid
         labels = definitions[name] | path_symbols([name])
-        for kind, terms in enumerate((tokens(data), labels)):
+        extra = () if claims is None else claims[name]
+        for kind, terms in enumerate((tokens(data), labels, *extra)):
             db.executemany("INSERT INTO postings VALUES(?,?,?)", ((key, kind, t) for t in sorted(terms)))
 
 
-def publish(root, state, generation, files, nodes, *, previous=None, changed=None):
+def publish(root, state, generation, files, nodes, *, previous=None, changed=None, claims=None):
     """Publish after graph commit under the same writer lock.
 
     A patch supplies every replaced/deleted path and all new nodes for those
@@ -204,7 +225,7 @@ def publish(root, state, generation, files, nodes, *, previous=None, changed=Non
                 _create(db)
             else:
                 _check(db, previous.generation)
-            _update(db, root, files, nodes, set(files if temp else changed))
+            _update(db, root, files, nodes, set(files if temp else changed), claims)
             if temp:
                 # A leading kind column can turn a lookup for even five paths
                 # into a scan of every occurrence in that category.

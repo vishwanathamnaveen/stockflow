@@ -19,6 +19,12 @@ def run(work):
     root = work / "Team space Ω"
     state = work / "state"
     files = fixture(root)
+    # Keep the existing five cases and add a shared unresolved name.
+    # The untouched holder must change identity on both edit and reversal.
+    for path, body in (("Ledger.swift", "class Ledger {}"),
+                       ("Report.swift", "class Report { func read() -> Horizon { fatalError() } }")):
+        (root / path).write_text(body + "\n", encoding="utf-8")
+        files = [*files, path]
     original = {k: (root / k).read_bytes() for k in files}
     rows = []
 
@@ -34,6 +40,7 @@ def run(work):
         stats = result["metrics"]
         row = dict(case=label, mode=stats["mode"], changed=stats["changed"],
                    requested=sum(p["requested"] for p in stats["passes"]),
+                   support=stats.get("support_files", 0), ownership=stats.get("ownership_scoped", False),
                    delta=stats.get("delta", False),
                    nodes=stats["nodes"], edges=stats["edges"], gaps=stats["gaps"],
                    incremental_s=stats["seconds"], clean_s=oracle["metrics"]["seconds"],
@@ -49,6 +56,7 @@ def run(work):
     if check("unchanged")["mode"] != "reuse":
         raise AssertionError("unchanged analysis must reuse its generation")
     cases = {
+        "shared-name": {"Ledger.swift": b"class Ledger { func read() -> Horizon { fatalError() } }\n"},
         "same-size": {"pricing.py": original["pricing.py"].replace(b"+ 1", b"+ 3"),
                       "other/unit_0.py": original["other/unit_0.py"].replace(b"return 0", b"return 2")},
         "new-caller": {"billing.py": original["billing.py"].replace(b"gross(x)", b"unrelated_4()")},
@@ -78,7 +86,12 @@ def run(work):
             (root / name).unlink(missing_ok=True)
         for name in edits.keys() & original.keys():
             (root / name).write_bytes(original[name])
-        check(case + "-reverse")
+        undo = check(case + "-reverse")
+        if case == "shared-name":
+            for step in (row, undo):
+                if (not step["ownership"] or not step["delta"] or not 1 <= step["parsed"] <= 2
+                        or step["requested"] >= len(files)):
+                    raise AssertionError("shared-name changes must rebind the unchanged holder locally")
     return dict(platform=platform.system(), arch=platform.machine(), checks=len(rows),
                 stories=len(cases), files=len(files), parity=True)
 

@@ -72,7 +72,7 @@ def test_ambiguous_use_becomes_unique_and_ambiguous_again(project):
     assert _facts(topology.refresh(root, state)) == _facts(before)
 
 
-def test_unowned_provider_symbols_widen_without_reparsing_unrelated_inputs(project):
+def test_unowned_provider_symbols_preserve_scope_without_reparsing_unrelated_inputs(project):
     root, state = project
     source = root / "Report.java"
     original = "import example.Account;\nclass Report { public Account find() { return new Account(); }}\n"
@@ -82,9 +82,9 @@ def test_unowned_provider_symbols_widen_without_reparsing_unrelated_inputs(proje
     source.write_text(original.replace("find()", "lookup()"), encoding="utf-8")
     result = topology.refresh(root, state)
     stats = result["metrics"]
-    assert stats["repository_resolution"]
+    assert stats["ownership_scoped"] and not stats["repository_resolution"]
     assert sum(p["parsed"] for p in stats["passes"]) == 1
-    assert stats["passes"][-1]["facts_reused"] == 1
+    assert all(row["requested"] == 1 for row in stats["passes"])
     assert _facts(result) == _facts(topology.refresh(root, state, clean=True))
 
 

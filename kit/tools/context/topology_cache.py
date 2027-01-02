@@ -1,7 +1,7 @@
 """Checkout-local, pre-resolution facts for inputs skipped by the provider cache.
 
-Only the provider's sequential extraction phase is adapted. The normal first
-cache lookup, symbol resolution, warnings and failure reporting still run. The
+Only the provider's per-file phase is adapted. The normal first cache
+lookup, symbol resolution, warnings and failure reporting still run. The
 caller must force changed sources and affected importers, including shadows
 and previously unresolved imports. A clean comparison never uses this cache.
 """
@@ -102,8 +102,13 @@ def _save(db, name, policy, files, payload):
     db.execute("INSERT OR REPLACE INTO facts VALUES(?,?,?)", (name, data, stamp))
 
 
-def wrap(extract, root, state, files, config, forced):
-    """Return a scoped extractor and counters. Unknown provider APIs run unmodified."""
+def wrap(extract, root, state, files, config, forced, *, observe=None):
+    """Return a scoped extractor and counters. Unknown provider APIs run unmodified.
+
+    For sequential calls observe(name, row) sees each per-file result before
+    the resolver can merge or rewrite it. Extract the needed values immediately.
+    Rows belong to the provider and may be mutated after the callback returns.
+    """
     stats = dict(facts_reused=0, failures_reused=0)
     namespace = getattr(extract, "__globals__", {})
     phase = namespace.get("_extract_sequential")
@@ -186,7 +191,53 @@ def wrap(extract, root, state, files, config, forced):
             if pending:
                 phase(pending, results, anchor, total, cache_location)
 
-    return _bind(extract, _extract_sequential=cached), stats
+    if observe is None:
+        return _bind(extract, _extract_sequential=cached), stats
+
+    lookup = namespace.get("load_cached")
+    choose = namespace.get("_get_extractor")
+    if not callable(lookup) or not callable(choose):
+        stats["cache_fallback"] = "unsupported provider"
+        return extract, stats
+
+    def observing(*args, **kwargs):
+        # A parallel pool doesn't expose every result at this boundary.
+        # Leave it entirely alone so incomplete ownership cannot be trusted.
+        if kwargs.get("parallel", True) or kwargs.get("root") != root:
+            stats["cache_fallback"] = "unsupported capture mode"
+            return extract(*args, **kwargs)
+        seen = set()
+
+        def record(path, row):
+            if row is not None and path not in seen:
+                seen.add(path)
+                observe(path.relative_to(root).as_posix(), row)
+
+        def native(path, *args, **kwargs):
+            row = lookup(path, *args, **kwargs)
+            record(path, row)
+            return row
+
+        def select(path, *args, **kwargs):
+            parser = choose(path, *args, **kwargs)
+            # The provider assigns an empty slot without calling either
+            # cache for these paths. Later checks may repeat the lookup.
+            if parser is None:
+                record(path, {"nodes": [], "edges": []})
+            return parser
+
+        def sequential(work, results, anchor, total, cache_location=None):
+            cached(work, results, anchor, total, cache_location)
+            # Outside cache error handling so an observer exception never
+            # masquerades as a recoverable cache miss or repeats parsing.
+            for i, path in work:
+                record(path, results[i])
+
+        provider = _bind(extract, load_cached=native, _get_extractor=select,
+                         _extract_sequential=sequential)
+        return provider(*args, **kwargs)
+
+    return observing, stats
 
 
 def adjust(counts, stats):

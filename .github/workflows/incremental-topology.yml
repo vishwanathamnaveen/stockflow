@@ -40,7 +40,7 @@ jobs:
       - name: Install the RC4 graph provider
         run: |
           python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt "graphifyy[sql]" faiss-cpu pypdf openpyxl Jinja2
-      - name: Compare five generated edits and reversals with uncached full extraction
+      - name: Compare generated edits and shared symbol ownership with uncached full extraction
         run: python audit/topology_scenarios.py
       - name: Load the pinned Torch runtime before FAISS on Apple silicon
         if: runner.os == 'macOS'
@@ -60,7 +60,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
-      TOPOLOGY_BASE: e5e9af1dca182e1fba3ba7d30d1d0b73c4b1b25c
+      TOPOLOGY_BASE: 1ed2e68fa8d4855a93583cc498ce4e564b3fc706
       PYTHONUTF8: '1'
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
     steps:
