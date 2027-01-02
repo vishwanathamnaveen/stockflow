@@ -1036,6 +1036,52 @@ source inventory, and preserve protected labels. Do not override a native
 shrink check. The repaired round trip restored 47 nodes and 64 links.
 For rollout, repeat the forward and reverse tests with your project rules.
 
+15.2.1 Experimental branch only, incremental topology
+
+Use codex/incremental-topology-win-mac in a disposable checkout. The kit
+version alone cannot distinguish this experiment from RC4. See the exact
+tested revision and timings in audit/INCREMENTAL-TOPOLOGY.md. No change to
+the default refresh command or production rollout is required.
+
+At 0c8e15b, five paired real BGE runs on 500 generated files with two
+changes gave these median seconds for RC4, local edit and local edit plus
+later sync. Windows measured 13.64, 13.73 and 20.19. macOS measured 9.97,
+10.62 and 15.45. No default rollout is recommended. All ten local private
+graph comparisons matched on the initial five-story replay. See the audit
+for timestamp handling, parser gaps and the separate final checks.
+
+In the installed application with the usual toolchain and model ready,
+run a normal build and initialize the local index once before editing.
+
+  python tools/context/refresh.py --stale
+  python tools/context/refresh.py --stale --incremental-topology
+  python tools/context/refresh.py --check --analysis --incremental-topology
+
+For separate services, repeat the last two commands after each small edit.
+A second unchanged run should say "No refresh needed". Check the printed
+coverage gaps, affected targets and any pending overall graph. Inspect the
+refreshed.topology metrics in var/context/snapshot.json after an edit.
+Bootstrap alone preserves matching suite evidence. Keep var/context local.
+
+Check a stable two-file edit, a new caller, a new definition, a delete and
+a case-only rename. Reverse each and compare with a clean reference. A
+stable edit can use scoped extraction. Changed names or file membership
+can require resolving across all files. Counting only edited files hides
+this cost. Missing parser coverage must stay visible.
+
+While reports are pending, the normal --check --analysis must return 2.
+Use the ordinary commands below before cross-service conclusions, exports,
+handoff, review or execution. Include this cost in timing comparisons.
+
+  python tools/context/refresh.py --stale
+  python tools/context/refresh.py --check --analysis
+
+On failure or interruption, let the writer finish or use the existing
+lock recovery procedure and run the ordinary commands above. Never delete
+a live lock or the pending marker. Shared-root repositories use the normal
+path. Use --stale --tests and --check --strict for release verification.
+Any outstanding owner, coverage or approval requirements still apply.
+
 15.3 Planning, review and approval
 
 Use one clean worktree and private artifact directory per task. Initialize
