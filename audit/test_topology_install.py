@@ -212,6 +212,11 @@ def _exercise(pairs=0, *, scale=False, release=None, previous_local=False):
                     sync_key = "catch_up_ms" if candidate else mode + "_catch_up_ms"
                     output, row[sync_key] = timed(*regular)
                     assert "graphify_all.py" in output, output
+                    if candidate:
+                        assert "Aggregate: verified local topology" in output, output
+                        assert "START overall (extract)" not in output, output
+                        assert "no extraction" in output and "overall" in output
+                        assert generation()[0] == saved[0]
                     row[mode + "_plus_catch_up_ms"] = round(row[mode + "_edit_ms"] + row[sync_key], 2)
                 run(*check)
                 assert not pending.exists()

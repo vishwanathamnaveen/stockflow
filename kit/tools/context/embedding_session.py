@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from embedding_batches import Batches, build_threads
+from embedding_batches import Batches, build_threads, cpu_budget
 from semantic_corpus import fingerprint
 
 CAPABILITY = "BROWNFIELD_ENCODER_SESSION"
@@ -59,7 +59,7 @@ def _encode(si, model, encoder, identity, request, scratch):
         raise ValueError("invalid batch")
     if request["identity"] != identity or _key(model, si.encoder_profile(model), si.EMBED_VERSION) != identity:
         raise ValueError("encoder identity changed")
-    batches = _SmallBatch(scratch, identity, request["windows"], resume=False)
+    batches = _SmallBatch(scratch, identity, request["windows"], resume=False, token_budget=cpu_budget(request))
     with build_threads("cpu", request["threads"]) as threads:
         vectors, _ = si.encode_texts(encoder, texts, batch_size=batch_size, batches=batches)
     if _key(model, si.encoder_profile(model), si.EMBED_VERSION) != identity:
@@ -161,7 +161,8 @@ def request(cfg, profile, version, todo, batch_size):
             return None
         data = _message(dict(identity=_key(cfg["model"], profile, version),
                              texts=[row["text"] for row in todo], batch=batch_size,
-                             threads=cfg.get("cpu_threads"), windows=cfg.get("checkpoint_windows", 128)))
+                             threads=cfg.get("cpu_threads"), windows=cfg.get("checkpoint_windows", 128),
+                             cpu_batch_tokens=cpu_budget(cfg)))
         with retrieval_metrics.measure("embedding") as stats:
             with Client(_address(name), authkey=bytes.fromhex(secret)) as conn:
                 conn.send_bytes(data)

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 from xml.etree import ElementTree
 
 KIT = Path(__file__).resolve().parents[2]
@@ -109,10 +110,17 @@ def graphs(work):
                 continue
         run(app, *check, "--incremental-topology")
         noop = run(app, *edit)
-        sync = run(app, *refresh, "--stale")
+        started = time.monotonic()
+        completion = subprocess.run([*refresh, "--stale"], cwd=app, check=True, stdout=subprocess.PIPE,
+                                    text=True, encoding="utf-8", errors="replace")
+        sync = round(time.monotonic() - started, 3)
+        print(completion.stdout, flush=True)
+        reused = "Aggregate: verified local topology" in completion.stdout
+        if fallback or not reused:
+            mismatches.append(name + " (unexpected extraction)")
         run(app, *check)
         print("REPLAY_RESULT", json.dumps(dict(case=name, edit_s=seconds, noop_s=noop, sync_s=sync,
-              recovery_s=recovery, fallback=fallback, passes=metrics["passes"],
+              recovery_s=recovery, fallback=fallback, sync_reused=reused, passes=metrics["passes"],
               mode=metrics["mode"], gaps=metrics["gaps"],
               broad=metrics.get("repository_resolution"), semantic=snapshot["semantic_index"])), flush=True)
         # A mismatch on one story must fail this job without suppressing
@@ -123,6 +131,27 @@ def graphs(work):
             mismatches.append(name)
     if mismatches:
         raise SystemExit("Topology comparison failed for " + ", ".join(mismatches))
+
+
+def published(name):
+    """Compare the actual shared artifact to a separate native build, outside refresh timing."""
+    from qualify_topology import facts, compare
+    import graph_state
+    exe = shutil.which("graphify")
+    def load(folder):
+        data = json.loads((folder / "graph.json").read_bytes())
+        rows = json.loads((folder / "manifest.json").read_bytes())
+        return facts(dict(files=rows, nodes=data["nodes"], edges=data["links"]))
+    with tempfile.TemporaryDirectory(prefix="native-check-") as work:
+        excludes = [v for pattern in graph_state.DOC_EXCLUDES for v in ("--exclude", pattern)]
+        run(Path.cwd(), exe, "extract", ".", "--out", work, "--code-only", *excludes)
+        stage = Path(work) / "graphify-out"
+        run(Path.cwd(), exe, "cluster-only", ".", "--no-label", "--graph", str(stage / "graph.json"))
+        left = load(stage)
+    right = load(Path("graphify-out"))
+    print("REPLAY_PUBLISHED", json.dumps(dict(case=name, counts=compare(left, right),
+          exact=left == right)), flush=True)
+    return left == right
 
 
 def inspect(mode):
@@ -151,7 +180,8 @@ def inspect(mode):
                               source_files=len({row[3] for row in diff}))
     print("REPLAY_PARITY", json.dumps(dict(case=sys.argv[2], counts=compare(left, right),
           same_gaps=same_gaps, link_differences=details)), flush=True)
-    if left != right or not same_gaps:
+    exported = published(sys.argv[2])
+    if not exported or left != right or not same_gaps:
         raise SystemExit("Incremental output differs from a clean graph")
 
 

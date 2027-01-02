@@ -635,12 +635,13 @@ def build(full: bool = False, *, progress=False) -> dict:
         raise SystemExit("semantic index: nothing to index (no services, code graphs or documents found). Check that "
                          "config/services.yaml lists the app's services with their real paths, then rerun refresh.py; "
                          "for an unusual layout run /setup-context (docs/LAYOUT-RECIPES.md)")
-    from embedding_batches import Batches, build_threads
+    from embedding_batches import Batches, build_threads, cpu_budget
     todo = [] if reuse_index else list({d["hash"]: d for d in docs if d["hash"] not in cached}.values())
     batch_size = cfg.get("batch_size", 32)
     if type(batch_size) != int or not 1 <= batch_size <= 1024:
         raise ValueError("semantic.batch_size must be between 1 and 1024")
     device = cfg.get("build_device", "cpu")
+    token_budget = cpu_budget(cfg) if device == "cpu" else 0
     if not reuse_index:
         faiss = load_faiss()
         import numpy as np
@@ -656,7 +657,7 @@ def build(full: bool = False, *, progress=False) -> dict:
         encoder = model(cfg["model"]) if device == "cpu" else model(cfg["model"], device=device)
     profile = checked_profile(cfg["model"], profile, reused=reuse_index or bool(cached))
     batches = Batches(INDEX_DIR, [cfg["model"], profile, EMBED_VERSION, device, batch_size],
-                      cfg.get("checkpoint_windows", 128), resume=not full)
+                      cfg.get("checkpoint_windows", 128), resume=not full, token_budget=token_budget)
     threads = None
     if todo:
         if session is not None:
@@ -698,12 +699,17 @@ def build(full: bool = False, *, progress=False) -> dict:
             "embed_version": EMBED_VERSION, "dim": dimension, "documents": len(docs),
             "embedded_now": len(todo), "windows_encoded": batches.encoded, "windows_resumed": batches.resumed,
             "duplicate_windows": batches.duplicates, "reused": len(docs) - len(todo), "build_device": device,
+            "cpu_batch_tokens": token_budget,
             "cpu_threads": threads, "removed": len(old_ids - {d["id"] for d in docs}),
             "by_type": dict(Counter(d["type"] for d in docs)), "commit": head_commit(), **state,
             "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "docs_sha": _sha(docs_bytes), "vectors_sha": _sha(vec_bytes), "index_sha": index_sha, "index_reused": reuse_index}
     if session is not None:
         meta["encoder_session"] = True
+    elif batches.forwards:
+        # Estimated padded positions, distinct from actual input token receipts.
+        meta["cpu_batches"] = dict(calls=batches.forwards, padded_tokens=batches.padded_tokens,
+                                   peak_tokens=batches.peak_tokens)
     if isinstance(docs, Corpus):
         meta.update(groups_reused=docs.reused, groups_regenerated=docs.regenerated)
         docs.save(meta["docs_sha"])

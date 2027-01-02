@@ -25,7 +25,8 @@ import topology_cache
 import topology_ownership as ownership
 
 DB = "topology.sqlite3"
-FORMAT = 6
+# Older generations can contain links selected using mixed path anchors.
+FORMAT = 7
 # Bound the amount of neighborhood data decoded before using wider evidence.
 _REGION_LIMIT = 128
 _MAX_EXPANSIONS = 4
@@ -99,6 +100,19 @@ def inventory(root, cache, owners, previous):
     return files
 
 
+def _provider_identities(root):
+    """Use the same absolute checkout anchor for fresh and retained resolver inputs."""
+    @cache
+    def identity(raw):
+        if not raw:
+            return None
+        path = root / raw
+        if not path.is_relative_to(root) or ".." in path.parts:
+            raise ValueError("non-local provider identity")
+        return path.as_posix()
+    return identity
+
+
 def _extract(root, cache, names, changed, stats, before=None, *, files=None, config=None, capture=None):
     from graphify.build import build_from_json
     from graphify.extract import extract
@@ -114,14 +128,22 @@ def _extract(root, cache, names, changed, stats, before=None, *, files=None, con
     if before:
         context = {n["id"]: n for n in before["nodes"] if n.get("source_file") not in names
                    and (not n.get("source_file") or files is None or n["source_file"] in files)}
-    context_edges = [e for e in before["edges"] if e["source"] in context and
+    # Path proximity is resolved before Graphify relativizes the fresh rows.
+    # Give the resolver anchored copies only. The stored rows and any endpoints
+    # restored below must retain their checkout-relative paths and identities.
+    identity = _provider_identities(root)
+
+    def anchored(row):
+        return dict(row, source_file=identity(row["source_file"])) if row.get("source_file") else row
+
+    context_edges = [anchored(e) for e in before["edges"] if e["source"] in context and
                      e["target"] in context and e.get("source_file") not in names] if context else []
     with redirect_stdout(out):
         # A generation must not inherit Graphify's last pre-read source buffer
         # from another extraction in this process, especially after a reversal.
         raw = Context().run(extract, paths, root=root, cache_root=cache, parallel=False,
                       refresh_paths=[root / p for p in changed & names],
-                      resolution_context_nodes=[n for n in context.values() if not n.get("external")] or None,
+                      resolution_context_nodes=[anchored(n) for n in context.values() if not n.get("external")] or None,
                       resolution_context_edges=context_edges or None)
     if capture is not None:
         capture.finish(raw, root)
@@ -138,35 +160,25 @@ def _extract(root, cache, names, changed, stats, before=None, *, files=None, con
     counts["extraction_s"] = round(time.monotonic() - start, 4)
     start = time.monotonic()
     graph = build_from_json(raw, root=root)
-    nodes = []
-    for key, row in graph.nodes(data=True):
-        # Preserve provider resolver markers (including future grammars) rather
-        # than encoding a list of language-specific fields in this kit.
-        node = {k: v for k, v in row.items() if k.startswith("_") or k == "metadata"}
-        node["id"] = key
-        for k in ("label", "source_file", "source_location", "file_type", "kind", "signature",
-                  "external", "_origin", "qualified_name"):
-            if k in row:
-                node[k] = row[k]
-        if node.get("source_file"):
-            node["source_file"] = node["source_file"].replace("\\", "/")
-        nodes.append(node)
+    # Preserve the complete provider payload for resolution and aggregate
+    # exports. Only the internal edge direction markers are consumed here.
+    nodes = [dict(row, id=key) for key, row in graph.nodes(data=True)]
     edges = []
     for a, b, row in graph.edges(data=True):
-        edge = dict(source=row.get("_src", a), target=row.get("_tgt", b), relation=row["relation"])
-        edge.update({k: v for k, v in row.items()
-                     if (k.startswith("_") and k not in ("_src", "_tgt")) or k == "metadata"})
-        for k in ("source_file", "source_location", "confidence", "context", "reverse_import", "reverse_calls"):
-            if k in row:
-                edge[k] = row[k]
-        if edge.get("source_file"):
-            edge["source_file"] = edge["source_file"].replace("\\", "/")
+        edge = dict(row)
+        edge["source"] = edge.pop("_src", a)
+        edge["target"] = edge.pop("_tgt", b)
         edges.append(edge)
+    for rows in (nodes, edges):
+        for row in rows:
+            if row.get("source_file"):
+                row["source_file"] = row["source_file"].replace("\\", "/")
     failed = {_relative(root, p) for p in raw.get("failed_sources", ())}
     skipped = {_relative(root, p) for p in raw.get("skipped_sources", ())}
     covered = {n.get("source_file") for n in nodes}
     gaps = (names - covered - skipped) | failed
     counts.update(normalize_s=round(time.monotonic() - start, 4), skipped=len(skipped),
+                  empty_sources=sorted(skipped), hyperedges=len(raw.get("hyperedges") or []),
                   gaps=len(gaps), failed=len(failed))
     stats["passes"].append(counts)
     return nodes, edges, gaps
@@ -185,15 +197,7 @@ def _membership_inputs(root, before, changed, names, stats):
         targets = [live[name] for name in sorted(changed & names)]
         deleted = {(root / name).as_posix() for name in changed - names}
 
-        @cache
-        def identity(raw):
-            if not raw:
-                return None
-            path = root / raw
-            if not path.is_relative_to(root) or ".." in path.parts:
-                raise ValueError("non-local provider identity")
-            return path.as_posix()
-
+        identity = _provider_identities(root)
         partners = _incremental_partners(targets, deleted, corpus, before, identity, root, set())
         # Follow importers of removed paths even after collision/shadow widening.
         if deleted:
@@ -494,11 +498,21 @@ def _run(root, state, clean, owners, evidence, verify, materialize):
     refreshed = set()
     captured = ownership.Capture()
     contributors = None
+    # Preserve the provider's distinction between a successful empty parse
+    # and a missing source. An omitted relationship kind cannot be exported.
+    empty = set() if reset else set(prev["meta"].get("empty_sources", ())) & names
+    hyperedges = False if reset else prev["meta"].get("hyperedges", False)
 
     def extract(selected, forced, before=None):
+        nonlocal hyperedges
         captured.begin()
         result = _extract(root, state, selected, forced - refreshed, stats, before,
                           files=None if clean else files, config=config, capture=None if clean else captured)
+        if stats["passes"]:
+            latest = stats["passes"][-1]
+            empty.difference_update(selected)
+            empty.update(latest.pop("empty_sources", ()))
+            hyperedges = (hyperedges and selected != names) or bool(latest.get("hyperedges"))
         refreshed.update(selected & forced)
         return result
 
@@ -544,7 +558,8 @@ def _run(root, state, clean, owners, evidence, verify, materialize):
         stats["mode"] = "clean" if clean else "bootstrap" if not prev else "rebuild" if reset else "resolve"
         nodes, edges, gaps = extract(names, names if reset or not idx or "partner_fallback" in stats else invalidate)
     snapshot = dict(files=files, nodes=nodes, edges=edges,
-                    meta=dict(config=config, evidence=evidence, gaps=sorted(gaps)))
+                    meta=dict(config=config, evidence=evidence, gaps=sorted(gaps),
+                              empty_sources=sorted(empty), hyperedges=hyperedges))
     if clean:
         return finish(snapshot)
     impacted = set()
@@ -567,7 +582,7 @@ def _run(root, state, clean, owners, evidence, verify, materialize):
             nodes, edges, gaps = extract(names, invalidate)
             start = time.monotonic()
             snapshot.update(nodes=nodes, edges=edges)
-            snapshot["meta"]["gaps"] = sorted(gaps)
+            snapshot["meta"].update(gaps=sorted(gaps), empty_sources=sorted(empty), hyperedges=hyperedges)
     if not patch:
         snapshot["generation"] = store.publish(path, snapshot, expected=expected, verify=stable,
                                                previous=context or prev)

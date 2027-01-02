@@ -36,6 +36,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -138,6 +139,26 @@ def steps_for(graphify: str, name: str, *, update: bool, label: bool, backend: s
     return steps, set(range(first_optional, len(steps)))
 
 
+def _retired_placeholders(previous, ids, changed):
+    """A missing pathless AST placeholder needs evidence from every prior incident link."""
+    missing = {n["id"] for n in previous["nodes"] if n["id"] not in ids
+               and n.get("_origin") == "ast" and not n.get("source_file") and not n.get("source_location")
+               and (not n.get("origin_file") or n["origin_file"].replace("\\", "/") in changed)}
+    if not missing:
+        return set()
+    explained = set()
+    for edge in previous["links"]:
+        for key in (edge["source"], edge["target"]):
+            if key not in missing:
+                continue
+            if (edge.get("source_file") or "").replace("\\", "/") in changed:
+                explained.add(key)
+            else:
+                # One unknown or unchanged contributor vetoes retirement.
+                missing.remove(key)
+    return explained & missing
+
+
 def _validate_clean(previous, current, old_files, new_files):
     """A fresh native extraction must explain each lost source or symbol.
 
@@ -152,17 +173,22 @@ def _validate_clean(previous, current, old_files, new_files):
     if len(ids) != len(current["nodes"]) or any(
             e["source"] not in ids or e["target"] not in ids for e in current["links"]):
         raise ValueError("duplicate identities or dangling relationships")
+    # A clean graph with no dangling endpoints confirms the reference really
+    # disappeared. A metadata-only change cannot explain a lost contributor.
+    changed = {name for name, old in old_files.items() if name and old.get("ast_hash")
+               and (name not in new_files or (new_files[name].get("ast_hash")
+                    and old["ast_hash"] != new_files[name]["ast_hash"]))}
+    retired = _retired_placeholders(previous, ids, changed)
     identities = {(n.get("label"), n.get("file_type"), n.get("_origin")) for n in current["nodes"]}
     for node in previous["nodes"]:
         if node.get("_origin") != "ast":
             if node.get("external") and not node.get("source_file") and not node.get("_origin"):
                 continue  # Graphify regenerates external import stubs from the current links
             raise ValueError("graph contains non-AST nodes")
-        if node["id"] in ids:
+        if node["id"] in ids or node["id"] in retired:
             continue
         source = (node.get("source_file") or "").replace("\\", "/")
-        if source in old_files and (source not in new_files or
-                                    old_files[source]["ast_hash"] != new_files[source]["ast_hash"]):
+        if source in changed:
             continue
         if (node.get("label"), node.get("file_type"), "ast") not in identities:
             raise ValueError(f"unexplained symbol loss in unchanged source {source}")
@@ -411,7 +437,24 @@ def build_selected(args, scratch):
         # Isolate modified leaves. The aggregate refresh and its reporting passes
         # are deferred until the next ordinary synchronization.
         reconcile.update(requested)
-    if args.sync_aggregate and "overall" in available:
+    promoted = None
+    if (args.sync_aggregate and "overall" in available and check and check.get("pending")
+            and not (args.full or args.label or requested or extra) and refresh_in_progress()):
+        try:
+            import topology_export
+            promoted = topology_export.prepare(_graphify(), scratch, _validate_clean)
+        except (OSError, ImportError, sqlite3.Error, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as exc:
+            # Incomplete local evidence is never a shared result. The ordinary
+            # reconciler runs against the untouched previous graph.
+            print(f"Aggregate: deferred export unavailable ({exc})", flush=True)
+    if promoted:
+        stage, changed = promoted
+        prior = scratch / "previous.json"
+        shutil.copyfile(ROOT / "graphify-out/graph.json", prior)
+        topology_export.publish(stage)
+        extra.add("overall")
+        print(f"Aggregate: verified local topology, {len(changed)} changed leaves, no extraction", flush=True)
+    elif args.sync_aggregate and "overall" in available:
         fallback = not check or (check["state"] != "fresh" and not check.get("reuse")) or args.full or args.label
         if fallback:
             print("Aggregate: full refresh (" + ((check or {}).get("reason") or "full extraction requested") + ")",
@@ -454,6 +497,9 @@ def build_selected(args, scratch):
             cmd = [sys.executable, str(ROOT / "tools/context" / script), *ready]
             if prior and script == "enrich_graph.py":
                 cmd.extend(["--previous-overall", str(prior)])
+                if promoted:
+                    for leaf in changed:
+                        cmd.append("--changed-leaf=" + leaf)
             if args.label and script == "community_names.py":
                 cmd.append("--keep-labels")
             print(f"  {script} ({len(ready)} targets)", flush=True)

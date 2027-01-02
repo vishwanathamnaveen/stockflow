@@ -12,6 +12,18 @@ from common import write_atomic
 from semantic_corpus import fingerprint
 
 
+# A checkpoint can contain many inference batches. Limit CPU activation sizes
+# independently of checkpoint frequency and the encoder's maximum input length.
+CPU_BATCH_TOKENS = 2304
+
+
+def cpu_budget(cfg):
+    budget = cfg.get("cpu_batch_tokens", CPU_BATCH_TOKENS)
+    if type(budget) is not int or budget < 0:
+        raise ValueError("semantic.cpu_batch_tokens must be a nonnegative integer")
+    return budget
+
+
 @contextmanager
 def build_threads(device, requested=None):
     """Limit intra-op CPU parallelism for a blocking build, never for queries."""
@@ -34,14 +46,16 @@ def build_threads(device, requested=None):
 
 
 class Batches:
-    def __init__(self, root: Path, profile, size: int, *, resume: bool):
+    def __init__(self, root: Path, profile, size: int, *, resume: bool, token_budget=0):
         if type(size) != int or not 1 <= size <= 8192:
             raise ValueError("semantic.checkpoint_windows must be between 1 and 8192")
         self.folder = root / ".pending"
-        self.profile = fingerprint(profile)
+        self.profile = fingerprint([profile, token_budget]) if token_budget else fingerprint(profile)
+        self.token_budget = token_budget
         self.size = size
         self.resume = resume
         self.encoded = self.resumed = self.duplicates = self.tokens = 0
+        self.forwards = self.padded_tokens = self.peak_tokens = 0
         self.progress = False
 
     def _read(self, path, count):
@@ -58,6 +72,20 @@ class Batches:
                 return vectors
         except (OSError, ValueError, EOFError, AttributeError):
             pass
+
+    def _groups(self, indices, lengths, batch_size):
+        """Preserve token ordering even if the encoder internally sorts by character count."""
+        if not self.token_budget:
+            yield indices  # Existing backend controls its own batching.
+            return
+        first = 0
+        for i, index in enumerate(indices):
+            # Already sorted by token length, so this is the padded cost of
+            # the entire candidate batch. A large single window stays intact.
+            if i > first and (i - first == batch_size or (i - first + 1) * lengths[index] > self.token_budget):
+                yield indices[first:i]
+                first = i
+        yield indices[first:]
 
     def encode(self, encoder, windows, lengths, batch_size):
         import numpy as np
@@ -77,10 +105,19 @@ class Batches:
             path = self.folder / (fingerprint([self.profile, group]) + ".batch")
             vec = self._read(path, len(group))
             if vec is None:
-                vec = np.asarray(encoder.encode([windows[unique[k]] for k in group], normalize_embeddings=True,
-                                               batch_size=batch_size, show_progress_bar=False), dtype='float32')
-                if vec.ndim != 2 or len(vec) != len(group) or not vec.shape[1] or not np.isfinite(vec).all():
-                    raise ValueError("incomplete or invalid embedding batch")
+                chunks = []
+                for indices in self._groups([unique[k] for k in group], lengths, batch_size):
+                    chunk = np.asarray(encoder.encode([windows[i] for i in indices], normalize_embeddings=True,
+                                                     batch_size=batch_size, show_progress_bar=False), dtype='float32')
+                    if chunk.ndim != 2 or len(chunk) != len(indices) or not chunk.shape[1] or not np.isfinite(chunk).all():
+                        raise ValueError("incomplete or invalid embedding batch")
+                    if self.token_budget:
+                        padded = len(indices) * lengths[indices[-1]]
+                        self.forwards += 1
+                        self.padded_tokens += padded
+                        self.peak_tokens = max(self.peak_tokens, padded)
+                    chunks.append(chunk)
+                vec = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
                 self.encoded += len(group)
                 self.tokens += sum(lengths[unique[k]] for k in group)
                 if len(order) > self.size:

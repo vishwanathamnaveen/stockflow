@@ -374,11 +374,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("targets", nargs="*", help="service names, 'common', 'overall' (default: all)")
     parser.add_argument("--previous-overall", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--changed-leaf", action="append", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args()
     separate = not any(service_dir(t) is not None and service_dir(t).resolve() == ROOT.resolve() for t in code_targets())
     targets = args.targets or code_targets() + (["overall"] if separate else [])
     symbol_index.cache_clear()
     changed = [s for s in targets if s != "overall"]
+    # Deferred leaves have already been written. Recompute their aggregate
+    # mappings without writing the leaves a second time.
+    changed = sorted(set(changed).union(args.changed_leaf)) if args.changed_leaf else changed
     partial = args.previous_overall or "overall" not in targets
     ctx = context(progress=True, reuse=separate and "overall" in targets and len(targets) > 1,
                   services=changed if partial else None)

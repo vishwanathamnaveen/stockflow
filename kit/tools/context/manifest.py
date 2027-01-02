@@ -1646,9 +1646,7 @@ def competing_service(primary: str, seeds: dict, candidates: list[dict]) -> str 
             or not all(weak_evidence(e) for e in seeds["evidence"])):
         return None
     other = top[0]["service"]
-    if other in (primary, "common") or any(c["service"] != other or not c["via"].startswith("code ") for c in top):
-        return None
-    if len({c["file"] for c in top if c.get("file")}) < 2 or len({c["rank"] for c in top}) != 3:
+    if other in (primary, "common") or not ae.independent_code_hits(other, top):
         return None
     return other
 
@@ -1783,21 +1781,29 @@ def propose_story_entry(candidates, graph, action, config, terms, seeds, primary
     return focused
 
 
+def weak_names_only(seeds):
+    return (bool(seeds["evidence"]) and all(weak_evidence(e) for e in seeds["evidence"])
+            and not (seeds["identifiers"] or seeds["local_identifiers"] or seeds["topic_consumers"]))
+
+
+def ranked_symbols(hit, floor):
+    if (hit["score"] < floor or hit["service"] not in analysis_targets()
+            or not hit.get("file") or not hit.get("line")):
+        return []
+    return candidate_symbols(symbol_index(hit["service"]), hit)
+
+
 def ranked_preview(task, seeds, candidates, primary, floor):
     """Replace broad single-word fanout with source-resolved review proposals.
     No API, identifier, strong match, explicit seed or user-selected service can be displaced.
     """
-    if (not seeds["evidence"] or not all(weak_evidence(e) for e in seeds["evidence"])
-            or seeds["identifiers"] or seeds["local_identifiers"] or seeds["topic_consumers"]):
+    if not weak_names_only(seeds):
         return []
     presentation = (re.search(r"\b(copy|wording|label|message|text|confirmation|caption|tooltip)\b", task, re.I)
                     and re.search(r"\b(behaviou?r|logic|functionality)\s+unchanged\b", task, re.I))
     proposals = []
     for hit in candidates[:8]:
-        if (hit["score"] < floor or hit["service"] not in analysis_targets()
-                or not hit.get("file") or not hit.get("line")):
-            continue
-        for sym in candidate_symbols(symbol_index(hit["service"]), hit):
+        for sym in ranked_symbols(hit, floor):
             if presentation and (sym.service != primary or sym.route or
                                  Path(sym.file).suffix not in {".jsx", ".tsx", ".vue", ".svelte", ".html"}):
                 continue
@@ -2008,13 +2014,21 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
         if semantic_note and required:
             raise SemanticRequired(f"{semantic_note} [python: {sys.executable}]")
         if candidates and not service and not explicit:
+            floor = float((cfg.get("semantic") or {}).get("min_dense_score", 0.55))
+
             primary, semantic_scores = ae.eligible_service(
-                primary, service_scores, terms, candidates, lexical_empty, targets)
+                primary, service_scores, terms, candidates, lexical_empty, targets,
+                corroborate=(lambda hit: ranked_symbols(hit, floor)) if weak_names_only(lexical_probe) else None)
             service_scores.update(semantic_scores)
     index = symbol_index(primary)
     seeds = lexical_probe if lexical_probe is not None and primary == initial_primary else resolve_seeds(
         primary, terms, explicit, task)
+    # Rebinding seeds for discovery must not erase the original conflict or relax review.
     competing = None if service or explicit else competing_service(primary, seeds, candidates)
+    conflict_origin = primary
+    if not competing and primary != initial_primary:
+        competing = competing_service(initial_primary, lexical_probe, candidates)
+        conflict_origin = initial_primary
     seeds["source"] = "explicit" if explicit else "lexical"
     if not explicit and not seeds["symbols"] and not seeds["identifiers"] and candidates:
         index_p = symbol_index(primary)
@@ -2037,6 +2051,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             seeds["symbols"], seeds["evidence"], [candidate_symbols(index, c) for c in local], [c["score"] for c in local],
             float((cfg.get("semantic") or {}).get("confirm_band", CONFIRM_BAND)))
     guard = guard_decision(cfg.get("semantic") or {}, seeds, candidates, terms["words"]) if not explicit else None
+    if guard and not guard["fired"] and primary != initial_primary:
+        guard = guard_decision(cfg.get("semantic") or {}, lexical_probe, candidates, terms["words"])
     disputed = guard and guard["fired"] and guard["mode"] == "block"
     if disputed:
         seeds["unconfirmed"].extend(seeds["evidence"])
@@ -2610,7 +2626,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                          "text": reason + " Rerun with verified --service and --seed."})
     if competing:
         unknowns.append({"id": "U-1", "severity": "blocking", "key": "seed_service_conflict",
-                         "text": f"Weak name matches in {primary} disagree with the top three code hits in {competing}. "
+                         "text": f"Weak name matches in {conflict_origin} disagree with the top three code hits in {competing}. "
                                  "Check both services and confirm with `--service` and `--seed`."})
     if proposals:
         unknowns.append({"id": f"U-{len(unknowns)+1}", "severity": "blocking", "key": "review_ranked_scope",

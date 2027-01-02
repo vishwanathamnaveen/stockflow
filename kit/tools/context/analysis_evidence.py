@@ -57,8 +57,15 @@ def qualified_target(seeds, targets, lookup):
     return None
 
 
-def eligible_service(primary, scores, terms, hits, lexical_empty, targets):
-    """Challenge only weak lexical matches with corroborated high-ranked code hits."""
+def independent_code_hits(service, rows):
+    """A single document with many links, or one file alone, cannot settle a service conflict."""
+    matches = [r for r in rows if r.get("service") == service and r.get("via", "").startswith("code ")
+               and r.get("rank") is not None]
+    return len({r["rank"] for r in matches}) >= 3 and len({r["file"] for r in matches if r.get("file")}) >= 2
+
+
+def eligible_service(primary, scores, terms, hits, lexical_empty, targets, *, corroborate=None):
+    """Use corroborated code hits to break a close word-score race between inferred services."""
     votes = Counter()
     for row in hits[:6]:
         if row.get("service") in targets:
@@ -71,9 +78,21 @@ def eligible_service(primary, scores, terms, hits, lexical_empty, targets):
     top = [c for c in hits[:3] if c.get("service") == best and c.get("via", "").startswith("code ")]
     support = len({(c.get("file"), c.get("line")) for c in top if c.get("file")})
     weak = not terms.get("identifiers") and scores.get(primary, 0) <= 2
-    if (not tied and score > 0 and not exact and
-            (lexical_empty or (weak and support >= 2 and score > 2 * votes.get(primary, 0)))):
-        primary = best
+    if not tied and score > 0 and not exact and best != primary:
+        dominates = score > 2 * votes.get(primary, 0)
+        if lexical_empty or (weak and support >= 2 and dominates):
+            primary = best
+        elif (corroborate and dominates and not terms.get("identifiers") and scores.get(best, 0) > 0
+              and hits[0].get("service") == best and hits[0].get("via", "").startswith("code ")
+              and best != "common"):
+            # One ordinary word contributes one point. A high absolute score can
+            # still be indecisive when several services share the task vocabulary.
+            runner_up = max((v for s, v in scores.items() if s != primary), default=0)
+            if scores.get(primary, 0) - runner_up <= 1 and corroborate(hits[0]):
+                rows = [hits[0]] + [r for r in hits[1:6] if r.get("service") == best and corroborate(r)]
+                locations = {(r["file"], r["line"]) for r in rows if r.get("via", "").startswith("code ")}
+                if len(locations) >= 3 and independent_code_hits(best, rows):
+                    primary = best
     return primary, {f"semantic:{s}": round(n, 2) for s, n in votes.items()}
 
 

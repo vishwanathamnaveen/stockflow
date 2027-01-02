@@ -29,11 +29,19 @@ def suitable():
     return freshness()["state"] == "fresh"
 
 
+def omitted(snapshot):
+    return {path: snapshot["files"][path]["digest"] for path in snapshot["meta"]["gaps"]}
+
+
 def defer():
     if not refresh_in_progress() or not suitable():
         raise ValueError("deferred refresh requires a synchronized base and the writer lock")
     if not graph_state.pending():
-        write_atomic(graph_state.PENDING, json.dumps({"base": graph_state.digest(graph_state.RECEIPT)}))
+        marker = {"base": graph_state.digest(graph_state.RECEIPT)}
+        previous = topology.store.summary(STATE / topology.DB)
+        if previous and previous["meta"].get("config", {}).get("format") == topology.FORMAT:
+            marker["omitted"] = omitted(previous)
+        write_atomic(graph_state.PENDING, json.dumps(marker))
 
 
 def update():
