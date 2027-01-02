@@ -75,6 +75,7 @@ def native_inputs():
     return {"policy": data_digest(policies), "groups": {k: data_digest(v) for k, v in groups.items()}}
 
 
+@once_per_inspection
 def inventory():
     """Bind the aggregate to the actual named outputs, including additions, removals and moves."""
     return dict(format=2, config=build_config_hash(), overall=digest(ROOT / "graphify-out/graph.json"),
@@ -88,7 +89,7 @@ def freshness():
     try:
         if RECEIPT.resolve() != RECEIPT or not graph_root_matches(ROOT):
             raise ValueError("invalid aggregate location")
-        saved, now = load_json(RECEIPT), inventory()
+        saved, now = load_json(RECEIPT), inventory().copy()
         if saved == now and not pending():
             return {"state": "fresh"}
         old, current = saved.pop("native", {}), now.pop("native")

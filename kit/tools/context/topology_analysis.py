@@ -5,7 +5,7 @@ import json
 
 import graph_state
 import topology
-from common import (LOCAL_STATE, ROOT, code_targets, load_json, refresh_in_progress, rel,
+from common import (LOCAL_STATE, ROOT, code_targets, load_json, once_per_inspection, refresh_in_progress, rel,
                     service_dir, write_atomic)
 
 STATE = LOCAL_STATE / "topology"
@@ -17,13 +17,13 @@ def _evidence():
                 base=graph_state.digest(graph_state.RECEIPT), pending=graph_state.pending())
 
 
+@once_per_inspection
 def suitable():
     """A separate, valid aggregate is required before enabling deferral."""
     if not graph_state.separate():
         return False
-    check = graph_state.freshness() or {}
     if not graph_state.pending():
-        return check.get("state") == "fresh"
+        return (graph_state.freshness() or {}).get("state") == "fresh"
     # Never reuse half of an interrupted leaf update. In that case the normal
     # route repairs all affected outputs before the next local analysis.
     return freshness()["state"] == "fresh"

@@ -122,3 +122,63 @@ def test_compact_context_keeps_full_review_scope(checkout):
     assert selected["review_only_count"] == selected["must_change_services"][0]["review_only_count"] == 1
     assert full["evidence"]["dependencies"]["transitive"][0] == weak
     assert brief["decision_sha256"] == full["decision_sha256"]
+
+
+@pytest.mark.parametrize("role", ["change-agent", "change-judge"])
+def test_dispatch_waits_for_final_validation(checkout, monkeypatch, capsys, role):
+    import common
+    import graph_state
+
+    save_manifest(checkout)
+    monkeypatch.setattr(common, "LOCK_PATH", w.LOCAL_STATE / "refresh.lock")
+    monkeypatch.setattr(graph_state, "PENDING", w.LOCAL_STATE / "aggregate-pending.json")
+    with common.refresh_lock():
+        # Graph publication already cleared the pending marker. Validation is still running.
+        assert not graph_state.pending()
+        with pytest.raises(SystemExit) as blocked:
+            run(monkeypatch, "--dispatch", role)
+        result = capsys.readouterr()
+        assert blocked.value.code == 2 and "refresh in progress" in result.err
+        assert not result.out
+    assert run(monkeypatch, "--dispatch", role) == 0
+
+
+def test_dispatch_rechecks_after_loading_role_settings(checkout, monkeypatch, capsys):
+    import graph_state
+
+    save_manifest(checkout)
+    marker = checkout / "pending"
+    monkeypatch.setattr(graph_state, "PENDING", marker)
+    controls = w.dispatch_limits
+
+    def start_refresh(*args):
+        result = controls(*args)
+        marker.write_text("pending")
+        return result
+
+    monkeypatch.setattr(w, "dispatch_limits", start_refresh)
+    with pytest.raises(SystemExit):
+        run(monkeypatch, "--dispatch", "change-judge")
+    result = capsys.readouterr()
+    assert "aggregate deferred" in result.err and not result.out
+
+
+@pytest.mark.parametrize("phase", [("--begin", "implement"), ("--finish", "review", "--token", "t", "--spent", "0")])
+def test_journal_checks_pending_marker_under_lock(checkout, monkeypatch, capsys, phase):
+    from contextlib import contextmanager
+    import graph_state
+
+    save_manifest(checkout)
+    marker = checkout / "pending"
+    monkeypatch.setattr(graph_state, "PENDING", marker)
+
+    @contextmanager
+    def lock_after_deferred_update():
+        marker.write_text("pending")
+        yield
+
+    monkeypatch.setattr(w, "refresh_lock", lock_after_deferred_update)
+    with pytest.raises(SystemExit):
+        run(monkeypatch, *phase)
+    assert "aggregate deferred" in capsys.readouterr().err
+    assert not w.LOCAL_STATE.exists()

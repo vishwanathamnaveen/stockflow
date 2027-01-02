@@ -187,7 +187,7 @@ def _kb_freshness() -> dict:
 
 @inspection()
 def status(services: list[str], *, committed_only: bool = False, skip_index: bool = False,
-           incremental_topology: bool = False) -> dict[str, dict]:
+           incremental_topology: bool = False, preflight: bool = False) -> dict[str, dict]:
     # An embedded caller can inspect more than once. Never reuse ASTs from
     # another revision when checking references in rules or semantic docs.
     symbol_index.cache_clear()
@@ -199,6 +199,10 @@ def status(services: list[str], *, committed_only: bool = False, skip_index: boo
         if not committed_only:
             report[service]["coverage"] = "present" if (QUALITY / f"{service}-coverage.json").exists() else "missing"
     report["service-graph"] = service_graph.freshness()
+    # An already stale leaf rules out the no-op path. Full validation still runs
+    # under the writer lock, and read-only checks always return every component.
+    if preflight and is_stale(report, coverage=False):
+        return report
     if not committed_only and incremental_topology and graph_state.separate():
         try:
             import topology_analysis
@@ -260,13 +264,14 @@ def _analysis_graphs(done, overall, retry):
         return False
     try:
         import topology_analysis
-        if not topology_analysis.suitable():
-            return False
         leaves = done["graphify"] or done["enrich"]
-        if leaves or overall["state"] != "fresh":
-            # Publish the pending marker BEFORE altering any leaf. An interruption
-            # must prevent the previous aggregate from satisfying a normal check.
-            topology_analysis.defer()
+        with inspection():
+            if not topology_analysis.suitable():
+                return False
+            if leaves or overall["state"] != "fresh":
+                # Publish the marker before altering any leaf. Do not carry
+                # this inspection's hashes across the first output change.
+                topology_analysis.defer()
         if leaves and not _run(_graph_command(done, "--analysis-leaves")):
             raise RuntimeError("leaf extraction failed")
         _update_topology(done)
@@ -470,6 +475,24 @@ def readiness(services):
             "tests":{"state":"incomplete" if tests else "passed","problems":tests}, "targets":report}
 
 
+def _sidecar_only(snapshot, services):
+    """A verified local cache bootstrap must not displace unchanged suite evidence."""
+    done = snapshot["refreshed"]
+    if ("topology" not in done or done["graphify"] or done["enrich"]
+            or done["service_graph"] != "reused" or done["aggregate"]["state"] != "fresh"
+            or graph_state.pending() or SNAPSHOT.resolve() != SNAPSHOT):
+        return False
+    try:
+        prior = load_json(SNAPSHOT)
+        keys = ("source_state_digest", "base_commit", "working_tree", "job_identity",
+                "config_hash", "engine_version")
+        return (not prior.get("analysis_only") and bool(prior.get("artifact_hashes"))
+                and all(prior[k] == snapshot[k] for k in keys)
+                and prior["artifact_hashes"] == artifact_hashes(services))
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        return False
+
+
 def strict_errors(services):
     """Separate registry coverage, suite readiness and artifact integrity from source freshness."""
     import discover
@@ -604,7 +627,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = {"incremental_topology": True} if args.incremental_topology else {}
     if args.stale and not args.tests and not args.task and not refresh_in_progress():
         initial = _snapshot_id()
-        current = status(targets(), **mode)
+        current = status(targets(), preflight=True, **mode) if mode else status(targets())
         if refresh_in_progress() or initial != _snapshot_id():
             return _busy()
         if not is_stale(current, coverage=False):
@@ -701,6 +724,9 @@ def main(argv: list[str] | None = None) -> int:
             if stale:
                 print(f"FAILED: still stale after refresh: {', '.join(stale)}")
                 return 1
+            if args.incremental_topology and _sidecar_only(snapshot, touched):
+                print("Local topology updated. Existing suite snapshot preserved.")
+                return 0
             write_atomic(SNAPSHOT, json.dumps(snapshot, indent=2))
     except RefreshLocked as exc:
         print(f"BLOCKED: {exc}")

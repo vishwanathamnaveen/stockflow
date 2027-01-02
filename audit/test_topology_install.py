@@ -32,7 +32,7 @@ class SentenceTransformer:
 """
 
 
-def _exercise(pairs=0):
+def _exercise(pairs=0, *, scale=False):
     """Zero runs the regression alone. Timed pairs restore the same complete warm checkout."""
     with tempfile.TemporaryDirectory(prefix="bf-local-") as work:
         folder = Path(work).resolve()
@@ -62,6 +62,15 @@ def _exercise(pairs=0):
         for source, function in ((billing, "total"), (profiles, "count")):
             source.parent.mkdir()
             source.write_text(f"def {function}(n):\n    return n + 1\n", encoding="utf-8")
+
+        if scale:
+            # Keep the edited service small while growing the untouched service.
+            # A second changed source exercises the two-file analysis target.
+            fee = billing.with_name("fee.py")
+            fee.write_text("def fee(n):\n    return n + 3\n", encoding="utf-8")
+            for number in range(497):
+                (profiles.parent / f"rule_{number}.py").write_text(
+                    f"def rule_{number}(n):\n    return n + {number}\n", encoding="utf-8")
 
         refresh = "tools/context/refresh.py"
         local = (refresh, "--stale", "--incremental-topology")
@@ -103,15 +112,22 @@ def _exercise(pairs=0):
                 scoped = mode == "incremental"
                 cmd = local if scoped else regular
                 billing.write_text("def total(n):\n    return n + 2\n", encoding="utf-8")
+                if scale:
+                    fee.write_text("def fee(n):\n    return n + 4\n", encoding="utf-8")
                 run(*check, "--incremental-topology", expected=2)
                 changed, row[mode + "_edit_ms"] = timed(*cmd)
                 evidence = json.loads(snapshot.read_bytes())
                 assert evidence["refreshed"]["graphify"] == ["billing"], changed
                 assert len(evidence["attempts"]) == 1, changed
+                row[mode + "_stages_s"] = {s["stage"]: s["seconds"] for s in evidence["stages"]}
+                row[mode + "_semantic"] = evidence["semantic_index"]
                 assert other.read_bytes() == untouched
                 if scoped:
                     assert evidence["analysis_only"] and pending.is_file(), changed
                     assert evidence["refreshed"]["topology"]["mode"] == "scoped", changed
+                    metrics = evidence["refreshed"]["topology"]
+                    assert metrics["changed"] == (2 if scale else 1), metrics
+                    row["parses"] = metrics["passes"]
                     assert overall.read_bytes() == baseline
                 else:
                     assert "topology" not in evidence["refreshed"] and not pending.exists(), changed
@@ -140,13 +156,15 @@ def test_installed_topology_refresh_and_catch_up():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, choices=range(1, 6), default=3)
+    parser.add_argument("--scale", action="store_true", help="500 files with two edited in one service")
     args = parser.parse_args()
     if not __debug__:
         parser.error("timing requires enabled validation assertions")
-    results = _exercise(args.pairs)
+    results = _exercise(args.pairs, scale=args.scale)
     medians = {k: round(median(row[k] for row in results), 2) for k in results[0] if k.endswith("_ms")}
     report = dict(os=platform.system(), release=platform.release(), arch=platform.machine(),
                   python=platform.python_version(), graphify=version("graphifyy"), faiss=version("faiss-cpu"),
-                  encoder="offline test double", services=2, edited_files=1, pairs=args.pairs,
-                  medians=medians, runs=results)
+                  encoder="offline test double", services=2, files=500 if args.scale else 2,
+                  edited_files=2 if args.scale else 1, pairs=args.pairs,
+                  medians=medians, maxima={k: max(row[k] for row in results) for k in medians}, runs=results)
     print("INSTALLED_TIMING " + json.dumps(report), flush=True)

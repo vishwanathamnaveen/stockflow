@@ -12,7 +12,8 @@ import yaml
 import scope_proposals
 
 from common import (CHANGES, LOCAL_STATE, ROOT, WORKFLOW_POLICY_VERSION, RefreshLocked, effective_workflow,
-                    head_commit, load_json, load_yaml, product_files, refresh_lock, utf8_stdout, write_atomic)
+                    head_commit, load_json, load_yaml, product_files, refresh_in_progress, refresh_lock,
+                    utf8_stdout, write_atomic)
 
 PHASES = ("baseline", "implement", "verify", "review", "close")
 ROLES = {"baseline": "change-agent", "implement": "change-agent", "repair": "change-agent",
@@ -160,6 +161,14 @@ def require_executable(m):
         raise ValueError("aggregate deferred; run refresh.py --stale before execution or review")
     if route(m) == "investigate" or m["workflow"]["policy_version"] != WORKFLOW_POLICY_VERSION:
         raise ValueError("investigation or obsolete policy cannot enter execution")
+
+
+def _require_dispatch(m):
+    # The aggregate can be synchronized while the writer is still validating
+    # the semantic index and its snapshot. Dispatch is read-only.
+    if refresh_in_progress():
+        raise RefreshLocked("refresh in progress, retry after validation")
+    require_executable(m)
 
 
 def pending_intake(folder):
@@ -430,7 +439,7 @@ def main():
             if m["task"]["id"] != args.task:
                 raise ValueError("manifest mismatch")
             if args.dispatch and not args.usage:
-                require_executable(m)
+                _require_dispatch(m)
         if args.decision:
             from common import analysis_targets
             data = decision(m, load_json(folder / "baseline.json"),
@@ -449,6 +458,9 @@ def main():
             if args.usage:
                 from benchmark import read_usage
                 packet = check_receipt(packet, read_usage(args.usage))
+            elif args.dispatch and args.dispatch != BUILD_ROLE:
+                # A refresh may have started while loading the role settings.
+                _require_dispatch(m)
             print(compact(packet))
             return 0
         if args.validate_repair:
@@ -460,8 +472,8 @@ def main():
             if (args.finish and (not args.token or args.spent is None or args.reserve or args.model)
                     or args.begin and (args.token or args.spent is not None)):
                 parser.error("finish needs --token and --spent, begin takes --model and --reserve")
-            require_executable(m)
             with refresh_lock():
+                require_executable(m)
                 cfg = load_yaml(ROOT / ".claude/config.yaml")["brownfield"]
                 policy = cfg.get("phase_policy", {})
                 plan = (folder / "change.md").read_text(encoding="utf-8")

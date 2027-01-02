@@ -42,8 +42,13 @@ jobs:
           python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt "graphifyy[sql]" faiss-cpu pypdf openpyxl Jinja2
       - name: Compare five generated edits and reversals with uncached full extraction
         run: python audit/topology_scenarios.py
+      - name: Load the pinned Torch runtime before FAISS on Apple silicon
+        if: runner.os == 'macOS'
+        run: python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt torch
       - name: Time five paired installed refreshes and deferred synchronization
-        run: python audit/test_topology_install.py --pairs 5
+        run: |
+          python audit/test_topology_install.py --pairs 5
+          python audit/test_topology_install.py --pairs 5 --scale
 
   regression:
     name: Source and installed suites on ${{ matrix.os }}

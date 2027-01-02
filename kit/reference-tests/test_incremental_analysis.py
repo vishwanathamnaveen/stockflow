@@ -200,3 +200,30 @@ def test_opt_in_check_cannot_approve_unreadable_topology(run, monkeypatch):
     assert refresh.main(CHECK) == 2
     assert not run.events
     assert refresh.main(["--check", "--analysis"]) == 0
+
+
+@pytest.mark.parametrize("mutation", ["none", "job", "artifacts", "source", "pending", "analysis"])
+def test_sidecar_bootstrap_preserves_only_matching_suite_evidence(run, monkeypatch, mutation):
+    run.leaves.clear()
+    monkeypatch.setattr(refresh, "artifact_hashes", lambda targets: {"graph": "abc"})
+    monkeypatch.setattr(graph_state, "pending", lambda: mutation == "pending")
+    prior = {**refresh.source_state({"file": "v1"}), "job_identity": refresh.job_identity(),
+             "config_hash": "config", "engine_version": refresh.CONTEXT_ENGINE_VERSION,
+             "artifact_hashes": {"graph": "abc"}}
+    if mutation == "job":
+        prior["job_identity"] = "previous job"
+    elif mutation == "artifacts":
+        prior["artifact_hashes"] = {"graph": "old"}
+    elif mutation == "source":
+        prior["source_state_digest"] = "old"
+    elif mutation == "analysis":
+        prior["analysis_only"] = True
+    evidence = json.dumps(prior)
+    refresh.SNAPSHOT.write_text(evidence, encoding="utf-8")
+    assert refresh.main(FAST) == 0
+    assert run.events == ["update", SEMANTIC]
+    if mutation == "none":
+        assert refresh.SNAPSHOT.read_text(encoding="utf-8") == evidence
+    else:
+        saved = json.loads(refresh.SNAPSHOT.read_bytes())
+        assert saved["analysis_only"] and "artifact_hashes" not in saved
