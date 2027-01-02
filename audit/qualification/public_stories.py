@@ -124,11 +124,13 @@ def graphs(work):
             mismatches.append(name + " (unexpected extraction)")
         if not deferred or pending.exists():
             mismatches.append(name + " (incorrect publication state)")
+        if not metrics.get("indexed") or metrics.get("repository_resolution") is not False:
+            mismatches.append(name + " (unverified scoped resolution)")
         run(app, *check)
         print("REPLAY_RESULT", json.dumps(dict(case=name, edit_s=seconds, noop_s=noop, sync_s=sync,
               recovery_s=recovery, fallback=fallback, sync_reused=reused, passes=metrics["passes"],
               deferred=deferred, edit_stages=snapshot["stages"], sync_stages=shared["stages"],
-              mode=metrics["mode"], gaps=metrics["gaps"],
+              mode=metrics["mode"], gaps=metrics["gaps"], indexed=metrics.get("indexed"),
               broad=metrics.get("repository_resolution"), semantic=snapshot["semantic_index"])), flush=True)
         # A mismatch on one story must fail this job without suppressing
         # evidence from the next independent warm checkout.

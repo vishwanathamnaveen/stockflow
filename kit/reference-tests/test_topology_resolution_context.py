@@ -69,3 +69,54 @@ def test_provider_attributes_and_direction_survive_storage(tmp_path, monkeypatch
     assert (edge["source"], edge["target"]) == (expected["source"], expected["target"])
     assert edge["weight"] == 0.5 and edge["confidence_score"] == 0.875
     assert "_src" not in edge and "_tgt" not in edge
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("competitor,refresh_definition,expected", [
+    (True, True, "widget"),
+    (True, False, "widget"),
+    (False, False, "left_widget"),
+])
+def test_import_alias_uses_retained_candidates_without_publishing_context(
+        tmp_path, monkeypatch, competitor, refresh_definition, expected, indexed):
+    from graphify import extract
+
+    paths = {"main/consumer.src", "left/widget.src", "other/unrelated.src"}
+    if competitor:
+        paths.add("right/widget.src")
+    selected = {"main/consumer.src"}
+    if refresh_definition:
+        selected.add("left/widget.src")
+
+    # Supply raw file facts only. Graphify resolves aliases and generates
+    # external nodes in both builds, including the prior stored placeholder.
+    def raw(inputs, **kwargs):
+        rows = [dict(id=f"{p.parent.name}_{p.stem}", label=p.name, file_type="code",
+                     source_file=p.relative_to(tmp_path).as_posix(), source_location="L1",
+                     _origin="ast") for p in inputs]
+        edge = dict(source="main_consumer", target="widget", relation="imports",
+                    source_file="main/consumer.src", source_location="L2",
+                    confidence="EXTRACTED", _origin="ast")
+        return dict(nodes=rows, edges=[edge])
+
+    monkeypatch.setattr(extract, "extract", raw)
+    args = (tmp_path, tmp_path / "cache")
+    prior, full_edges, _ = topology._extract(*args, paths, paths, {"passes": []})
+    assert full_edges[0]["target"] == expected
+    index = None
+    if indexed:
+        files = {}
+        for name in paths:
+            path = tmp_path / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("source")
+            files[name] = dict(code=True, digest=topology.digest(path))
+        assert topology.refs.publish(*args, "previous", files, prior)
+        index = topology.refs.load(args[1], "previous")
+        assert index.alias_paths({"widget"}) == {p for p in paths if p.endswith("/widget.src")}
+    nodes, edges, gaps = topology._extract(*args, selected, selected, {"passes": []},
+                                          before=dict(nodes=prior, edges=full_edges), index=index)
+    assert not gaps
+    assert edges == full_edges
+    assert {n["id"] for n in nodes} == {n["id"] for n in prior
+                                        if n["source_file"] in selected or n["id"] == expected}

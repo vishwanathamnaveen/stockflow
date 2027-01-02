@@ -22,7 +22,9 @@ from graph_state import digest
 import topology_store as store
 
 DB = "references.sqlite3"
-_VERSION = 4
+_VERSION = 5
+# Kinds 0 and 1 are lexical postings. Kinds 2 through 7 are ownership facts.
+ALIAS = 8
 _WORD = re.compile(rb"[A-Za-z_\x80-\xff][A-Za-z_0-9\x80-\xff]*")
 _ERRORS = (OSError, sqlite3.Error, ValueError, RuntimeError, TypeError, KeyError)
 
@@ -133,6 +135,9 @@ class Index:
             raise ValueError("ownership index unavailable") from exc
         return result
 
+    def alias_paths(self, keys):
+        return self._lookup(keys, ALIAS, False)
+
     def names(self, paths):
         return self._lookup(paths, True, True)
 
@@ -173,12 +178,23 @@ def _create(db):
                   PRIMARY KEY(file,kind,term)) WITHOUT ROWID""")
 
 
+def aliases(node):
+    """Index every claimant before Graphify removes ambiguous aliases."""
+    from graphify.build import _alias_index, _normalize_id
+    key = node.get("id")
+    if not key or not node.get("source_file"):
+        return set()
+    return {_normalize_id(key), *_alias_index([(key, node)])}
+
+
 def _update(db, root, files, nodes, selected, claims):
     definitions = defaultdict(set)
+    spellings = defaultdict(set)
     for node in nodes:
         name = node.get("source_file")
         if name in selected:
             definitions[name].update(symbols([node]))
+            spellings[name].update(aliases(node))
     for name in sorted(selected):
         db.execute("DELETE FROM postings WHERE file=(SELECT id FROM files WHERE path=?)", (name,))
         db.execute("DELETE FROM files WHERE path=?", (name,))
@@ -196,6 +212,7 @@ def _update(db, root, files, nodes, selected, claims):
         extra = () if claims is None else claims[name]
         for kind, terms in enumerate((tokens(data), labels, *extra)):
             db.executemany("INSERT INTO postings VALUES(?,?,?)", ((key, kind, t) for t in sorted(terms)))
+        db.executemany("INSERT INTO postings VALUES(?,?,?)", ((key, ALIAS, t) for t in sorted(spellings[name])))
 
 
 def publish(root, state, generation, files, nodes, *, previous=None, changed=None, claims=None):

@@ -25,8 +25,8 @@ import topology_cache
 import topology_ownership as ownership
 
 DB = "topology.sqlite3"
-# Older generations can contain links selected using mixed path anchors.
-FORMAT = 7
+# Older generations can contain links resolved against an incomplete namespace.
+FORMAT = 8
 # Bound the amount of neighborhood data decoded before using wider evidence.
 _REGION_LIMIT = 128
 _MAX_EXPANSIONS = 4
@@ -113,7 +113,33 @@ def _provider_identities(root):
     return identity
 
 
-def _extract(root, cache, names, changed, stats, before=None, *, files=None, config=None, capture=None):
+def _restore_endpoints(raw, context, index, names, before, cache, files):
+    """An endpoint that looks unique in a partial graph may have other claimants."""
+    from graphify.build import _is_external_stub, _normalize_id
+    fresh = {n["id"] for n in raw["nodes"]}
+    needed = {e[k] for e in raw["edges"] for k in ("source", "target")} - fresh
+    keys = {_normalize_id(key) for key in needed if key not in context or _is_external_stub(context[key])}
+    borrowed = {key for key in needed if key in context}
+    if keys:
+        if index is None:
+            candidates = context.values()
+        else:
+            # Look up only unresolved names. Unchanged candidate definitions
+            # supply evidence, never additional provider parse requests.
+            paths = index.alias_paths(keys) - names
+            if files is not None:
+                paths.intersection_update(files)
+            extra = paths - before["region_paths"] if "region_paths" in before else set()
+            if extra:
+                view = store.region(cache / DB, extra, expected=index.generation)
+                context.update((n["id"], n) for n in view["nodes"] if n.get("source_file") in extra)
+            candidates = (n for n in context.values() if n.get("source_file") in paths)
+        borrowed.update(n["id"] for n in candidates if n["id"] not in fresh and keys & refs.aliases(n))
+    raw["nodes"].extend(dict(context[key]) for key in sorted(borrowed))
+    return borrowed
+
+
+def _extract(root, cache, names, changed, stats, before=None, *, files=None, config=None, capture=None, index=None):
     from graphify.build import build_from_json
     from graphify.extract import extract
     out = _Progress()
@@ -147,12 +173,7 @@ def _extract(root, cache, names, changed, stats, before=None, *, files=None, con
                       resolution_context_edges=context_edges or None)
     if capture is not None:
         capture.finish(raw, root)
-    if context:
-        # build_from_json drops a link when either endpoint is absent. Restore
-        # only endpoints used by this selection, with the original identities.
-        endpoints = {e[k] for e in raw["edges"] for k in ("source", "target")}
-        new_ids = {n["id"] for n in raw["nodes"]}
-        raw["nodes"].extend(context[k] for k in sorted(endpoints - new_ids) if k in context)
+    borrowed = _restore_endpoints(raw, context, index, names, before, cache, files) if before else set()
     match = out.cache
     counts = dict(requested=len(paths), forced=len(changed & names), parsed=int(match[3]) if match else None,
                   reused=int(match[1]) if match else None)
@@ -162,7 +183,8 @@ def _extract(root, cache, names, changed, stats, before=None, *, files=None, con
     graph = build_from_json(raw, root=root)
     # Preserve the complete provider payload for resolution and aggregate
     # exports. Only the internal edge direction markers are consumed here.
-    nodes = [dict(row, id=key) for key, row in graph.nodes(data=True)]
+    nodes = [dict(row, id=key) for key, row in graph.nodes(data=True)
+             if key not in borrowed or graph.degree(key)]
     edges = []
     for a, b, row in graph.edges(data=True):
         edge = dict(row)
@@ -272,7 +294,7 @@ def _delta(root, state, old, idx, names, changed, stats, extract, invalidate, fu
                     region = store.region(path, context, expected=expected)
             if len(context) <= _REGION_LIMIT and not _reexports(region["edges"], active):
                 old_defs = _definitions(region["nodes"], active)
-                part = extract(active, changed, region)
+                part = extract(active, changed, dict(region, region_paths=context))
                 nodes, edges, gaps = part
                 if (not gaps and not set(old["meta"]["gaps"]) & active
                         and not captured.terms(ownership.STUB, active)
@@ -507,7 +529,7 @@ def _run(root, state, clean, owners, evidence, verify, materialize):
         nonlocal hyperedges
         captured.begin()
         result = _extract(root, state, selected, forced - refreshed, stats, before,
-                          files=None if clean else files, config=config, capture=None if clean else captured)
+                          files=None if clean else files, config=config, capture=None if clean else captured, index=idx)
         if stats["passes"]:
             latest = stats["passes"][-1]
             empty.difference_update(selected)
