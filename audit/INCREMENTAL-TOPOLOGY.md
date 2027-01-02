@@ -2,9 +2,81 @@
 
 **Decision, 2 January 2027.** Keep the feature opt-in. Use the normal refresh when the next step needs the complete cross-service graph. During a sequence of small edits, local analysis can postpone one expensive aggregate build until the end. One edit followed immediately by synchronization pays for both operations.
 
-[Experiment branch](https://github.com/vishwanathamnaveen/stockflow/tree/codex/incremental-topology-win-mac) · [RC4 base](https://github.com/vishwanathamnaveen/stockflow/commit/fdb5d52f84e82bb701070ca403bfe3389119fff5) · [Testing guide](../P0-CHANGES-AND-TESTING.txt) · [Tested code](https://github.com/vishwanathamnaveen/stockflow/commit/06ad0690d8184247b848eb7bdc62eca1c1dc4d23) · [Native results](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53275948591)
+[Experiment branch](https://github.com/vishwanathamnaveen/stockflow/tree/codex/incremental-topology-win-mac) · [RC4 base](https://github.com/vishwanathamnaveen/stockflow/commit/fdb5d52f84e82bb701070ca403bfe3389119fff5) · [Testing guide](../P0-CHANGES-AND-TESTING.txt) · [Tested code](https://github.com/vishwanathamnaveen/stockflow/commit/1d632962786330551e833a9aa19ee8d964b273d5) · [Native results](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53282173462)
 
-## Six follow-up optimisations at 06ad069
+## P0-3 follow-up at 1d63296
+
+Graphify previously merged symbols before the kit knew which files contributed them. All ten local refreshes then had to resolve the entire checkout. Capturing those file identities first let all ten refreshes limit resolution to a smaller batch.
+
+### How ownership survives a merge
+
+| Step | Change and reason |
+|---|---|
+| Capture raw symbols | [Extraction](../kit/tools/context/topology_cache.py) observes each per-file result before the provider combines them, including native cache hits, supplemental results and fresh parses. It leaves the provider's global functions and cached objects untouched. |
+| Track contributors | [Ownership](../kit/tools/context/topology_ownership.py) connects the original placeholder ID and emitting path to the surviving node. A resolver can rename a placeholder, redirect a call or fold several placeholders into one node. A missing source path on the final node alone no longer requires a full pass. |
+| Find changed bindings | [The existing SQLite reference index](../kit/tools/context/topology_references.py) now records raw identities, uses, calls, contributors and surviving emitters for the same graph generation. When a single holder gains or loses a peer, unchanged files may also need new node IDs. |
+| Resolve a limited batch | [Refresh](../kit/tools/context/topology.py) passes relevant definitions, import targets and competing holders to Graphify. Some resolvers require actual per-file facts, even when the previous graph is available. The kit keeps filenames distinct even when a matching file is outside the batch. |
+| Publish a checked change | [SQLite publication](../kit/tools/context/topology_store.py) distinguishes files allowed to change from dependencies supplied for context. It verifies external placeholder transitions and retains shared symbols while another file supplies them. The kit widens resolution if evidence is missing, ownership conflicts or a reversal cannot be verified. |
+
+**Upgrade cost.** The first opt-in refresh rebuilds the earlier cache once. The command, model and approval gates are unchanged. There are no repository or language rules in the runtime selection logic. The generated tests use examples from different languages.
+
+### How to read a refresh
+
+Read `refreshed.topology` in `var/context/snapshot.json`. Check `mode`, `delta`, `repository_resolution` and any `scope_fallback` first. For an ownership-aware update, `selected` counts files whose graph facts can be replaced, including removals. `support_files` counts read-only paths in the resolving batch. `ownership_files` counts observations in the most recent pass.
+
+The preliminary pass warms changed sources. The final pass can reuse those results. Adding `requested` across passes can count a path twice. `parsed` measures per-file extraction work after cache reuse. Provider resolution can still open or process other inputs. Inventory checks, reading the cached graph, validating receipts and deferred aggregate synchronization have separate costs. The experiment runs no forced aggregate update on the scoped path.
+
+### Five local DolphinScheduler replays at 1d63296
+
+All five edits and five reversals matched the independent uncached reference graphs. The previous build resolved the whole checkout 10/10 times. This build used scoped resolution and delta publication 10/10 times. It preserved the 25 known parser gaps. Agreement with Graphify covers what the available parsers can extract.
+
+The table compares the earlier run on `06ad069` (same runtime as `1ed2e68`) with `1d63296`. The resolution column counts paths in the final edit batch. The next column separates paths eligible for replacement from those used only for context.
+
+| Case | Edit parses on both builds | Resolution paths | Selected + support | Edit (s) | Undo (s) |
+|---|---:|---:|---:|---:|---:|
+| 1 | 2 | 3587 → 225 | 5 + 220 | 59.079 → 33.108 | 63.438 → 29.864 |
+| 2 | 2 | 3587 → 21 | 2 + 19 | 60.131 → 29.336 | 59.799 → 30.325 |
+| 3 | 8 | 3588 → 615 | 46 + 569 | 61.154 → 36.031 | 73.952 → 37.632 |
+| 4 | 2 | 3588 → 509 | 39 + 470 | 68.174 → 32.914 | 75.002 → 32.689 |
+| 5 | 24 | 3593 → 798 | 38 + 760 | 70.272 → 41.506 | 70.072 → 42.364 |
+| **Median** | **2** | **3588 → 509** | — | **61.154 → 33.108** | **70.072 → 32.689** |
+
+Median edit time fell 45.9% and the median resolution batch shrank 85.8%. The previous parser optimization still accounts for the drop from 619 parses to two on a two-file edit. This change reduced the work after parsing. Undo batches contained 217, 19, 584, 483 and 805 paths respectively. Undo parse counts stayed at 2, 2, 7, 1 and 34.
+
+Only one of the three two-file edits finished within 30 seconds. Two missed by 3.108 and 2.914 seconds. Across all five edits, median provider extraction and resolution fell from 34.694 to 10.651 seconds. The median inventory scan took 7.548 seconds, finding import partners took 3.487 seconds and publication took 5.360 seconds. Stage medians come from different runs and do not add up to a single edit time.
+
+Each observation timed just the topology engine with `materialize=False` on a shared Linux host. Each story started from the same warmed state on the full checkout at `2422397`. After timing we reloaded the persisted generation and compared file records, node identities, labels, source locations, directed links, relation types and multiplicities against saved uncached results for the same revisions. Zero records were missing or extra. Patches and raw results stayed local. These are single observations from separate runs. They exclude other service graphs, semantic indexing, deferred aggregate synchronization and application tests.
+
+### Generated checks on Windows and macOS at 1d63296
+
+[Windows graph checks](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53282173462/job/165007165168) and [macOS graph checks](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53282173462/job/165012373562) each passed 14/14 comparisons against a clean extraction on a generated 122-file checkout. The [scenarios](topology_scenarios.py) cover initialization, reuse, six edits and their reversals. In the new shared-name case, adding a second use changes the identity of an untouched symbol. Both directions used scoped resolution and delta publication. GitHub cancelled the initial macOS graph job before it ran any steps. The retry passed on the same commit.
+
+Each OS passed 773 source tests, the same 773 installed tests, 54 audit tests and all three Node suites. Local Linux checks also passed those suites, the 14 generated comparisons and 17 field tests.
+
+The [installed benchmark](test_topology_install.py) used five alternating pairs on each hosted OS. Both versions used the same warm CPU session with BAAI/bge-small-en-v1.5, Graphify 0.9.130 and FAISS 1.15.1. This control edits two files in one service out of 500 files across two services. Both versions already resolve just two inputs here. Use the private replay table above for changes involving shared symbols.
+
+| Runner | Median edit (s) | Median topology stage (s) | Median no change (s) | Median edit + synchronization (s) |
+|---|---:|---:|---:|---:|
+| [Windows](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53282173462/job/165007165541) | 6.186 → 6.174 | 1.437 → 1.422 | 0.776 → 0.772 | 12.326 → 12.318 |
+| [macOS](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53282173462/job/165007165651) | 5.246 → 5.090 | 0.586 → 0.585 | 0.459 → 0.475 | 8.749 → 8.901 |
+
+Values compare `1ed2e68` with `1d63296`. The topology stage is included in edit time. The last column takes the median of paired sums. The newer edit was faster in three of five pairs on each OS. With synchronization included, the macOS median increased by 0.152 seconds. These controls show no consistent end-to-end speedup.
+
+Each edit parsed two files, embedded two documents and reused 500. Every pair matched all 502 vectors exactly. Two hybrid queries returned the same ordered top three results on the first pair per OS. Both sessions served all ten encoding requests. The hosted runners received only generated cases.
+
+### Repeat the ownership checks
+
+Use Python 3.12, the locked dependencies, the cached kit model and a separate checkout of [1ed2e68](https://github.com/vishwanathamnaveen/stockflow/commit/1ed2e68fa8d4855a93583cc498ce4e564b3fc706) for `PATH_TO_PREVIOUS`. The [workflow](../.github/workflows/incremental-topology.yml) and [matrix driver](full_matrix.py) set up the generated runs.
+
+```sh
+python -m pytest -q kit/reference-tests -k topology
+python audit/topology_scenarios.py
+python kit/tools/context/semantic_index.py session -- python audit/test_topology_install.py --scale --pairs 5 --release PATH_TO_PREVIOUS --previous-local
+```
+
+Run `python audit/qualify_topology.py LOCAL_CHECKOUT PRIVATE_RESULTS_DIRECTORY` only on the local benchmark machine with the private patches. Omit `--slice-graph` so every comparison covers the full checkout. Check both directions for equality, scoped publication and the size of the final resolution batch. For these ownership-aware runs, `incremental.counts.ownership_files` gives the batch size. The harness sums `requested` across all passes. The standard replay materializes the graph in its wall time. Use `incremental.counts.seconds` to isolate the interval before optional materialization. For the local edit table above we called the engine with the installed configuration and loaded the complete graph afterward.
+
+## Historical results for the six optimisations at 06ad069
 
 [Code changes](https://github.com/vishwanathamnaveen/stockflow/compare/e5e9af1...06ad069) · [Native matrix](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53275948591)
 
@@ -33,7 +105,7 @@ Inventory and integrity checks take time on every edit. Qualification also compa
 
 All five edits and all five reversals matched independent uncached graphs on the full local Linux checkout at `2422397`. We restored the same warmed baseline per story. After each refresh we reloaded the committed snapshot and compared the file inventory, node IDs, labels, source paths and locations, directed links, relation types and multiplicities. We found zero missing or extra records. Application patches and raw logs stayed local.
 
-**Resolution still spans the checkout in all ten cases.** The base graph has 669 code nodes without an owning file or an external marker. Of these, 366 have links associated with more than one file. All five edits touch such nodes. An early narrow trial added five spurious nodes, lost 15 links and added seven spurious links in one case. Until the provider can preserve the original file identities through merging, the safe path resolves the full inventory using reusable facts.
+**At 06ad069 resolution spanned the checkout in all ten cases.** The base graph has 669 code nodes without an owning file or an external marker. Of these, 366 have links associated with more than one file. All five edits touch such nodes. An early narrow trial added five spurious nodes, lost 15 links and added seven spurious links in one case. That revision therefore resolved the full inventory using reusable facts. See the P0-3 follow-up above for the newer behavior.
 
 | Case | Changed inputs | Edit parses | Undo parses | Edit paths submitted | Edit (s) | Undo (s) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -297,7 +369,7 @@ The private operator can additionally run `python audit/qualify_topology.py LOCA
 ### Remaining rollout checks
 
 - Measure the actual 119-target workload on a Windows workstation and a Mac with the same project configuration, model and checkout. Include a series of edits followed by one synchronization. Check the five-second no-change and 30-second two-file targets on that application. A generated two-service fixture cannot establish those times.
-- Preserve file ownership for shared symbols before Graphify merges them. Check unchanged callers against a fresh extraction in both directions before reducing resolution scope. Verify missing grammar coverage separately.
+- Profile the remaining inventory and publication checks. Measure whether fewer read-only inputs can preserve the same graph on unseen changes. Track the 25 missing parser results separately.
 - Verify restricted Windows file sharing and NTFS change-record availability. Test both case-sensitive and case-insensitive APFS and normalization variants. The hosted runs cover only the runner defaults. Measure contention independently.
 - Keep production packaging and the RC4 release workbook separate from experimental evidence. Ordinary service ownership, product test coverage, approvals and release evidence remain required.
 
