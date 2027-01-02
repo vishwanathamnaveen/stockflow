@@ -123,8 +123,8 @@ def inspect(mode):
 
 
 def tests(work):
-    env = dict(os.environ, JAVA_HOME=os.environ["JAVA_HOME_8_X64"])
-    env["PATH"] = env["JAVA_HOME"] + "/bin:" + env["PATH"]
+    env = os.environ.copy()
+    run(work, "mvn", "--version", env=env)
     failures = []
     for name, (_, _, classes) in CASES.items():
         app = work / name

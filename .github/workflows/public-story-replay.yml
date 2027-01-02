@@ -43,6 +43,13 @@ jobs:
       - name: Check the installed kit on the two affected modules
         if: runner.os != 'Linux'
         run: python audit/qualification/public_stories.py graphs
+      - name: Install the application JDK
+        if: runner.os == 'Linux'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '8'
+          overwrite-settings: false
       - name: Run targeted upstream reactor tests
         if: runner.os == 'Linux'
         run: python audit/qualification/public_stories.py tests
