@@ -1,12 +1,18 @@
 """Exercise the opt-in CLI in an installed application. Substitute only the offline encoder."""
 from __future__ import annotations
 
+import argparse
+from importlib.metadata import version
 import json
 import os
 from pathlib import Path
+import platform
+import shutil
+from statistics import median
 import subprocess
 import sys
 import tempfile
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +32,8 @@ class SentenceTransformer:
 """
 
 
-def test_installed_topology_refresh_and_catch_up():
+def _exercise(pairs=0):
+    """Zero runs the regression alone. Timed pairs restore the same complete warm checkout."""
     with tempfile.TemporaryDirectory(prefix="bf-local-") as work:
         folder = Path(work).resolve()
         app = folder / "Team space"
@@ -35,7 +42,8 @@ def test_installed_topology_refresh_and_catch_up():
         offline.mkdir()
         (offline / "sentence_transformers.py").write_text(ENCODER, encoding="utf-8")
         env = dict(os.environ, PYTHONUTF8="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
-                   GRAPHIFY_MAX_WORKERS="1", PYTHONDONTWRITEBYTECODE="1",
+                   GRAPHIFY_MAX_WORKERS="1", PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
+                   OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    PYTHONPATH=os.pathsep.join(filter(None, (str(offline), os.getenv("PYTHONPATH")))))
 
         def run(*args, expected=0):
@@ -70,20 +78,75 @@ def test_installed_topology_refresh_and_catch_up():
         first = run(*local)
         assert db.is_file() and not pending.exists(), first
         assert "graphify_all.py" not in first, first
-        billing.write_text("def total(n):\n    return n + 2\n", encoding="utf-8")
-        run(*check, "--incremental-topology", expected=2)
-        changed = run(*local)
-        evidence = json.loads(snapshot.read_bytes())
-        assert evidence["analysis_only"] and pending.is_file(), changed
-        assert evidence["refreshed"]["graphify"] == ["billing"], changed
-        assert evidence["refreshed"]["topology"]["mode"] == "scoped", changed
-        assert overall.read_bytes() == baseline and other.read_bytes() == untouched
-        generation = db.stat().st_mtime_ns, snapshot.read_bytes()
-        assert "No refresh needed" in run(*local)
-        run(*check, "--incremental-topology")
-        run(*check, expected=2)
-        assert generation == (db.stat().st_mtime_ns, snapshot.read_bytes())
-        run(refresh, "--stale")
-        run(*check)
-        assert not pending.exists()
-        assert json.loads(snapshot.read_bytes())["status"]["overall-graph"]["state"] == "fresh"
+        regular = (refresh, "--stale")
+        warm = folder / "warm"
+        if pairs:
+            shutil.copytree(app, warm)
+        rows = []
+
+        def timed(*args):
+            start = time.perf_counter()
+            output = run(*args)
+            return output, round((time.perf_counter() - start) * 1000, 2)
+
+        for index in range(pairs or 1):
+            order = ["regular", "incremental"] if pairs else ["incremental"]
+            if index % 2:
+                order.reverse()
+            row = {"pair": index + 1, "order": order}
+            for mode in order:
+                if pairs:
+                    print(f"Timing pair {index + 1}/{pairs} {mode}", flush=True)
+                    # Keep the absolute checkout path and all graph receipts identical.
+                    shutil.rmtree(app)
+                    shutil.copytree(warm, app)
+                scoped = mode == "incremental"
+                cmd = local if scoped else regular
+                billing.write_text("def total(n):\n    return n + 2\n", encoding="utf-8")
+                run(*check, "--incremental-topology", expected=2)
+                changed, row[mode + "_edit_ms"] = timed(*cmd)
+                evidence = json.loads(snapshot.read_bytes())
+                assert evidence["refreshed"]["graphify"] == ["billing"], changed
+                assert len(evidence["attempts"]) == 1, changed
+                assert other.read_bytes() == untouched
+                if scoped:
+                    assert evidence["analysis_only"] and pending.is_file(), changed
+                    assert evidence["refreshed"]["topology"]["mode"] == "scoped", changed
+                    assert overall.read_bytes() == baseline
+                else:
+                    assert "topology" not in evidence["refreshed"] and not pending.exists(), changed
+                generation = db.stat().st_mtime_ns, snapshot.read_bytes()
+                output, row[mode + "_noop_ms"] = timed(*cmd)
+                assert "No refresh needed" in output, output
+                if scoped:
+                    run(*check, "--incremental-topology")
+                    run(*check, expected=2)
+                assert generation == (db.stat().st_mtime_ns, snapshot.read_bytes())
+                if scoped:
+                    output, row["catch_up_ms"] = timed(*regular)
+                    assert "graphify_all.py" in output, output
+                    row["incremental_plus_catch_up_ms"] = round(row["incremental_edit_ms"] + row["catch_up_ms"], 2)
+                run(*check)
+                assert not pending.exists()
+                assert json.loads(snapshot.read_bytes())["status"]["overall-graph"]["state"] == "fresh"
+            rows.append(row)
+        return rows
+
+
+def test_installed_topology_refresh_and_catch_up():
+    _exercise()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pairs", type=int, choices=range(1, 6), default=3)
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("timing requires enabled validation assertions")
+    results = _exercise(args.pairs)
+    medians = {k: round(median(row[k] for row in results), 2) for k in results[0] if k.endswith("_ms")}
+    report = dict(os=platform.system(), release=platform.release(), arch=platform.machine(),
+                  python=platform.python_version(), graphify=version("graphifyy"), faiss=version("faiss-cpu"),
+                  encoder="offline test double", services=2, edited_files=1, pairs=args.pairs,
+                  medians=medians, runs=results)
+    print("INSTALLED_TIMING " + json.dumps(report), flush=True)

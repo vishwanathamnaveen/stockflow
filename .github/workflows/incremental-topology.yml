@@ -21,7 +21,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 20
     env:
       PYTHONUTF8: '1'
       PYTHONHASHSEED: '0'
@@ -39,9 +39,11 @@ jobs:
           python-version: '3.12'
       - name: Install the RC4 graph provider
         run: |
-          python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt "graphifyy[sql]"
+          python -m pip install --only-binary=:all: -c kit/scaffold/constraints-context.txt "graphifyy[sql]" faiss-cpu pypdf openpyxl Jinja2
       - name: Compare five generated edits and reversals with uncached full extraction
         run: python audit/topology_scenarios.py
+      - name: Time five paired installed refreshes and deferred synchronization
+        run: python audit/test_topology_install.py --pairs 5
 
   regression:
     name: Source and installed suites on ${{ matrix.os }}

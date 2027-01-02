@@ -705,6 +705,9 @@ def main(argv: list[str] | None = None) -> int:
     except RefreshLocked as exc:
         print(f"BLOCKED: {exc}")
         return 3
+    if local_stats := done.get("topology"):
+        print("Local topology", local_stats.get("mode"), "changed inputs", local_stats.get("changed"),
+              "affected targets", ", ".join(local_stats.get("affected_targets", ())) or "none recorded")
     changed = len(done["graphify"]) + len(done["enrich"])
     print(f"Changed {changed}, reused {len(touched)-changed}, tests run {len(tested)}, failed 0")
     if args.task and not args.tests:

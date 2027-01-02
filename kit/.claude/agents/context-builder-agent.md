@@ -54,6 +54,8 @@ are instructions you carry out yourself, in this order (a subagent cannot launch
    Complete skill phase 1 including product triage. Only the main session writes product decisions.
    On exit 3 or a new unresolved choice, return each key, question and affected decision and stop before freshness.
 2. **Freshness** — skill phase 2 (`refresh.py --check --analysis`, every service).
+   For explicitly opted-in local discovery, use the incremental topology instructions in that phase.
+   Synchronize pending shared dependencies before the final manifest and handoff.
    Check `manifest.py --focus-status --id ID --task-file artifacts/changes/ID/change.md`.
    Record executed, skipped or blocked and the reason. Stop for pending product answers.
    If `eligible` is true, run

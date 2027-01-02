@@ -62,6 +62,13 @@ opening the file.
    From `--stale`: exit 3 = a refresh is running: wait;
    exit 1 = a stage failed: STOP and report it. Nothing refreshes on its own (hooks do not run in Claude Code), so
    check even when you changed nothing yourself.
+   When the user opts into incremental topology for local analysis, add `--incremental-topology`
+   to both `refresh.py --stale` and `refresh.py --check --analysis`. Keep every service in scope.
+   Read the pending and coverage indicators. The local index reports candidate affected targets.
+   Never use a pending overall graph or its reports. Before relying on shared dependencies, generating
+   a final implementation plan, approving, dispatching execution, reviewing or exporting, run ordinary
+   `refresh.py --stale` and verify with `refresh.py --check --analysis` without the incremental option.
+   Existing test, approval and release checks still apply.
 3. **Discovery run.** Check `python tools/context/manifest.py --focus-status --id ID --task-file artifacts/changes/ID/change.md`.
    Stop on pending questions. When `eligible` is true, run the builder's `--focus 2` step after freshness.
    When false with only missing optional facts, keep ordinary discovery. A ticket listing criteria alone

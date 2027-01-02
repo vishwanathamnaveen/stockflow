@@ -20,8 +20,14 @@ _TABLES = {"files": ("owner", "digest"), "nodes": ("source_file", "label"),
 
 
 def changes(previous_files, current_files):
-    return {p for p in previous_files.keys() | current_files.keys()
-            if previous_files.get(p) != current_files.get(p)}
+    """File stamps permit cached reads. A new inode with identical input facts is a no-op."""
+    def identity(row):
+        return {k: v for k, v in row.items() if k != "stamp"}
+
+    return (previous_files.keys() ^ current_files.keys()) | {
+        p for p in previous_files.keys() & current_files.keys()
+        if identity(previous_files[p]) != identity(current_files[p])
+    }
 
 
 def affected(snapshot, changed_paths):

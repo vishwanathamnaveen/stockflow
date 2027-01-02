@@ -17,6 +17,7 @@ import tempfile
 import time
 
 from graph_state import DOC_EXCLUDES, POLICY
+from retrieval import _stamp as source_stamp
 import topology_store as store
 
 DB = "topology.sqlite3"
@@ -63,7 +64,7 @@ def _relative(root, raw):
     return path.relative_to(root).as_posix()
 
 
-def inventory(root, cache, owners):
+def inventory(root, cache, owners, previous):
     from graphify.detect import detect, is_resolution_input
     scan = detect(root, follow_symlinks=False, extra_excludes=list(DOC_EXCLUDES), cache_root=cache)
     paths = {_relative(root, p) for p in scan["files"]["code"]}
@@ -82,7 +83,18 @@ def inventory(root, cache, owners):
         parts = name.split("/")
         owner = next((owners[prefix] for i in range(len(parts)-1, -1, -1)
                       if (prefix := "/".join(parts[:i])) in owners), "overall")
-        files[name] = dict(**_fingerprint(root / name), owner=owner, code=name in paths,
+        path = root / name
+        stamp = source_stamp(path)
+        prior = previous.get(name)
+        # Windows creation time is insufficient. The existing retrieval helper
+        # returns None without an independent change indicator, forcing a read.
+        if stamp and prior and stamp == prior.get("stamp"):
+            facts = {k: prior[k] for k in ("digest", "identifiers")}
+        else:
+            facts = _fingerprint(path)
+            if stamp and stamp != source_stamp(path):
+                raise ValueError("source changed while reading topology facts")
+        files[name] = dict(**facts, stamp=stamp, owner=owner, code=name in paths,
                            resolution=name in policy)
     return files
 
@@ -155,6 +167,25 @@ def _scope(before, changed, names):
     return impacted, impacted | (neighbors & names)
 
 
+def _membership_inputs(before, changed, names):
+    """Invalidate previous callers and importers if paths were added, moved or removed.
+
+    A newly added definition can bind a formerly external import with no incoming
+    edges in the old graph. Include stubs and ambiguous references explicitly.
+    Re-resolve over the whole provider inventory, reusing other cached parses.
+    """
+    origins = {n["id"]: n.get("source_file") for n in before["nodes"]}
+    rerun = set(changed)
+    for edge in before["edges"]:
+        target = origins[edge["target"]]
+        if (target in changed or not target or edge["relation"] == "imports"
+                or edge.get("confidence") == "AMBIGUOUS"):
+            source = origins[edge["source"]] or edge.get("source_file")
+            if source in names:
+                rerun.add(source)
+    return (store.affected(before, changed) | rerun) & names
+
+
 def _merge(before, part, impacted, selected):
     """Only reuse a boundary whose definitions and external bindings are stable."""
     nodes, edges, gaps = part
@@ -205,13 +236,15 @@ def _run(root, state, clean, owners, evidence, verify):
     prev = None if clean else store.load(path)
     if not clean and prev is None and path.exists():
         store.quarantine(path)
-    config = dict(format=2, root=root.as_posix(), provider=_provider(), excludes=list(DOC_EXCLUDES))
-    files = inventory(root, state, owners)
-    names = {k for k, v in files.items() if v["code"]}
+    config = dict(format=3, root=root.as_posix(), provider=_provider(), excludes=list(DOC_EXCLUDES))
     previous = prev["files"] if prev else {}
+    files = inventory(root, state, owners, previous)
+    names = {k for k, v in files.items() if v["code"]}
     changed = store.changes(previous, files)
-    reset = (not prev or prev["meta"].get("config") != config or files.keys() != previous.keys()
-             or any(files[k]["resolution"] for k in changed))
+    membership = files.keys() != previous.keys()
+    reset = (not prev or prev["meta"].get("config") != config or
+             any(files.get(k, {}).get("resolution") or previous.get(k, {}).get("resolution")
+                 for k in changed))
     stats = dict(files=len(names), changed=len(changed), passes=[],
                  scan_s=round(time.monotonic()-started, 4))
     def finish(snapshot):
@@ -220,7 +253,7 @@ def _run(root, state, clean, owners, evidence, verify):
         return {"snapshot": snapshot, "metrics": stats}
     result = None
     attempted = False
-    if not reset:
+    if not reset and not membership:
         if not changed:
             stats["mode"] = "reuse"
             if prev["meta"].get("evidence") == evidence:
@@ -240,14 +273,24 @@ def _run(root, state, clean, owners, evidence, verify):
                     stats["mode"] = "scoped"
     if result is None:
         stats["mode"] = "clean" if clean else "bootstrap" if not prev else "rebuild" if reset else "resolve"
-        # Only identity, membership and resolution-policy changes invalidate all parses.
-        force = names if reset else set() if attempted else changed
+        if reset:
+            force = names
+        elif membership:
+            force = _membership_inputs(prev, changed, names)
+            stats["membership"] = True
+        else:
+            force = set() if attempted else changed
         result = _extract(root, state, names, force, stats)
     nodes, edges, gaps = result
     snapshot = dict(files=files, nodes=nodes, edges=edges,
                     meta=dict(config=config, evidence=evidence, gaps=sorted(gaps)))
     if not clean:
+        if prev and changed:
+            # Include callers of deleted symbols as well as new or newly bound callers.
+            impacted = store.affected(prev, changed) | store.affected(snapshot, changed)
+            stats["affected_targets"] = sorted({registry[p]["owner"] for p in impacted
+                                                for registry in (previous, files) if p in registry})
         def stable():
-            return inventory(root, state, owners) == files and (verify is None or verify())
+            return inventory(root, state, owners, files) == files and (verify is None or verify())
         snapshot["generation"] = store.publish(path, snapshot, expected=prev and prev["generation"], verify=stable)
     return finish(snapshot)
