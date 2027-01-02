@@ -2,7 +2,7 @@
 
 **Decision, 2 January 2027.** Keep the feature opt-in. Use the normal refresh when the next step needs the complete cross-service graph. During a sequence of small edits, local analysis can postpone one expensive aggregate build until the end. One edit followed immediately by synchronization pays for both operations.
 
-[Experiment branch](https://github.com/vishwanathamnaveen/stockflow/tree/codex/incremental-topology-win-mac) · [RC4 base](https://github.com/vishwanathamnaveen/stockflow/commit/fdb5d52f84e82bb701070ca403bfe3389119fff5) · [Testing guide](../P0-CHANGES-AND-TESTING.txt) · [Native results](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53265400291)
+[Experiment branch](https://github.com/vishwanathamnaveen/stockflow/tree/codex/incremental-topology-win-mac) · [RC4 base](https://github.com/vishwanathamnaveen/stockflow/commit/fdb5d52f84e82bb701070ca403bfe3389119fff5) · [Testing guide](../P0-CHANGES-AND-TESTING.txt) · [Tested code](https://github.com/vishwanathamnaveen/stockflow/commit/fb496b211a91958e15a630777b495e32f815eb2f) · [Native results](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242)
 
 ## Try the installed kit
 
@@ -12,6 +12,22 @@ Install this branch in a disposable checkout using the usual locked toolchain. R
 python tools/context/refresh.py --stale
 python tools/context/refresh.py --stale --incremental-topology
 ```
+
+For a series of small edits, you can share one offline CPU encoder. With the installed kit environment active and the configured model already cached, start **one** trusted local shell. Choose the command for your operating system.
+
+Windows PowerShell
+
+```powershell
+python tools/context/semantic_index.py session -- powershell.exe -NoLogo -NoProfile
+```
+
+macOS
+
+```sh
+python tools/context/semantic_index.py session -- /bin/zsh -f
+```
+
+Wait for `ENCODER_SESSION_READY`. The startup cost is paid once per shell. Descendants inherit offline model settings and access to the encoder. Use only trusted commands in this shell. Without a verified offline model or local transport, the launcher prints a warning and continues with ordinary builds. Launching a separate session for every edit loses the startup benefit.
 
 After an edit, run the following pair. The second command is read-only. Repeat after another edit to postpone the aggregate work across both changes.
 
@@ -29,6 +45,8 @@ python tools/context/refresh.py --stale
 python tools/context/refresh.py --check --analysis
 ```
 
+If you started a session, type `exit` to end it and check `ENCODER_SESSION_RESULTS` for the number of requests served and declined. A request counts one batch, regardless of the document count. The model and local endpoint close with the launcher.
+
 For release, use the existing `--stale --tests` and `--check --strict` process and all normal approval gates. The opt-in option cannot be combined with task selection, test execution or strict validation. On interruption, wait for the writer to finish or follow normal lock recovery. Run the ordinary commands to recover. Never remove a live lock, overwrite a receipt or clear the pending marker manually. Stop using the option to return to normal operation.
 
 ## What changed and why
@@ -42,7 +60,86 @@ For release, use the existing `--stale --tests` and `--check --strict` process a
 | P0-5 | [Refresh](../kit/tools/context/refresh.py) and [graph builder](../kit/scripts/graphify_all.py) refresh affected service graphs and semantic evidence. They defer the separate aggregate, its clustering and reports. [Workflow](../kit/tools/context/workflow.py) protects dispatch and phase changes. | Shared roots, missing baselines and unsafe changes use synchronization. No global forced update runs on the eligible fast path. The normal recovery path may rebuild. |
 | P0-6 | [Native workflow](../.github/workflows/incremental-topology.yml) tests generated sources on Windows and macOS. The [private replay](qualify_topology.py) compares actual changes locally. | Native runs use generated inputs only. Native DolphinScheduler wall time, cold builds, agent token savings and the full filesystem matrix remain unqualified. |
 
-## Qualification evidence
+## Three performance changes at fb496b2
+
+1. **Dependency resolution.** [Topology extraction](../kit/tools/context/topology.py) keeps the provider's binding metadata in the local snapshot. When files appear, move or disappear, it asks the installed provider for affected importers, including callers of deleted targets. It invalidates those parses and changed live inputs. The full inventory remains available to resolve new bindings. Missing or incompatible provider hooks cause a conservative reparse. The snapshot format change requires a one-time rebuild of the local cache.
+2. **Topology maintenance.** [SQLite storage](../kit/tools/context/topology_store.py) reuses verified stamps for unchanged scalar facts from the same generation. Nested or ambiguous rows take the full serialization path. Integrity checks, duplicate edges, source validation and transaction rollback still apply. Provider discovery also skips reading unrelated package metadata where possible. [Refresh](../kit/tools/context/refresh.py) can skip a redundant semantic build when only the initial local snapshot or the aggregate is due and the semantic index verifies as fresh.
+3. **Repeated model loading.** The [encoder session](../kit/tools/context/embedding_session.py) reuses the existing encoder and batching code through an authenticated local pipe or socket. It handles at most 32 changed documents in one bounded CPU batch. Full builds, other devices, pending checkpoints, incompatible model identities and oversized requests use the existing build path. It does not accelerate the initial full embedding pass.
+
+## Native results for repeated edits
+
+[All four jobs passed](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242). The [Windows x64](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242/job/164965342140) and [macOS 15 arm64](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242/job/164965341979) jobs compared [22ea128](https://github.com/vishwanathamnaveen/stockflow/commit/22ea12881f9f3219c1fc8a2c831dc9189d6f1254) with [fb496b2](https://github.com/vishwanathamnaveen/stockflow/commit/fb496b211a91958e15a630777b495e32f815eb2f). Both revisions ran the installed incremental mode with Graphify 0.9.130, FAISS 1.15.1 and BAAI/bge-small-en-v1.5 on CPU. The new revision shared one encoder session. The previous revision loaded its encoder for each edit.
+
+The [installed benchmark](test_topology_install.py) alternated the order of five pairs, restoring separate warmed checkouts at the same path. Each run changed two of 500 generated files in one of two services. Times below are medians in seconds. Each cell shows **previous → current**. The last column sums the edit and subsequent aggregate synchronization within each observation before taking the median.
+
+| Platform | Two-file edit | No change | Later sync | Edit plus sync |
+|---|---:|---:|---:|---:|
+| Windows | 12.671 → 6.030 | 0.673 → 0.645 | 6.073 → 5.943 | 18.746 → 12.006 |
+| macOS | 14.248 → 7.067 | 0.615 → 0.549 | 4.740 → 4.711 | 19.797 → 11.854 |
+
+All five warm edits were faster on each OS. The median fell 52.4% on Windows and 50.4% on macOS. These figures exclude one-time session startup. For the totals below, we added the measured session load once to the sum of the five new runs. Each run started from the same warm state. The totals exclude setup, cache initialization, restoring the checkout, unchanged checks and test harness overhead.
+
+| Platform | Session load (s) | Five edits (s) | Saved | Five edits with five syncs (s) | Saved |
+|---|---:|---:|---:|---:|---:|
+| Windows | 5.594 | 63.993 → 35.824 | 44.0% | 94.334 → 66.124 | 29.9% |
+| macOS | 7.761 | 71.954 → 41.847 | 41.8% | 95.736 → 65.256 | 31.8% |
+
+Most of the improvement came from the semantic stage. The component medians below are independent and omit other subprocess and verification costs. The affected service graph step got slightly slower on Windows.
+
+| Platform | Service graph extraction and enrichment (s) | Local topology (s) | Semantic index (s) |
+|---|---:|---:|---:|
+| Windows | 1.875 → 2.016 | 1.782 → 1.672 | 7.140 → 0.531 |
+| macOS | 2.110 → 1.877 | 1.363 → 1.153 | 9.001 → 2.619 |
+
+Each arm parsed two files, re-embedded two documents and reused 500. All 502 vectors matched by document ID in every pair on both systems, with a maximum absolute difference of zero. Both hybrid queries returned the same ordered top three IDs in the first pair on each platform. Each session served five requests and declined zero. These checks cover the generated corpus only. They do not establish retrieval recall or agent token savings.
+
+The [storage trial](topology_store_trial.py) ran five alternating pairs against the same 1,000-file, 10,000-node, 40,000-link snapshot. Reads include integrity verification. The new reader spends more time preparing reusable stamps. The lower publication cost reduced the median total on both hosted systems.
+
+| Platform | Read (ms) | Publish (ms) | Read plus publish (ms) | Total saved |
+|---|---:|---:|---:|---:|
+| Windows | 431.38 → 434.23 | 523.81 → 278.89 | 970.56 → 736.22 | 24.1% |
+| macOS | 407.01 → 464.36 | 551.91 → 217.41 | 933.51 → 678.67 | 27.3% |
+
+On the secondary Linux host the same store trial was sensitive to load. While other runs were active, the median total rose from 2,408.52 to 2,556.48 ms. After the replay ended it fell from 1,850.33 to 1,642.76 ms. Keep both the verification and the publication time in workstation measurements.
+
+Each native runner passed 699 source tests, the same 699 tests after installation, 54 audit tests and three Node suites. Separate [Windows](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242/job/164965342215) and [macOS](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242/job/164965342259) jobs passed 12/12 generated graph checks each, including additions, deletions, case-only renames and reversals. Their 500-file timing control used a substitute encoder and compared ordinary with local refresh on the same new installation. The difference was small on both systems (7.309 → 7.252 s on Windows and 4.601 → 4.539 s on macOS).
+
+### Repeat the paired comparison
+
+Use the locked environment and cached kit model. Set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` and `GRAPHIFY_MAX_WORKERS` to 1 and `PYTHONHASHSEED` to 0, as in [the native matrix](full_matrix.py). Replace `PATH_TO_PREVIOUS` with a separate source checkout or unpacked Git archive of `22ea128`. Run from the new kit repository root.
+
+```sh
+python audit/topology_store_trial.py PATH_TO_PREVIOUS
+python kit/tools/context/semantic_index.py session -- python audit/test_topology_install.py --scale --pairs 5 --release PATH_TO_PREVIOUS --previous-local
+```
+
+Check `STORE_TIMING`, `ENCODER_SESSION_READY`, `BGE_SEARCH_MATCH`, `INSTALLED_TIMING` and `ENCODER_SESSION_RESULTS`. Keep startup separate from each edit. The paired test requires a real encoder session and fails if it falls back.
+
+## Five private stories on the full checkout at fb496b2
+
+The Linux replay used the exact five patches locally on DolphinScheduler at `2422397`. Each started from the same baseline of 3,587 code inputs. Each edit was compared with an independent uncached graph, and its reversal with the clean base after checking that the source was restored. All ten comparisons matched. There were zero missing or extra file entries, nodes or directed links, including relation, location and multiplicity. Only generated application inputs went to the hosted jobs.
+
+Times are single observations in seconds. Counts apply to the forward edit. “Forced” counts live paths explicitly sent for reparse. “Parsed” includes additional provider cache misses. Two paths in case 3 were outside the graph inventory.
+
+| Case | Patch paths | Changed inputs | Forced | Parsed | Reused | Clean edit | Incremental edit | Incremental undo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2 | 2 | 2 | 619 | 2,968 | 110.862 | 94.375 | 72.034 |
+| 2 | 2 | 2 | 2 | 619 | 2,968 | 99.590 | 72.324 | 73.673 |
+| 3 | 10 | 8 | 8 | 625 | 2,963 | 103.332 | 77.068 | 75.952 |
+| 4 | 2 | 2 | 2 | 619 | 2,969 | 102.228 | 73.989 | 83.659 |
+| 5 | 24 | 24 | 24 | 641 | 2,952 | 139.709 | 92.599 | 97.535 |
+
+The median forward time was **77.068 s incremental versus 103.332 s clean**, a 25.4% reduction. All five incremental edits finished faster than their clean references. The candidate includes SQLite publication and verification. The clean reference does not write a persistent snapshot. This is a structural comparison on a shared host. The timing excludes leaf service refresh, the model, application tests, report generation and agent work.
+
+In the earlier isolated run of case 4, the same two changed inputs triggered 3,143 parses. The new run scheduled **619 parses**, 80.3% fewer, and reused 2,969. The provider excluded 592 inputs from parse caching and 25 inputs lacked the optional HCL grammar. The latter gaps were present in both arms of every comparison. All ten directions still required repository-wide resolution. The largest reversal selected 16 additional importer paths and forced 34 live inputs in total. The importer checks can widen the work even when the patch is small.
+
+### Local regression and consecutive edits
+
+Linux passed 699 source tests, the same 699 installed tests, 54 audit tests, 17 field checks and three Node suites. Both 699-test runs emitted 37 warnings from the provider switching cache roots during independent reference comparisons. The local sandbox disallows the session socket, so the real shared BGE transport was verified on the hosted Windows and macOS runners.
+
+A separate local installation check used the 500-file generated fixture and a substitute encoder. It applied five successive two-file edits without restoring the checkout between edits. Each refresh parsed two inputs, embedded two documents, reused 500 and kept the aggregate pending. Each unchanged repeat left the snapshot and database generation intact. Local analysis passed, while ordinary analysis returned 2 until a single final synchronization restored a fresh aggregate and reused all 502 documents. This check covers sequencing only.
+
+## Historical measurements before fb496b2
 
 ### Installed comparison against RC4 with BGE
 
@@ -105,7 +202,7 @@ Case 4 was also repeated alone on the full checkout with the final comparator. B
 
 No private patches, checkout files or raw replay logs are included. These measurements exclude application tests, service discovery, the semantic model, agent execution and overall report generation.
 
-### Reproduction and outstanding evidence
+## Reference runs and rollout checks
 
 Run the following from the kit source checkout in the locked environment. The generated checks need no private project input. The real-encoder trial needs the normal model cache and an unpacked, separate RC4 source checkout at `fdb5d52`. Results include stage times, edit and no-change medians and maxima, parse counts and embedding reuse. No application data is uploaded by these commands.
 
@@ -121,15 +218,9 @@ The private operator can additionally run `python audit/qualify_topology.py LOCA
 ### Remaining rollout checks
 
 - Measure the actual 119-target workload on a Windows workstation and a Mac with the same project configuration, model and checkout. Include a series of edits followed by one synchronization. Check the five-second no-change and 30-second two-file targets on that application. A generated two-service fixture cannot establish those times.
-- Investigate broad invalidation on additions, moves and deletions. Preserve complete comparisons for previously unresolved imports and unchanged callers before reducing the resolution scope.
+- Profile remaining full-corpus resolution and provider cache exclusions. Keep checking unchanged callers against clean output before reducing the resolution scope. Verify missing grammar coverage separately.
 - Verify restricted Windows file sharing and NTFS change-record availability. Test both case-sensitive and case-insensitive APFS and normalization variants. The hosted runs cover only the runner defaults. Measure contention independently.
 - Keep production packaging and the RC4 release workbook separate from experimental evidence. Ordinary service ownership, product test coverage, approvals and release evidence remain required.
-
-### Follow-up priorities
-
-1. Limit importer checks after membership changes only where provider evidence can prove old bindings are unaffected. Retain full parity comparisons and a safe fallback.
-2. Profile inventory, database validation and semantic model startup separately on Windows and macOS. Require a repeatable end-to-end gain before enabling the option by default.
-3. Repeat on the intended workstation filesystems, then prepare rollout materials. Keep Linux as a compatibility check.
 
 ## Historical in-memory prototype, before P0
 
