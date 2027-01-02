@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 
 KIT = Path(__file__).resolve().parents[2]
 BASE = "2422397970ed28d12c78e21eee9a3cf79df521bf"
+CONTROL = "f2f1d94e0b74641347616c6791d72de64a4997d7"
 UPSTREAM = "https://github.com/apache/dolphinscheduler.git"
 MODULES = ("dolphinscheduler-api", "dolphinscheduler-dao")
 CASES = {
@@ -66,6 +67,18 @@ def prepare(work):
     registry.parent.mkdir()
     registry.write_text("services:\n" + "".join(
         f"  {m}:\n    path: {m}\n    package: src/main/java\n" for m in MODULES), encoding="utf-8")
+    # Install both releases against the same application and locked toolchain.
+    # Fetch only the pinned public control into a disposable checkout.
+    prior = work / "kit-before"
+    run(work, "git", "init", "-q", prior)
+    run(prior, "git", "config", "core.autocrlf", "false")
+    remote = subprocess.check_output(["git", "remote", "get-url", "origin"], cwd=KIT, text=True).strip()
+    run(prior, "git", "fetch", "-q", "--depth=1", remote, CONTROL)
+    run(prior, "git", "checkout", "-q", "--detach", CONTROL)
+    shutil.copytree(app, work / "uninstalled")
+    run(prior, sys.executable, "install.py", app, "--apply", "--no-dashboard", "--no-discover")
+    app.rename(work / "control")
+    (work / "uninstalled").rename(app)
     run(KIT, sys.executable, "install.py", app, "--apply", "--no-dashboard", "--no-discover")
     run(app, sys.executable, "scripts/setup_toolchain.py", "--venv", work / "env", "--installer", "pip")
 
@@ -78,19 +91,25 @@ def graphs(work):
     refresh = (exe, "tools/context/refresh.py")
     edit = (*refresh, "--stale", "--incremental-topology")
     check = (*refresh, "--check", "--analysis")
-    run(app, *refresh, "--stale")
-    run(app, *edit)
-    run(app, *check)
-    run(app, exe, Path(__file__).resolve(), "queries")
-    saved = work / "prepared"
-    shutil.copytree(app, saved)
+    app.rename(work / "candidate")
+    for arm in ("control", "candidate"):
+        (work / arm).rename(app)
+        print("Preparing", arm, flush=True)
+        run(app, *refresh, "--stale")
+        run(app, *edit)
+        run(app, *check)
+        run(app, exe, Path(__file__).resolve(), "queries", arm)
+        app.rename(work / arm)
     mismatches = []
     pending = app / "var/context/aggregate-pending.json"
     receipt = app / "var/context/snapshot.json"
-    for number, name in enumerate(CASES):
-        if number:
-            app.rename(work / "first")
-            shutil.copytree(saved, app)
+    # Alternate order and restore each run at its original absolute path.
+    trials = [(name, arm) for i, name in enumerate(CASES)
+              for arm in (("control", "candidate") if i % 2 == 0 else ("candidate", "control"))]
+    for name, arm in trials:
+        control = arm == "control"
+        shutil.copytree(work / arm, app)
+        print("Running", name, arm, flush=True)
         run(app, "git", "apply", work / (name + ".diff"))
         seconds = run(app, *edit)
         snapshot = json.loads(receipt.read_bytes())
@@ -107,9 +126,7 @@ def graphs(work):
             rebuilt = json.loads(receipt.read_bytes())
             metrics = rebuilt["refreshed"].get("topology")
             if not metrics:
-                print("No current local topology for", name, flush=True)
-                mismatches.append(name)
-                continue
+                raise SystemExit(f"No local topology after recovery for {name} ({arm})")
         run(app, *check, "--incremental-topology")
         noop = run(app, *edit)
         deferred = pending.is_file()
@@ -120,24 +137,35 @@ def graphs(work):
         print(completion.stdout, flush=True)
         reused = "Aggregate: verified local topology" in completion.stdout
         shared = json.loads(receipt.read_bytes())
-        if fallback or not reused:
+        if not control and (fallback or not reused):
             mismatches.append(name + " (unexpected extraction)")
-        if not deferred or pending.exists():
+        if (not control and not deferred) or pending.exists():
             mismatches.append(name + " (incorrect publication state)")
-        if not metrics.get("indexed") or metrics.get("repository_resolution") is not False:
+        if not control and (not metrics.get("indexed") or metrics.get("repository_resolution") is not False):
             mismatches.append(name + " (unverified scoped resolution)")
         run(app, *check)
-        print("REPLAY_RESULT", json.dumps(dict(case=name, edit_s=seconds, noop_s=noop, sync_s=sync,
+        print("REPLAY_CONTROL" if control else "REPLAY_RESULT", json.dumps(dict(
+              case=name, edit_s=seconds, noop_s=noop, sync_s=sync,
               recovery_s=recovery, fallback=fallback, sync_reused=reused, passes=metrics["passes"],
               deferred=deferred, edit_stages=snapshot["stages"], sync_stages=shared["stages"],
               mode=metrics["mode"], gaps=metrics["gaps"], indexed=metrics.get("indexed"),
               broad=metrics.get("repository_resolution"), semantic=snapshot["semantic_index"])), flush=True)
+        app.rename(work / (name + "-" + arm))
+    for name in CASES:
+        # Baseline graph mismatches are measured defects. Only the candidate
+        # must match both clean references. Compare after all timed trials.
+        (work / (name + "-control")).rename(app)
+        run(app, exe, Path(__file__).resolve(), "control", name)
+        app.rename(work / (name + "-control"))
+        (work / (name + "-candidate")).rename(app)
         # A mismatch on one story must fail this job without suppressing
         # evidence from the next independent warm checkout.
         try:
             run(app, exe, Path(__file__).resolve(), "compare", name)
         except subprocess.CalledProcessError:
             mismatches.append(name)
+        finally:
+            app.rename(work / (name + "-candidate"))
     if mismatches:
         raise SystemExit("Topology comparison failed for " + ", ".join(mismatches))
 
@@ -173,7 +201,7 @@ def inspect(mode):
             hits = si.search(query, k=100, types=si.SEED_TYPES)
             paths = list(dict.fromkeys(link["file"] for h in hits for link in h["links"] if link.get("file")))
             assert paths
-            print("REPLAY_QUERY", json.dumps(dict(case=name, model=meta["model"], docs=len(docs),
+            print("REPLAY_QUERY", json.dumps(dict(case=name, arm=sys.argv[2], model=meta["model"], docs=len(docs),
                   revision=meta["encoder"].get("revision"), files=paths[:10])), flush=True)
         return
     import topology
@@ -187,6 +215,10 @@ def inspect(mode):
                         ("extra", right["links"] - left["links"])):
         details[label] = dict(relations=Counter(row[2] for row in diff.elements()),
                               source_files=len({row[3] for row in diff}))
+    if mode == "control":
+        print("REPLAY_BASELINE", json.dumps(dict(case=sys.argv[2], revision=CONTROL,
+              counts=compare(left, right), same_gaps=same_gaps)), flush=True)
+        return
     print("REPLAY_PARITY", json.dumps(dict(case=sys.argv[2], counts=compare(left, right),
           same_gaps=same_gaps, link_differences=details)), flush=True)
     exported = published(sys.argv[2])
@@ -222,7 +254,7 @@ def tests(work):
 
 if __name__ == "__main__":
     action = sys.argv[1]
-    if action in ("queries", "compare"):
+    if action in ("queries", "compare", "control"):
         inspect(action)
     else:
         {"prepare": prepare, "tests": tests, "graphs": graphs}[action](Path(os.environ["RUNNER_TEMP"]) / "public-ds")
