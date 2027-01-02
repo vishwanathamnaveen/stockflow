@@ -44,7 +44,7 @@ LANGUAGES = {".py": "python", ".java": "java", ".kt": "kotlin", ".kts": "kotlin"
 SKIP = {".git", ".venv", "venv", ".venv-context", "node_modules", "target", "build", "dist", "out", "bin", "obj",
         ".gradle", ".mvn", "vendor", "__pycache__", "graphify-out", ".idea", ".vs", ".vscode", "coverage", ".next",
         ".nuxt", ".tox", ".pytest_cache", "site-packages", ".terraform", "TestResults"}
-KIT = {"tools/context", ".claude", "artifacts", "graphs", "var", "knowledge", "docs/context-engine",
+KIT = {"tools/context", "tools/token-report.mjs", ".claude", "artifacts", "graphs", "var", "knowledge", "docs/context-engine",
        "scripts/_paths.py", "scripts/graphify_all.py", "scripts/run_tests.py", "scripts/intake-safety-scan.py",
        "scripts/setup_toolchain.py"}
 LIB_NAMES = re.compile(r"^(common|commons|shared|share|core|lib|libs|library|utils?|sdk|base|platform-common|.*-common|"
@@ -183,11 +183,51 @@ def _pom_artifact(pom: str) -> str | None:
 
 # These artifacts may require investigation even without a supported code adapter.
 REVIEW_EXTENSIONS = {".sql", ".cbl", ".cob", ".cpy", ".sh", ".ps1", ".tf"}
+AUXILIARY = ("docs/", "tools/", "scripts/", "qa/")
 
 
 def _is_test_path(rel: str) -> bool:
     return bool(re.search(r"(^|/)(tests?|__tests__|spec|src/test|src/androidTest|src/testFixtures)(/|$)|Tests?\.(java|kt|cs)$|_test\.(go|py|rb)$|"
                           r"\.(test|spec)\.[jt]sx?$|(^|/)test_[^/]*\.py$", rel))
+
+
+def _source(f: Path) -> bool:
+    return f.suffix.lower() in LANGUAGES and f.name not in ("build.gradle.kts", "settings.gradle.kts")
+
+
+def _source_units(root: Path, units: list[dict], files: list[Path], kept: dict) -> None:
+    """Fill holes in the observed sibling layout, without splitting any build or reviewed root."""
+    roots = {u["folder"] for u in units}
+    containers = {parent for folder in roots for parent in folder.parents}
+    # Preserve manually registered source-only targets even in a mixed build.
+    for path, cfg in kept.items():
+        if not cfg.get("path"):
+            continue
+        folder = (root / path).resolve()
+        if (folder.is_relative_to(root) and folder.is_dir() and folder not in roots
+                and folder not in containers and roots.isdisjoint(folder.parents)):
+            build = "inferred" if cfg.get("boundary_review_required") else "manual"
+            units.append(_unit(root, folder, build, artifact=folder.name))
+            roots.add(folder)
+    # A named build owns its immediate source tree even when it also aggregates children.
+    parents = {folder.parent for folder in roots if folder != root and folder.parent not in roots}
+    if not parents:
+        return
+    containers.update(parent for folder in roots for parent in folder.parents)
+    # A workspace may cover folders without a build declaration of their own.
+    owned = {u["folder"] for u in units if not u.get("aggregator")}
+    inferred = set()
+    for f in files:
+        if not _source(f) or not owned.isdisjoint(f.parents):
+            continue
+        rel = f.relative_to(root).as_posix()
+        if rel.startswith(AUXILIARY) or _is_test_path(rel):
+            continue
+        peer = next((p for p in f.parents if p.parent in parents and p not in containers and p not in roots), None)
+        if peer and not f.relative_to(peer).as_posix().startswith(AUXILIARY):
+            inferred.add(peer)
+    for folder in sorted(inferred):
+        units.append(_unit(root, folder, "inferred", artifact=folder.name))
 
 
 def classify(root: Path, units: list[dict], files: list[Path]) -> list[dict]:
@@ -208,10 +248,10 @@ def classify(root: Path, units: list[dict], files: list[Path]) -> list[dict]:
             unit["contracts"].append(f)
         if ext in REVIEW_EXTENSIONS and not _is_test_path(rel):
             unit["review_files"].append(f)
-        if ext not in LANGUAGES or f.name in ("build.gradle.kts", "settings.gradle.kts"):
+        if not _source(f):
             continue
         # Documentation and release scripts at an aggregator root are not its product.
-        if unit.get("aggregator") and rel.startswith(("docs/", "tools/", "scripts/", "qa/")):
+        if unit.get("aggregator") and rel.startswith(AUXILIARY):
             continue
         unit["source_files"].append(f)
         if not _is_test_path(rel):
@@ -253,8 +293,10 @@ def classify(root: Path, units: list[dict], files: list[Path]) -> list[dict]:
         u["dependents"] = [o["path"] for o in dependents]
         u["kind"] = "library" if (dependents and not u["main_point"]) or (
             not u["entry_point"] and LIB_NAMES.match(Path(u["path"]).name or "")) else "module"
+        if u["build"] == "inferred":
+            u["kind"] = "candidate"
         # A JVM distribution may package its web UI as a dependency.
-        if (("typescript" in u["languages"] or "javascript" in u["languages"])
+        elif (("typescript" in u["languages"] or "javascript" in u["languages"])
                 and (u["folder"] / "package.json").is_file() and (u["folder"] / "index.html").is_file()
                 and not u["main_point"]):
             u["kind"] = "frontend"
@@ -295,6 +337,8 @@ def tests_for(u: dict, root: Path) -> dict:
     """Proposed test_command + coverage (the human confirms; the tool never runs builds during discovery)."""
     folder, lang = u["folder"], (u["languages"].most_common(1)[0][0] if u["languages"] else None)
     b = u["build"]
+    if b == "inferred":
+        return {"gap": "inferred from source beside registered or build roots. Review boundary and test command"}
     if lang in ("javascript", "typescript") and b in ("maven", "gradle") and (folder / "package.json").exists():
         return {"gap": "UI sources with a JVM build wrapper. Confirm the JavaScript test script and coverage report."}
     if b == "maven":
@@ -566,11 +610,13 @@ def registered(root: Path) -> dict[str, dict]:
             close()
             name, block = start.group(1), {}
             continue
-        field = re.match(r"^    (path|owner|description|module_group|deployment):\s*(.*?)\s*$", line)
+        field = re.match(r"^    (path|owner|description|module_group|deployment|boundary_review_required):\s*(.*?)\s*$", line)
         if name and field:
             value = field.group(2)
             value = re.sub(r"""^(['"])(.*?)\1\s*(?:#.*)?$""", r"\2", value) if value.startswith(("'", '"')) else value.split(" #")[0].strip()
-            if value and value.upper() != "TBD":
+            if field.group(1) == "boundary_review_required":
+                block[field.group(1)] = value.lower() != "false"
+            elif value and value.upper() != "TBD":
                 block[field.group(1)] = value
     close()
     return out
@@ -703,12 +749,7 @@ def plan(root: Path) -> dict:
     files = list(walk(root))
     raw = find_units(root, files)
     kept = registered(root)
-    # A source export may lack the build files while keeping reviewed target paths.
-    if not raw:
-        for path, cfg in kept.items():
-            folder = (root / path).resolve()
-            if cfg.get("path") and folder.is_relative_to(root) and folder.is_dir():
-                raw.append(_unit(root, folder, "manual", artifact=folder.name))
+    _source_units(root, raw, files, kept)
     units = classify(root, raw, files)
     libs = sorted((u for u in units if u["kind"] == "library"), key=lambda u: (-len(u["dependents"]), u["path"]))
     # the shared library: the one most depended on, else one named like a library (common, shared, core, ...)
@@ -728,19 +769,23 @@ def plan(root: Path) -> dict:
                  "openapi": find_openapi(u["folder"], u["contracts"], root), **tests_for(u, root)}
         if u.get("entry_file"):
             entry["entry_file"] = u["entry_file"]
+        if u["build"] == "inferred":
+            entry.update(build=None, boundary_review_required=True)
         services.append(entry)
     qa = find_test_cases(root, files, [u["folder"] for u in units])
     rules, rule_pattern = find_rules(root, files)
     assigned = {f for u in raw for f in u["source_files"]}
-    stray = Counter(LANGUAGES[f.suffix.lower()] for f in files if f.suffix.lower() in LANGUAGES
-                    and f not in assigned and f.name not in ("build.gradle.kts", "settings.gradle.kts")
-                    and not _is_test_path(f.relative_to(root).as_posix()))
+    outside = [f for f in files if f not in assigned and _source(f)
+               and not _is_test_path(f.relative_to(root).as_posix())]
+    stray = Counter(LANGUAGES[f.suffix.lower()] for f in outside)
+    unmatched = Counter(f.parent.relative_to(root).as_posix() for f in outside
+                        if not f.relative_to(root).as_posix().startswith(AUXILIARY))
     out = {"root": root.as_posix(), "services": services, "test_cases": qa, "business_rules": rules,
            "business_rule_id_pattern": rule_pattern, "git": (root / ".git").exists(),
             "common": None if common is None else {"path": common["path"], "package": source_folder(common, root),
                 "used_by": common["dependents"], "owner": owner_of(root, common["path"]),
                 "tests": len(common["source_files"]) - len(common["product_files"]), **tests_for(common, root)},
-           "unassigned_source": dict(stray)}
+           "unassigned_source": dict(stray), "unassigned_folders": dict(sorted(unmatched.items()))}
     if not raw and stray:
         # No build file anywhere. Retain a single fallback target and report entry-point evidence.
         lang = stray.most_common(1)[0][0]
@@ -818,6 +863,8 @@ def services_yaml(p: dict) -> str:
         lines.append(f"    owner: {_quoted(prior.get('owner') or s.get('owner') or '')}   # {origin}")
         kind = s["kind"]
         lines.append(f"    kind: {kind}")
+        if s.get("boundary_review_required"):
+            lines.append("    boundary_review_required: true  # remove after verifying this inferred source boundary")
         lines.append(f"    module_group: {_q(s['module_group'])}")
         if s.get("deployment"):
             lines.append(f"    deployment: {_quoted(s['deployment'])}")
@@ -930,6 +977,8 @@ def report(p: dict) -> str:
         out.append(f"business rules: {', '.join(p['business_rules'])} (ids {p['business_rule_id_pattern']})")
     if p["unassigned_source"]:
         out.append(f"source outside any build unit (not graphed): {p['unassigned_source']}")
+        if p.get("unassigned_folders"):
+            out.append("review source folders: " + ", ".join(list(p["unassigned_folders"])[:10]))
     if compact:
         return "\n".join(out)
     owned, unowned = [], []
@@ -1068,13 +1117,14 @@ def check_registry(root: Path, p: dict) -> None:
         if rel in paths:
             issue("duplicate-path", rel, name)
         paths[rel] = name
+        if row.get("boundary_review_required", False) is not False:
+            issue("unreviewed-boundary", rel, name)
         if not base.is_dir() or not source.is_dir():
             issue("missing-path", source.relative_to(root).as_posix(), name)
             continue
         # Discovered targets already have product code. Validate custom roots and package overrides too.
         if rel not in known or row.get("package") != known[rel].get("package"):
-            if not any(f.suffix.lower() in LANGUAGES and not _is_test_path(f.relative_to(base).as_posix())
-                       and f.name not in ("build.gradle.kts", "settings.gradle.kts") for f in walk(source)):
+            if not any(_source(f) and not _is_test_path(f.relative_to(base).as_posix()) for f in walk(source)):
                 issue("no-supported-source", rel, name)
         if rel in known and "name" in known[rel]:
             entry = known[rel]
@@ -1090,11 +1140,14 @@ def check_registry(root: Path, p: dict) -> None:
             for key in ("deployment", "module_group"):
                 if row.get(key):
                     entry[key] = row[key]
-    # Only an unregistered, discovered unit can be excluded. Never waive a
+    # Resolve custom roots (including inline YAML) before reporting unowned source.
+    unowned = {path for path in p.get("unassigned_folders", {})
+               if not any(Path(path).is_relative_to(r) for r in paths)}
+    # Only an unregistered, discovered boundary can be excluded. Never waive a
     # required target, common root, duplicate key or missing module.
     accepted = {}
     for path, review in exclusions.items():
-        if (not isinstance(path, str) or path in ("", ".") or path not in known or path in paths
+        if (not isinstance(path, str) or path in ("", ".") or (path not in known and path not in unowned) or path in paths
                 or (p["common"] and path == p["common"]["path"])
                 or not isinstance(review, dict) or not all(
                     isinstance(review.get(k), str) and review[k].strip().lower() not in ("", "tbd", "unknown")
@@ -1110,14 +1163,14 @@ def check_registry(root: Path, p: dict) -> None:
             issue("expired-exclusion", path)
             continue
         accepted[path] = {"owner": review["owner"], "reason": review["reason"], "expires": expiry.isoformat()}
-    for path in sorted(known.keys() - paths.keys()):
-        if path == "." and known[path].get("build") is None and paths:
+    for path in sorted((known.keys() - paths.keys()) | unowned):
+        if path == "." and known.get(path, {}).get("build") is None and paths and path not in unowned:
             continue  # a fallback root may be partitioned into custom targets
         if path in accepted:
             p["findings"].append({"issue": "reviewed-exclusion", "path": path, "blocking": False,
                                   **accepted[path]})
         else:
-            issue("unregistered", path)
+            issue("unassigned-source" if path in unowned else "unregistered", path)
     p["inventory"] = inventory(p["services"])
 
 

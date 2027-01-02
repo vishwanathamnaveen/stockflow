@@ -147,3 +147,18 @@ def test_harness_explicit_init_only(monkeypatch, tmp_path):
     assert not list(tmp_path.iterdir())
     harness.main(["--init"])
     assert (tmp_path / "started").exists()
+
+
+@pytest.mark.parametrize("body,prior,expected", [
+    ("<error/>", None, "failed"),
+    ("<failure/><error/>", None, "failed"),
+    ("<failure/>", "environment_blocked", "environment_blocked"),
+    ("<failure/>", "no_tests", "no_tests"),
+    ("<failure/>", "build_failure", "assertion_failure"),
+])
+def test_only_failure_evidence_can_trigger_managed_repair(tmp_path, body, prior, expected):
+    report = tmp_path / "test.xml"
+    report.write_text(f"<testsuite><testcase>{body}</testcase></testsuite>")
+    detail = {"verification": prior}
+    assert not runner.junit_result([report], detail=detail)
+    assert detail["verification"] == expected

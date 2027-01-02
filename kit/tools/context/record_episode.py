@@ -108,6 +108,16 @@ def main() -> int:
     if args.outcome == "success":
         if state != "passed" or audit["other_writers"]:
             parser.error(f"success requires current passing suites and resolved ownership: {state}, {audit['other_writers']}")
+        from common import brownfield_config
+        journal = _local(f"phases/{args.task_id}.json")
+        if journal or "phase_policy" in brownfield_config():
+            from workflow import managed_success
+            if args.files:
+                parser.error("managed success uses the complete observed diff")
+            try:
+                args.repair_iterations = managed_success(path.parent, manifest, baseline, journal)
+            except (ValueError, TypeError, KeyError, OSError) as exc:
+                parser.error(str(exc))
         if manifest.get("scope_proposal"):
             check = scope_check_result(path.parent) or {}
             doc = path.with_name("change.md").read_text(encoding="utf-8")

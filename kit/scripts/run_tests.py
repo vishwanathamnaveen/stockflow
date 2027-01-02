@@ -195,7 +195,7 @@ def report_files(directory: Path, pattern: str | None) -> dict:
 def junit_result(paths: list[Path], destination: Path | None = None, detail=None) -> bool:
     detail = {} if detail is None else detail
     detail["fresh_reports"] = len(paths)
-    failed = False
+    errors = failures = False
     merged = ET.Element("testsuites")
     executed = 0
     for path in paths:
@@ -204,21 +204,27 @@ def junit_result(paths: list[Path], destination: Path | None = None, detail=None
             detail.update(verification="invalid", reason="unexpected JUnit root element")
             return False
         for suite in root.iter():
-            if suite.tag in ("testsuite", "testsuites") and any(int(suite.get(k, 0)) for k in ("errors", "failures")):
-                failed = True
-            if suite.tag in ("failure", "error"):
-                failed = True
+            if suite.tag in ("testsuite", "testsuites"):
+                errors |= bool(int(suite.get("errors", 0)))
+                failures |= bool(int(suite.get("failures", 0)))
+            errors |= suite.tag == "error"
+            failures |= suite.tag == "failure"
             if suite.tag == "testcase" and suite.find("skipped") is None and suite.get("status") not in ("notrun", "disabled", "skipped"):
                 executed += 1
         merged.extend(list(root) if root.tag == "testsuites" else [root])
     detail["tests_executed"] = executed
-    if failed:
-        detail.update(verification="assertion_failure", reason="fresh JUnit contains errors or failures")
+    # Retain failed test evidence for managed repair, never as a passing run.
+    if executed and destination:
+        ET.ElementTree(merged).write(destination, encoding="utf-8", xml_declaration=True)
+    if errors or failures:
+        if detail.get("verification") not in ("environment_blocked", "no_tests"):
+            if errors:
+                detail.update(verification="failed", reason="JUnit errors require investigation")
+            else:
+                detail.update(verification="assertion_failure", reason="fresh JUnit contains test failures")
         return False
     if not executed and not detail.get("exit_code"):
         detail.update(verification="no_tests", reason="no executed tests in fresh JUnit evidence")
-    if executed and destination:
-        ET.ElementTree(merged).write(destination, encoding="utf-8", xml_declaration=True)
     return executed > 0
 
 

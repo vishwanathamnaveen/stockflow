@@ -34,7 +34,11 @@ Preserve the original baseline. Record it in the ledger and continue only once t
 risk voids earlier approvals).
 
 ## Execution loop
-Plan → Act → Validate → Refine (max 3; stop when iteration 1 Validate passes).
+Plan → Act → Validate → Refine. Stop when validation passes. Allow at most three repairs.
+When `brownfield.phase_policy` is configured, follow the managed execution phases in
+`/implement-change`. Return control to the main session at each phase boundary. After
+every edit cycle run the full configured regression suite as well as the task checks.
+Wait for journal closure before recording success. Never issue review receipts yourself.
 
 1. **Gate** — read `python tools/context/workflow.py ID --handoff change-agent` and the complete
    plan. If `requires_assembly` is true, repeat with `--page N --packet-sha256 HASH` for every remaining

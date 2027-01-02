@@ -15,7 +15,7 @@ def dependents(selected, graph, known):
     downstream = defaultdict(set)
     for edge in graph["edges"]:
         kind, source, target = edge.get("type"), edge.get("source"), edge.get("target")
-        if kind in ("rest", "calls_api"):
+        if kind in ("rest", "calls_api", "service_call"):
             downstream[target].add(source)
         elif kind in ("publishes", "consumes"):
             downstream[source].add(target)

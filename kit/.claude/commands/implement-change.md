@@ -72,13 +72,48 @@ Reconcile abandoned edits with the owner before release. Other tasks recheck fre
 Report the ID, checks, findings, scorecard, recall and precision. Require human diff review before
 merge for every workflow. Never present a blocked or incomplete change as passed.
 
-## Optional phase journal
+## Managed execution
 
-When `brownfield.phase_policy` is configured, run `python tools/context/workflow.py <id> --status`
-before work. After approval, use `--begin PHASE --reserve MICROS` before dispatch. Reconcile
-pending attempts without replay. Require the actual model to match and enforce the smaller
-of the approved reservation and provider cap. Record actual charges with
-`--finish PHASE --token TOKEN --spent MICROS`. The order is baseline, implement, verify, review,
-close. Finish review with `--repair` to insert repair, verify and fresh review. Stop on nonzero
-exit. Keep the journal and sign-offs. Only explicit `brownfield.harness: false` disables the
-optional harness update. The ledger, verification, evidence and human gates still apply.
+Use this protocol when `brownfield.phase_policy` is configured. Keep human approvals,
+test-first development, ledger entries, provider checks, reservations and independent
+review. The host controls launches and verifies identities. Read-only views and dispatch
+settings never authorize edits. Run `python tools/context/workflow.py ID --status`
+before starting. Never replay a pending phase. Reconcile it with the owner.
+
+For each phase use `python tools/context/workflow.py ID --begin PHASE --reserve MICROS`
+before dispatch. Save the returned pending token. Enforce the smaller of the reservation
+and provider limit. Record actual costs with `--finish PHASE --token TOKEN --spent MICROS`.
+For the indicated finishes add `--receipt PRIVATE_JSON`. Only the trusted host writes these
+receipts. Use opaque session IDs from actual launches. Keep receipts outside the checkout.
+Never include host settings or these receipts in reviewer launch text.
+
+1. **baseline** — Confirm explicit seeds, the plan review, approvals and passing task
+   suites on the original sources. Finish with a receipt containing `token`, the plan
+   author's session ID as `writer`, and `reviews`, an array of objects with `role`,
+   `session` and `verdict`. Require the independent `goldfish-reviewer` for the current
+   plan. Only attest `PASS` when all blocking findings have been resolved and any
+   escalation has been honored. Record the actual verdict under Goldfish review.
+2. **implement** — Reserve writes before beginning. Follow the reviewed plan.
+3. **verify** — After every implementation or repair, run the required task checks,
+   including additional checks. Then run `python scripts/run_tests.py` with no task
+   filter for the entire registry. Refresh changed graphs without overwriting this
+   test attempt and repeat the scope check with any required external approval.
+   On success finish with a receipt containing `token` and `passed_checks`, the exact
+   ordered list of successful `workflow.required_checks` followed by
+   `builder_notes.extra_required_checks`. The journal independently checks the full
+   suite, current scope and attempt. A tested assertion failure with fresh evidence and
+   intact scope may finish without a receipt and routes to **repair**. Missing checks,
+   unverified suites, scope drift and environment failures require human intervention.
+4. **review** — Use the baseline receipt structure with the implementation writer ID,
+   separate fresh sessions for `change-judge` and `code-review-agent`, and a fresh
+   `security-agent` for guarded changes. Record `PASS` only for a passing gate.
+   For a repairable review failure record `FAIL` with a concrete `finding` and finish
+   with `--repair`. Escalate security failures and scope drift to a person.
+5. **repair** — Work only on recorded failures. Return to **verify** and repeat fresh
+   reviews. Honor `phase_policy.repair_budget` from 0 to 3, default 3. Never increase a
+   smaller requested limit. Stop at `needs_human` or any journal error.
+6. **close** — Verify the final diff and ledger, finish close, then record the episode
+   from the observed diff. Success requires the matching completed journal. Complete
+   the closure steps above, including human diff review. Never auto-commit or push.
+
+Only explicit `brownfield.harness: false` disables the optional harness update.

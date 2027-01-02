@@ -1435,11 +1435,13 @@ def next_actions(task_id: str, primary: str, components: dict, weights: dict, cr
     return rows
 
 
-def incomplete_targets() -> list[str]:
+def incomplete_targets(related=None) -> list[str]:
     """Check the registry against the symbol indexes already loaded for routing."""
     seen, problems = {}, []
     for name, row in registry().items():
         folder = service_dir(name)
+        if (related is None or name in related) and row.get("boundary_review_required", False) is not False:
+            problems.append(f"{name} needs source boundary review")
         if folder in seen:
             problems.append(f"{name} duplicates {seen[folder]}")
         elif not folder.is_dir():
@@ -1802,8 +1804,16 @@ def ranked_preview(task, seeds, candidates, primary, floor):
     presentation = (re.search(r"\b(copy|wording|label|message|text|confirmation|caption|tooltip)\b", task, re.I)
                     and re.search(r"\b(behaviou?r|logic|functionality)\s+unchanged\b", task, re.I))
     proposals = []
-    for hit in candidates[:8]:
+    # Inspect the admitted pool before applying the display limit. Repeated
+    # generated bindings can otherwise consume every slot ahead of the source.
+    generated = {}
+    for hit in candidates:
         for sym in ranked_symbols(hit, floor):
+            if sym.file not in generated:
+                texts = getattr(symbol_index(sym.service), "texts", {})
+                generated[sym.file] = common.generated_source(texts.get(sym.file, ""))
+            if generated[sym.file]:
+                continue
             if presentation and (sym.service != primary or sym.route or
                                  Path(sym.file).suffix not in {".jsx", ".tsx", ".vue", ".svelte", ".html"}):
                 continue
@@ -1811,7 +1821,82 @@ def ranked_preview(task, seeds, candidates, primary, floor):
                 proposals.append((sym, hit))
                 if presentation:
                     return proposals
-    return proposals if any(s.service == primary for s, _ in proposals) else []
+    if not any(s.service == primary for s, _ in proposals):
+        return []
+    # One lead per qualified location before showing more symbols from the same file.
+    seen = set()
+    first, rest = [], []
+    for sym, hit in proposals:
+        (rest if sym.file in seen else first).append((sym, hit))
+        seen.add(sym.file)
+    return (first + rest)[:8]
+
+
+def corroborated_edits(task, seeds, candidates, primary, floor):
+    """Rank a subset of weak word matches. Never narrow the underlying review fence."""
+    if (seeds["source"] != "lexical" or seeds["identifiers"] or not seeds["symbols"]
+            or not all(weak_evidence(row) for row in seeds["evidence"])):
+        return {}
+    tokens = " " + " ".join(re.findall(r"[^\W_]+", task.casefold())) + " "
+    confirmed = {s.key for hit in candidates if hit["service"] == primary
+                 for s in ranked_symbols(hit, floor)}
+    result = {}
+    for sym in seeds["symbols"]:
+        words = split_words(sym.name)
+        if (sym.key in confirmed and len(words) >= 2 and " " + " ".join(words) + " " in tokens):
+            result.setdefault(sym.file, (sym.start, "task phrase and ranked definition"))
+    return result
+
+
+def parallel_operations(proposals, primary, terms):
+    """The task names distinct owners and the same ranked operation in each.
+
+    Keep a blocking review on these proposals. Shared utility names, two
+    overloads in different files, or a service mentioned alone are insufficient.
+    """
+    words = {w for term in terms["words"] for w in stems(term)}
+    sites = defaultdict(lambda: defaultdict(dict))
+    for sym, _ in proposals:
+        if not words.intersection(split_words(sym.name)):
+            continue
+        owner = set(split_words(sym.qualname.rpartition(".")[0])) | set(split_words(Path(sym.file).stem))
+        matched = {w for w in words & owner if w in sym.service.casefold()}
+        if matched:
+            sites[sym.name][sym.service][sym.file] = (sym, matched)
+    confirmed = {}
+    for services in sites.values():
+        if len(services.get(primary, {})) != 1:
+            continue
+        _, origin = next(iter(services[primary].values()))
+        for service, files in services.items():
+            if service == primary or len(files) != 1:
+                continue
+            sym, names = next(iter(files.values()))
+            if names - origin and origin - names:
+                confirmed[sym.file] = sym
+    return confirmed
+
+
+def bound_resources(rows, reviewed, root):
+    """Keep already resolved implementation resources with their reviewed source."""
+    reviewed = set(reviewed)
+    resources = set()
+    for row in rows:
+        if row.get("issues") or row.get("method_file") not in reviewed:
+            continue
+        name = row.get("location", "").partition("#")[0]
+        if not name or name in resources:
+            continue
+        try:
+            path = scope_proposals.portable_path(root, name)
+        except (OSError, ValueError):
+            continue
+        target = row.get("service")
+        if (target in analysis_targets() and common.in_service(path, target)
+                and not common._excluded(root / path, common.service_dir(target), common.service_excludes(target))
+                and (root / path).is_file()):
+            resources.add(path)
+    return resources
 
 
 def model_references(symbols):
@@ -2301,7 +2386,13 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             shared_tests.update(s.file for s in uses if s.is_test)
             if callers:
                 shared_tests.update(s.file for s, _, _ in other.dependents(callers, depth).values() if s.is_test)
+    peers = parallel_operations(proposals, primary, terms)
     must_change = [primary] + [sec["service"] for sec in secondary]
+    must_change += sorted({s.service for s in peers.values()} - set(must_change))
+    # A service-level link is a review lead. It does not identify the operation
+    # used by this story or authorize an edit in either service.
+    service_calls = [e for e in graph["edges"] if e["type"] == "service_call"
+                     and (e["source"] in must_change or e["target"] in must_change)]
     must_change += sorted({p["target"] for p in scope_proposal} - set(must_change))
     enabled = cfg.get("enabled_services") or []
     execution = execution_enabled(must_change, enabled)
@@ -2525,7 +2616,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     # An imported client call is a review hint. Admission requires an independent seed.
     linked_files = {p for p, _, role in related if role != "importer for review"}
     files = sorted(set(files) | model_paths | {s.file for s, _ in proposals} | linked_files)
-    supporting = set()
+    supporting = bound_resources(mapper_rows, files, ROOT)
     for svc in {primary} | {sec["service"] for sec in secondary}:
         if any(a["id"].startswith(f"{svc}:") for a in apis) or any(sec["apis"] for sec in secondary if sec["service"] == svc):
             if openapi_file(svc) is not None:
@@ -2563,7 +2654,10 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     # on the edit candidates.
     seed_labels = {s.label() for s in seeds["symbols"]}
     edit = {s.file for s in seeds["symbols"]} | {s.file for syms in secondary_seeds.values() for s in syms}
-    evidence = {}
+    evidence = corroborated_edits(task, seeds, candidates, primary,
+                                  float((cfg.get("semantic") or {}).get("min_dense_score", 0.55)))
+    if evidence:
+        edit = set(evidence) | {s.file for syms in secondary_seeds.values() for s in syms}
     if proposals and related:
         needed = {p for p, _, role in related if role in {"handler", "importer for review"}}
         needed.update(s.file for s, _ in proposals)
@@ -2575,6 +2669,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             # Only re-rank the weak proposals. Preserve independent contract/config obligations.
             edit -= {s.file for s, _ in proposals}
             edit.update(evidence)
+    edit.update(peers)
     edit |= {s.file for s in index.referencing(set(seeds["identifiers"]), include_tests=False)}
     edit |= {f for c in constants if set(c["read_by"]) & seed_labels
              and (not evidence or constant_edit_target(c["constant"], task)) for f in c["defined_in"]}
@@ -2589,6 +2684,8 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
     changed_rules = set(terms.get("changing_rules") or [])
     edit |= {r["source"] for r in enrich_graph.business_rules() if r["id"] in changed_rules}
     files = sorted(set(files) | proposed_files)
+    for path, sym in peers.items():
+        evidence.setdefault(path, (sym.start, "ranked operation corroborated in two named targets"))
     edit_candidates = sorted({p for p in edit if (ROOT / p).exists()} | proposed_files)
     if progress:
         progress("knowledge, configuration and edit candidates")
@@ -2648,7 +2745,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
             unknowns.append(dict(id=f"U-{len(unknowns)+1}", severity="major", key="entry_boundary",
                                  text="Verify before implementation: " + ", ".join(warnings) +
                                       ". See dependencies.entry_check. No edit permission is implied."))
-    gaps = incomplete_targets()
+    gaps = incomplete_targets(all_services)
     if gaps:
         severity = registry_gap_severity(gaps, all_services, graph, mode == "analyze" and service and not seeds["unresolved"])
         unknowns.append({"id": f"U-{len(unknowns) + 1}", "severity": severity, "key": "incomplete_registry",
@@ -2982,7 +3079,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                   "semantic_search": {"ran": bool(ran_semantic), "required": required,
                                       "candidates": len(candidates), "note": semantic_note},
                   "semantic_candidates": [{k: c[k] for k in ("service", "symbol", "score", "via", "line", "file")
-                                           if c.get(k) is not None} for c in candidates[:8]],
+                                           if c.get(k) is not None} for c in candidates[:10]],
                   "symbols": seeds["evidence"], "unconfirmed_word_matches": seeds["unconfirmed"],
                   "identifiers": seeds["identifiers"], "local_identifiers": seeds["local_identifiers"],
                   "candidate_fields": seeds["candidates"], "entities": seeds["entities"], "unresolved": seeds["unresolved"]},
@@ -2999,6 +3096,7 @@ def analyse(task: str, task_id: str, service: str | None, explicit: list[str], k
                                    **({"sites": consumer_sites[p, api, role]} if (p, api, role) in consumer_sites else {})}
                                   for p, api, role in sorted(set(related))]} if related else {}),
             **({"entry_check": boundary} if boundary else {}),
+            **({"service_call_review": service_calls} if service_calls else {}),
             "direct": [sym_entry(d["symbol"], d["why"]) for d in direct.values()],
             "transitive": [{**sym_entry(s, why, lvl), **({"review_only": True} if s.key in review_only else {})}
                            for s, lvl, why in transitive.values() if not s.is_test],
@@ -3391,7 +3489,11 @@ def _impact_body(m: dict) -> str:
                        f" — evidence {', '.join(c['evidence'])}")
     for r in d["identifier_references"]:
         out.append(f"- **{r['service']}** `{r['symbol']}` ({r['file']}:{r['line']}) uses {', '.join(f'`{u}`' for u in r['uses'])}")
-    if not d["cross_service"] and not d["identifier_references"]:
+    for edge in d.get("service_call_review", []):
+        site = edge.get("location") or edge.get("runtime", {}).get("sample_trace") or "trace"
+        out.append(f"- Review `{edge['source']}` → `{edge['target']}` ({edge['resolution']}, `{site}`). "
+                   "Confirm whether this change affects the call.")
+    if not d["cross_service"] and not d["identifier_references"] and not d.get("service_call_review"):
         out.append("- none")
     cov = m["services"].get("coverage", {})
     if cov.get("note"):
@@ -3587,7 +3689,7 @@ def dependency_counts(graph: dict) -> dict:
     """Compare static calls by identity and count. Moving a call down a line is harmless."""
     facts = Counter()
     for edge in graph.get("edges", []):
-        if edge["type"] not in ("rest", "calls_api", "publishes", "consumes"):
+        if edge["type"] not in ("rest", "calls_api", "service_call", "publishes", "consumes"):
             continue
         if not set(edge.get("evidence", [])) & {"static", "contract", "config"}:
             continue
@@ -3801,6 +3903,8 @@ def verify_scope(prior: dict, answers: dict | None = None, baseline: dict | None
     blockers = ae.scope_blocks(grew)
     grew = {k: v for k, v in grew.items() if v and not ae.scope_blocks({k: v})}
     return {"task_id": task["id"], "within_scope": not (grew or blockers),
+            **({"input_digest": scope_proposals.check_digest(prior, baseline, doc, current)}
+               if baseline and doc and not (grew or blockers) and section_body(doc, "Change plan") else {}),
             **({"blocked": blockers} if blockers else {}),
             **({"reviewed_scope": reviewed_scope} if reviewed_scope and (prior.get("dependency_proposal") or prior.get("scope_proposal"))
                and not (grew or blockers) else {}), "grew": grew,
@@ -4176,7 +4280,7 @@ def main() -> int:
         try:
             snapshot = out / "baseline.json"
             result = verify_scope(prior, load_answers(out), load_json(snapshot) if snapshot.exists() else {}, args.reviewed_scope,
-                                  (out / CHANGE_DOC).read_text(encoding="utf-8") if prior.get("scope_proposal") else None)
+                                  (out / CHANGE_DOC).read_text(encoding="utf-8") if (out / CHANGE_DOC).is_file() else None)
         except ValueError as exc:
             parser.error(str(exc))
         if args.read_only:

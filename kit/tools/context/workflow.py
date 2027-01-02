@@ -12,9 +12,10 @@ import yaml
 import scope_proposals
 
 from common import (CHANGES, LOCAL_STATE, ROOT, WORKFLOW_POLICY_VERSION, RefreshLocked, effective_workflow,
-                    head_commit, load_json, load_yaml, product_files, refresh_in_progress, refresh_lock,
+                    head_commit, inspection, load_json, load_yaml, product_files, refresh_in_progress, refresh_lock,
                     utf8_stdout, write_atomic)
 
+MANAGED_PROTOCOL = 1
 PHASES = ("baseline", "implement", "verify", "review", "close")
 ROLES = {"baseline": "change-agent", "implement": "change-agent", "repair": "change-agent",
          "verify": "change-agent", "review": "change-judge", "close": "orchestrator-agent"}
@@ -69,6 +70,13 @@ def view(m, detail):
             data["evidence"]["dependencies"] = _focused_dependencies(m["dependencies"])
     elif detail == "full":
         data["evidence"] = m
+    elif detail == "lite":
+        # A clarification or focused handoff still needs the source of the
+        # proposed cross-service boundary. Do not make it an execution grant.
+        leads = {k: m["dependencies"][k] for k in ("service_call_review", "review_links")
+                 if (m.get("dependencies") or {}).get(k)}
+        if leads:
+            data["evidence"] = {"dependencies": leads}
     return data
 
 
@@ -109,7 +117,7 @@ def advance(state, phase, binding, inputs, policy, *, finish=None, model=None, r
     if finish is None:
         if state.get("pending") or spent or (state and state["inputs"] != inputs):
             raise ValueError("pending phase or changed source, reconcile before proceeding")
-        if phase == "repair" and state.get("repairs", 0) >= 3:
+        if phase == "repair" and state.get("repairs", 0) >= repair_budget(policy):
             raise ValueError("repair limit reached, human review required")
         if limit is not None and (not reserve or state.get("spent", 0) + reserve > limit):
             raise ValueError("missing reservation or budget exceeded")
@@ -356,6 +364,11 @@ def decision(m, baseline, doc, targets, *, today=None):
         return dict(result, status="Rejected")
     if workflow in ("clarify", "analyze-only") or fields.get("status", "").casefold() == "clarify":
         return dict(result, status="Clarify")
+    # A blank decision or the unfilled multi-choice template cannot approve a run.
+    if not fields.get("status"):
+        return result
+    if fields["status"] not in ("Ready", "Pending Approval"):
+        return dict(result, status="Invalid status")
     if workflow == "fast-track":
         return dict(result, status="Ready" if fields.get("status") == "Ready" else "Pending Approval")
     expiry = fields.get("approval expires")
@@ -394,6 +407,209 @@ def decision(m, baseline, doc, targets, *, today=None):
 
 
 
+def repair_budget(policy):
+    limit = policy.get("repair_budget", 3)
+    if type(limit) is not int or not 0 <= limit <= 3:
+        raise ValueError("repair_budget must be an integer from 0 to 3")
+    return limit
+
+
+def _reviews(m, state, receipt, phase):
+    """The trusted host attests distinct fresh sessions. Store only identities' digests."""
+    writer = receipt.get("writer")
+    if not isinstance(writer, str) or not writer.strip():
+        raise ValueError("missing host writer session")
+    previous = {context for row in state.get("completed", []) for context in row.get("contexts", [])}
+    contexts = {digest(writer.strip())}
+    if phase == "baseline":
+        required = {"goldfish-reviewer"}
+    else:
+        required = {"change-judge", "code-review-agent"}
+        if effective_workflow(m) == "guarded":
+            required.add("security-agent")
+    failed = blocked = False
+    for row in receipt["reviews"]:
+        role, session, verdict = row["role"], row["session"], row["verdict"]
+        if role not in required or not isinstance(session, str) or not session.strip():
+            raise ValueError("invalid or duplicate reviewer")
+        key = digest(session.strip())
+        if key in contexts or key in previous:
+            raise ValueError("use independent fresh review sessions")
+        required.remove(role)
+        contexts.add(key)
+        if verdict == "FAIL" and (phase == "baseline" or role == "security-agent"):
+            blocked = True
+        elif verdict == "FAIL" and isinstance(row.get("finding"), str) and row["finding"].strip():
+            failed = True
+        elif verdict != "PASS":
+            raise ValueError("needs_human: incomplete independent review")
+    if required:
+        raise ValueError(f"missing independent reviews: {sorted(required)}")
+    return failed, sorted(contexts), blocked
+
+
+def _regression(folder, m, baseline, doc, files):
+    """A task-only pass or a deferred result cannot authorize an unattended transition."""
+    from common import code_targets, scope_check_result, test_revision
+    from verification import evidence
+
+    check = scope_check_result(folder) or {}
+    if (check.get("task_id") != m["task"]["id"] or check.get("within_scope") is not True
+            or check.get("blocked") or check.get("grew")
+            or check.get("input_digest") != scope_proposals.check_digest(m, baseline, doc, files)):
+        raise ValueError("needs_human: missing, stale or failed scope check")
+    suites = code_targets()
+    outcome, problems, run = evidence(suites, LOCAL_STATE, ROOT / "var/quality", test_revision)
+    if (outcome not in ("passed", "assertion_failure") or run.get("task") is not None
+            or not run.get("attempt") or set(run["suites"]) != set(suites)):
+        raise ValueError(f"needs_human: full regression evidence required ({outcome}): {problems}")
+    for name, row in run["suites"].items():
+        if not isinstance(row, dict) or row.get("tests_executed", 0) < 1:
+            raise ValueError(f"needs_human: no executed tests for {name}")
+        if row.get("verification") == "assertion_failure":
+            # A mixed failed/missing run must never be treated as repairable.
+            from common import file_digest
+            report = ROOT / "var/quality" / f"{name}-junit.xml"
+            if (row.get("status") != "failed" or report.resolve() != report
+                    or not report.is_file() or row.get("junit") != file_digest(report)):
+                raise ValueError("needs_human: missing or stale failing test report")
+        elif row.get("status") != "passed" or row.get("verification") != "passed":
+            raise ValueError(f"needs_human: incomplete regression for {name}")
+    return dict(attempt=run["attempt"], outcome=outcome, evidence=digest(run))
+
+
+def _bound_inputs(folder, m, baseline, doc, cfg, writes=()):
+    from common import analysis_targets
+    from manifest import execution_enabled, load_answers
+    if pending_intake(folder):
+        raise ValueError("needs_human: pending product decision")
+    targets = analysis_targets()
+    approval = decision(m, baseline, doc, targets)
+    if m["task"].get("commit") and m["task"]["commit"] != head_commit():
+        raise ValueError("needs_human: task commit changed")
+    if approval["status"] not in ("Ready", "Approval recorded"):
+        raise ValueError("needs_human: " + approval["status"])
+    enabled = cfg.get("enabled_services")
+    must = m["services"]["must_change"]
+    owners = set()
+    if writes:
+        from common import service_prefix
+        prefixes = {key: service_prefix(key).casefold() for key in targets}
+        for path in writes:
+            owner = scope_proposals.path_owner(path, prefixes)
+            if owner:
+                owners.add(owner)
+            elif enabled and path not in {f.casefold() for f in scope_proposals.admitted(m)}:
+                raise ValueError("needs_human: unknown write target")
+        if "common" in owners and "common" not in must:
+            raise ValueError("needs_human: shared writes require common in must_change")
+    allowed = execution_enabled(set(must) | owners, enabled)
+    if (not allowed or not all(allowed.values()) or not set(allowed) <= targets.keys()
+            or not all(m["services"].get("execution_enabled", {}).values())):
+        raise ValueError("needs_human: unknown or disabled execution target")
+    plan = re.split(r"^## (?:Verification|Evaluation)\s*$", doc, maxsplit=1, flags=re.M)[0].rstrip()
+    return digest([m, plan, baseline, load_answers(folder), cfg, load_yaml(ROOT / "config/services.yaml"), head_commit()])
+
+
+@inspection()
+def managed_transition(folder, m, state, phase, *, receipt=None, **options):
+    """Run the existing journal under the checkout lock, conditioned on live evidence."""
+    import manifest
+    from verification import task_verification
+    if state and state.get("managed_protocol") != MANAGED_PROTOCOL:
+        raise ValueError("needs_human: reconcile old journal before starting managed execution")
+    if load_yaml(folder / "context-manifest.yaml") != m:
+        raise ValueError("manifest changed while loading the phase")
+    cfg = load_yaml(ROOT / ".claude/config.yaml")["brownfield"]
+    policy = cfg.get("phase_policy", {})
+    limit = repair_budget(policy)
+    baseline = load_json(folder / "baseline.json")
+    doc = (folder / "change.md").read_text(encoding="utf-8")
+    files = scope_proposals.snapshot(ROOT, m, product_files())
+    before = baseline["files"]
+    changed = {k for k in files.keys() | before.keys() if files.get(k) != before.get(k)}
+    owners = manifest.reservations()
+    writes = {p for p, task in owners.items() if task == folder.name}
+    writes.difference_update((folder / name).relative_to(ROOT).as_posix().casefold()
+                             for name in ("change.md", "decision-ledger.md"))
+    binding = _bound_inputs(folder, m, baseline, doc, cfg, writes)
+    if phase == "baseline" and changed:
+        raise ValueError("sources differ from the pre-edit snapshot")
+    if any(not scope_proposals.in_scope(m, f) or owners.get(f.casefold()) != folder.name for f in changed):
+        raise ValueError("needs_human: out-of-scope or unreserved edits")
+    inputs = digest(files)
+    data = advance(state, phase, binding, inputs, policy, **options)
+    data["managed_protocol"] = MANAGED_PROTOCOL
+    finishing = bool(options.get("finish"))
+    if receipt is not None and (not finishing or receipt.get("token") != options["finish"]):
+        raise ValueError("stale host receipt")
+    result = {}
+    if (phase == "baseline" and finishing) or (phase == "implement" and not finishing):
+        if not m["seeds"].get("explicit_seeds") or m["seeds"].get("semantic_search", {}).get("ran") is not True:
+            raise ValueError("confirm seeds and refresh semantic evidence before execution")
+        if task_verification(folder.name)["verification"] != "passed":
+            raise ValueError("needs_human: baseline task suites must pass")
+        if phase == "baseline":
+            plan = manifest.check_plan(doc, m, lambda p: (ROOT / p).exists(), manifest._symbol_lookup(m))
+            if not plan["ok"]:
+                raise ValueError("blocked plan: " + "; ".join(plan["problems"]))
+        elif not writes.intersection(f.casefold() for f in scope_proposals.admitted(m)):
+            raise ValueError("reserve planned writes before implementation")
+    if phase in ("implement", "repair") and finishing and inputs == state["inputs"]:
+        raise ValueError("no edit recorded")
+    if phase == "verify" and not finishing:
+        earlier = LOCAL_STATE / "test-results.json"
+        if earlier.resolve() != earlier:
+            raise ValueError("linked suite evidence")
+        data["pending"]["prior_attempt"] = load_json(earlier).get("attempt") if earlier.is_file() else None
+    if phase == "verify" and finishing:
+        result = _regression(folder, m, baseline, doc, files)
+        if result["attempt"] == state["pending"]["prior_attempt"] or any(
+                row.get("attempt") == result["attempt"] for row in state["completed"]):
+            raise ValueError("run a new full regression after each edit")
+        if result["outcome"] == "assertion_failure":
+            data["next"] = "repair"
+        else:
+            checks = m["workflow"]["required_checks"] + (m.get("builder_notes") or {}).get("extra_required_checks", [])
+            if receipt is None or receipt.get("passed_checks") != checks:
+                raise ValueError("needs_human: host must attest all required and additional checks")
+        data["regression"] = result
+    if phase in ("review", "close") or (phase == "repair" and not finishing):
+        current = _regression(folder, m, baseline, doc, files)
+        if current != state.get("regression") or (phase != "repair" and current["outcome"] != "passed"):
+            raise ValueError("regression evidence changed, repeat verification")
+    if phase in ("baseline", "review") and finishing:
+        if receipt is None:
+            raise ValueError("missing host receipt for independent review")
+        failed, result["contexts"], blocked = _reviews(m, state, receipt, phase)
+        if blocked:
+            data.update(stopped=True, next="needs_human", reason="independent review blocked")
+        elif failed != bool(options.get("repair")):
+            raise ValueError("only failed independent reviews with findings require --repair")
+    if finishing:
+        data["completed"][-1].update(result, receipt=digest(receipt) if receipt else None)
+    if data["next"] == "repair" and data["repairs"] >= limit:
+        data.update(stopped=True, next="needs_human", reason="repair limit reached")
+    return data
+
+
+def managed_success(folder, m, baseline, state):
+    """Do not promote pending, stale, or bypassed managed work to a successful episode."""
+    require_executable(m)
+    cfg = load_yaml(ROOT / ".claude/config.yaml")["brownfield"]
+    doc = (folder / "change.md").read_text(encoding="utf-8")
+    files = scope_proposals.snapshot(ROOT, m, product_files())
+    if (state.get("managed_protocol") != MANAGED_PROTOCOL
+            or state.get("next") != "done" or state.get("pending") or state.get("stopped")
+            or not state.get("completed") or state["completed"][-1]["phase"] != "close"
+            or state.get("binding") != _bound_inputs(folder, m, baseline, doc, cfg)
+            or state.get("inputs") != digest(files)
+            or state.get("regression", {}).get("outcome") != "passed"
+            or _regression(folder, m, baseline, doc, files) != state["regression"]):
+        raise ValueError("success requires a completed managed review for the current inputs")
+    return state["repairs"]
+
+
 def main():
     utf8_stdout()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -413,6 +629,7 @@ def main():
     action.add_argument("--finish", choices=ROLES)
     action.add_argument("--decision", action="store_true", help="read-only review status and digest")
     action.add_argument("--status", action="store_true")
+    parser.add_argument("--receipt", type=Path, help="host review or required-check receipt bound to --finish")
     parser.add_argument("--token")
     parser.add_argument("--model")
     parser.add_argument("--reserve", type=int, default=0)
@@ -428,6 +645,12 @@ def main():
             raise ValueError("linked change state")
         if (args.previous or args.confirmed or args.page != 1 or args.packet_sha256) and not args.handoff:
             parser.error("snapshot options require --handoff")
+        if args.receipt:
+            if not args.finish:
+                parser.error("--receipt requires --finish")
+            path = args.receipt.absolute()
+            if path.resolve() != path or path.is_relative_to(ROOT) or not path.is_file():
+                parser.error("host receipt requires an unlinked file outside the checkout")
         if args.usage and not (args.handoff or args.dispatch):
             parser.error("--usage requires --handoff or --dispatch")
         if args.dispatch == BUILD_ROLE:
@@ -474,19 +697,11 @@ def main():
                 parser.error("finish needs --token and --spent, begin takes --model and --reserve")
             with refresh_lock():
                 require_executable(m)
-                cfg = load_yaml(ROOT / ".claude/config.yaml")["brownfield"]
-                policy = cfg.get("phase_policy", {})
-                plan = (folder / "change.md").read_text(encoding="utf-8")
-                plan = re.split(r"^## (?:Verification|Evaluation)\s*$", plan, maxsplit=1, flags=re.M)[0].rstrip()
-                baseline = load_json(folder / "baseline.json")
-                binding = digest([m, plan, baseline, cfg, load_yaml(ROOT / "config/services.yaml"), head_commit()])
                 state = load_json(journal) if journal.exists() else {}
-                files = scope_proposals.snapshot(ROOT, m, product_files())
-                if not state and baseline["files"] != files:
-                    raise ValueError("sources differ from the pre-edit snapshot")
-                data = advance(state, args.begin or args.finish, binding, digest(files), policy,
-                               finish=args.token, model=args.model, reserve=args.reserve,
-                               spent=args.spent or 0, repair=args.repair)
+                data = managed_transition(folder, m, state, args.begin or args.finish,
+                                          receipt=load_json(args.receipt) if args.receipt else None,
+                                          finish=args.token, model=args.model, reserve=args.reserve,
+                                          spent=args.spent or 0, repair=args.repair)
                 write_atomic(journal, json.dumps(data))
         print(json.dumps(data, default=str, indent=2))
         return 4 if data.get("stopped") else 0

@@ -9,6 +9,7 @@ Sources (each edge records which ones confirm it):
             (ServiceClient, Feign, RestTemplate / WebClient, HttpClient, axios, ...), event publication
             (publish_event, KafkaTemplate / RabbitTemplate / StreamBridge, emit, ...) and event handlers
             (HANDLERS dict, @KafkaListener / @RabbitListener / @JmsListener, @EventPattern, ...)
+  service   product client references paired with endpoint keys, or observed CLIENT peers
   runtime   var/traces/<service>.jsonl (CLIENT spans with peer.service, CONSUMER spans)
 
 Consistency checks between these sources are written to `checks`; the context
@@ -35,9 +36,9 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mybatis  # noqa: E402
 from common import (CONTEXT_ENGINE_VERSION, GRAPHS, ROOT, TRACES, brownfield_config, data_digest, files_digest, handler_topics, head_commit, load_json,  # noqa: E402
-                    is_test_path, load_openapi, load_yaml, openapi_file, openapi_path_regex, package_dir, publishers, registry,
+                    generated_source, is_test_path, load_openapi, load_yaml, openapi_file, openapi_path_regex, package_dir, publishers, registry,
                     rel, rest_calls, service_dir, service_excludes, source_files, source_state, symbol_index,
-                    write_atomic)
+                    split_words, write_atomic)
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 DEFAULT_OPS_PATHS = ["/health"]
@@ -200,11 +201,103 @@ def _gateway_routes() -> dict[str, str]:
     return {}
 
 
-def _runtime(apis: list[dict]) -> tuple[Counter, dict, Counter, list[dict]]:
-    """Observed REST calls and event consumption from trace files."""
-    rest, samples, consumed, unmatched = Counter(), {}, Counter(), []
+def _peer_names(services):
+    """Resolve normalized identities only when every claimant is the same target."""
+    claims = defaultdict(set)
+    for name, cfg in services.items():
+        path = Path(str(cfg.get("path") or "").replace("\\", "/"))
+        aliases = cfg.get("aliases") or []
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        for value in (name, cfg.get("deployment"), path.name, path.parent.name, *aliases):
+            if isinstance(value, str) and value:
+                key = "".join(split_words(value))
+                if key:
+                    claims[key].add(name)
+    return {key: next(iter(owners)) for key, owners in claims.items() if len(owners) == 1}
+
+
+_ENDPOINT_ROLES = ("addr", "address", "endpoint", "host", "url", "uri")
+_CLIENT_ROLES = ("client", "proxy", "stub")
+
+
+def _peer_refs(values, roles, names):
+    """Only match whole normalized names, not substrings like 'pay' in 'prepay'."""
+    for value in sorted(v for v in values if v.lower().endswith(roles)):
+        if not re.fullmatch(r"[\w.-]+", value):
+            continue
+        parts = split_words(value)
+        if len(parts) < 2 or parts[-1] not in roles:
+            continue
+        claims = {names.get("".join(parts[:-1]))}
+        if roles == _CLIENT_ROLES and parts[0] in {"new", "create", "make", "build", "get"}:
+            claims.add(names.get("".join(parts[1:-1])))
+        claims.discard(None)
+        if len(claims) == 1:
+            yield claims.pop(), value
+
+
+def _client_sites(index, names):
+    """Pair two independent signals from product symbols. Never infer a peer from a name alone.
+
+    The endpoint can be bound during startup in a different file from the client.
+    Retain the originating key and call site for review, never a configuration value.
+    """
+    endpoints, clients, lines = {}, {}, {}
+    excluded = {p for p, text in index.texts.items() if generated_source(text)}
+
+    def location(sym, pattern):
+        if sym.file not in lines:
+            lines[sym.file] = index.texts[sym.file].splitlines()
+        for i in range(sym.start - 1, min(sym.end, len(lines[sym.file]))):
+            if pattern.search(lines[sym.file][i]):
+                return f"{sym.file}:{i + 1}"
+
+    for sym in index.product_symbols():
+        if sym.file in excluded:
+            continue
+        for peer, key in _peer_refs(sym.strings, _ENDPOINT_ROLES, names):
+            if peer != index.service and peer not in endpoints:
+                site = location(sym, re.compile(r"\b" + re.escape(key) + r"\b"))
+                if site:
+                    endpoints[peer] = {"key": key, "location": site}
+        for peer, ref in _peer_refs(sym.refs, _CLIENT_ROLES, names):
+            if peer != index.service and peer not in clients:
+                site = location(sym, re.compile(r"\b" + re.escape(ref) + r"\s*(?:\.\s*\w+\s*)?\("))
+                if site:
+                    clients[peer] = {"client": ref, "location": site}
+    return {peer: {**clients[peer], "endpoint": endpoints[peer]} for peer in clients.keys() & endpoints.keys()}
+
+
+def _service_calls(services, edges, peers):
+    """Service-level evidence never asserts an API, transport, operation or permission to edit."""
+    names = _peer_names(services)
+    known = {(e["source"], e["target"]) for e in edges if e["type"] in {"rest", "gateway_route"}}
+    found = {}
+    for service in services:
+        for peer, site in _client_sites(symbol_index(service), names).items():
+            if (service, peer) not in known:
+                found[service, peer] = {"evidence": ["static", "endpoint_reference"],
+                                        "resolution": "inferred", **site}
+    for (caller, peer), observed in peers.items():
+        target = names.get("".join(split_words(peer)))
+        if caller not in services or not target or caller == target or (caller, target) in known:
+            continue
+        entry = found.setdefault((caller, target), {"evidence": []})
+        if "runtime" not in entry["evidence"]:
+            entry["evidence"].append("runtime")
+        entry["resolution"] = "observed"
+        runtime = entry.setdefault("runtime", {"calls": 0, "sample_trace": observed["sample_trace"]})
+        runtime["calls"] += observed["calls"]
+    return [{"type": "service_call", "source": caller, "target": peer, **row}
+            for (caller, peer), row in sorted(found.items())]
+
+
+def _runtime(apis: list[dict]) -> tuple[Counter, dict, Counter, list[dict], dict]:
+    """Read trace files once, retaining client peers even without an HTTP contract."""
+    rest, samples, consumed, unmatched, peers = Counter(), {}, Counter(), [], {}
     if not TRACES.exists():
-        return rest, samples, consumed, unmatched
+        return rest, samples, consumed, unmatched, peers
     ports = {cfg["port"]: name for name, cfg in registry().items() if cfg.get("port")}
     for trace in TRACES.glob("*.jsonl"):
         for line in trace.open(encoding="utf-8"):
@@ -212,7 +305,12 @@ def _runtime(apis: list[dict]) -> tuple[Counter, dict, Counter, list[dict]]:
                 span = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(span, dict) or not isinstance(span.get("attributes", {}), dict):
+                continue
             attrs, caller = span.get("attributes", {}), span.get("service")
+            if span.get("kind") == "CLIENT" and isinstance(caller, str) and isinstance(attrs.get("peer.service"), str):
+                row = peers.setdefault((caller, attrs["peer.service"]), {"calls": 0, "sample_trace": span.get("trace_id")})
+                row["calls"] += 1
             if span.get("kind") == "CLIENT" and attrs.get("http.url"):
                 url = urlparse(attrs["http.url"])
                 target = attrs.get("peer.service") or ports.get(url.port)
@@ -228,7 +326,7 @@ def _runtime(apis: list[dict]) -> tuple[Counter, dict, Counter, list[dict]]:
                 topic = span["name"].rsplit(" ", 1)[0]
                 consumed[(topic, caller)] += 1
                 samples.setdefault((topic, caller), span["trace_id"])
-    return rest, samples, consumed, unmatched
+    return rest, samples, consumed, unmatched, peers
 
 
 def input_files(mappers=None) -> list[Path]:
@@ -250,7 +348,7 @@ def input_files(mappers=None) -> list[Path]:
 
 def inputs_digest(mappers=None) -> str:
     return data_digest({"files": files_digest(input_files(mappers)), "engine": CONTEXT_ENGINE_VERSION,
-                        "inventory": 1, "clients": 2, "mybatis": 2})
+                        "inventory": 1, "clients": 3, "mybatis": 2})
 
 
 def registry_changes(graph=None):
@@ -302,7 +400,7 @@ def build() -> dict:
     # Routing is declared in config only in repos with a broker-routing file; elsewhere (Kafka, RabbitMQ, SQS
     # listeners) the handler annotation *is* the subscription, so "not routed" checks would only be noise.
     routing_declared = bool(subscriptions)
-    runtime_rest, samples, runtime_consumed, runtime_unmatched = _runtime(apis)
+    runtime_rest, samples, runtime_consumed, runtime_unmatched, peers = _runtime(apis)
     edges, checks = [], list(catalogue_checks)
     for api in apis:
         if api.get("ambiguous_registration"):
@@ -423,10 +521,11 @@ def build() -> dict:
             checks.append({"severity": "info", "kind": "topic_without_subscribers", "topics": [topic],
                            "message": f"{topic} is published but has no subscribers"})
 
+    edges.extend(_service_calls(services, edges, peers))
     depends: dict[tuple[str, str], set[str]] = defaultdict(set)
     for edge in edges:
-        if edge["type"] == "rest":
-            depends[(edge["source"], edge["target"])].add("rest")
+        if edge["type"] in {"rest", "service_call"}:
+            depends[(edge["source"], edge["target"])].add(edge["type"])
     for edge in (e for e in edges if e["type"] == "publishes"):
         for consumer in (e for e in edges if e["type"] == "consumes" and e["source"] == edge["target"]):
             depends[(consumer["target"], edge["source"])].add(f"event:{edge['target'][6:]}")
@@ -463,16 +562,27 @@ def inventory_summary(graph: dict) -> str:
 
 def render_markdown(graph: dict) -> str:
     lines = ["# Service graph", "", f"Generated {graph['generated_at']} at commit `{graph['built_at_commit']}` by "
-             "`tools/context/service_graph.py`. Solid = REST, dotted = event.", "", inventory_summary(graph), "", "```mermaid", "flowchart LR"]
+             "`tools/context/service_graph.py`. Service calls are labeled by evidence. Dotted lines show events.", "",
+             inventory_summary(graph), "", "```mermaid", "flowchart LR"]
     for edge in graph["edges"]:
         if edge["type"] == "rest":
             lines.append(f"  {edge['source']} -->|{edge['api'].split(':', 1)[1]}| {edge['target']}")
+        elif edge["type"] == "service_call":
+            lines.append(f"  {edge['source']} -->|{edge['resolution']}| {edge['target']}")
     for dep in graph["dependencies"]:
         for channel in dep["channels"]:
             if channel.startswith("event:"):
                 lines.append(f"  {dep['provider']} -.->|{channel[6:]}| {dep['consumer']}")
     lines += ["```", "", "## Service dependencies", "", "| Consumer | Provider | Channels |", "|---|---|---|"]
     lines += [f"| {d['consumer']} | {d['provider']} | {', '.join(d['channels'])} |" for d in graph["dependencies"]]
+    calls = [e for e in graph["edges"] if e["type"] == "service_call"]
+    if calls:
+        lines += ["", "## Service calls to review", "",
+                  "A service relationship does not establish which operation a story affects.", "",
+                  "| Caller | Peer | Resolution | Client site | Endpoint key | Observations |", "|---|---|---|---|---|---|"]
+        for e in calls:
+            lines.append(f"| {e['source']} | {e['target']} | {e['resolution']} | `{e.get('location', '—')}` | "
+                         f"`{e.get('endpoint', {}).get('key', '—')}` | {e.get('runtime', {}).get('calls', 0)} |")
     lines += ["", "## REST edges", "", "| Caller | Client | API | Evidence | Runtime calls |", "|---|---|---|---|---|"]
     for e in (e for e in graph["edges"] if e["type"] == "rest"):
         lines.append(f"| {e['source']} | `{e['client']}` | `{e['api']}` | {', '.join(e['evidence'])} | "

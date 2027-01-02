@@ -42,11 +42,18 @@ def _text(value):
     return isinstance(value, str) and value.strip() and "\n" not in value and "\r" not in value
 
 
+def path_owner(name, prefixes):
+    """Prefer a nested target to its enclosing service or the checkout root."""
+    matches = [t for t, prefix in prefixes.items() if name.startswith(prefix)]
+    return max(matches, key=lambda t: len(prefixes[t]), default=None)
+
+
 def validate(root, entries, targets, *, baseline=None, previous=()):
     """Validate a new declaration before discovery. Keep the pre-edit baseline on amendments."""
     if not isinstance(entries, list) or not entries:
         raise ValueError("--scope-proposal requires a nonempty YAML list")
     seen = {}
+    prefixes = {t: common.service_prefix(t) for t in targets}
     for item in entries:
         if not isinstance(item, dict) or item.get("action") not in ("create", "edit", "create_table"):
             raise ValueError("scope action must be create, edit or create_table")
@@ -59,8 +66,7 @@ def validate(root, entries, targets, *, baseline=None, previous=()):
             raise ValueError(f"expected one canonical repository path per proposal: {name}")
         seen[name.casefold()] = name
         target = item["target"]
-        matches = [t for t in targets if common.in_service(name, t)]
-        if not matches or target != max(matches, key=lambda t: len(common.service_prefix(t))):
+        if target != path_owner(name, prefixes):
             raise ValueError(f"{name} is outside target {target}")
         if (common._excluded(root/name, common.service_dir(target), common.service_excludes(target))
                 or common.is_generated_output(root/name)):
@@ -109,6 +115,11 @@ def review_digest(manifest, baseline, doc):
     if not plan or not baseline or baseline.get("revision") != 0 or "files" not in baseline:
         raise ValueError("restore the original baseline and change plan before review")
     return digest({"baseline": baseline, "plan": plan.strip(), "manifest": manifest})
+
+
+def check_digest(manifest, baseline, doc, current):
+    """Tie a scope verdict to the reviewed inputs and actual post-edit product files."""
+    return digest([review_digest(manifest, baseline, doc), current])
 
 
 def admitted(manifest):

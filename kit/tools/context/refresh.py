@@ -173,7 +173,13 @@ def _index_freshness() -> dict:
         import semantic_index
     except ImportError as exc:
         return {"state": "unavailable", "reason": f"{exc.name} not installed"}
-    return semantic_index.freshness()
+    try:
+        return semantic_index.freshness()
+    except FileNotFoundError as exc:
+        # Restoring the embedding cache alone does not restore its graph inputs.
+        if exc.filename and Path(exc.filename) == service_graph.GRAPHS / "service-graph.json":
+            return {"state": "stale", "reason": "missing service graph"}
+        raise
 
 
 def _kb_freshness() -> dict:
@@ -474,10 +480,11 @@ def readiness(services):
     report = status(services)
     plan = discover.plan(ROOT)
     discover.check_registry(ROOT,plan)
-    gaps = [f.get("issue") for f in plan["findings"] if f.get("blocking")]
+    findings = [f for f in plan["findings"] if f.get("blocking")]
+    gaps = [f["issue"] for f in findings]
     tests = test_problems(services)
     return {"freshness":"stale" if is_stale(report,coverage=False) else "fresh",
-            "analysis":{"state":"partial" if gaps else "inventory checked", "gaps":gaps,
+            "analysis":{"state":"partial" if gaps else "inventory checked", "gaps":gaps, "findings":findings,
                         "external":"check per change against declared catalog"},
             "tests":{"state":"incomplete" if tests else "passed","problems":tests}, "targets":report}
 
@@ -593,6 +600,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _print(data["targets"])
             print(f"Inventory gaps {len(data['analysis']['gaps'])}, suite problems {len(data['tests']['problems'])}")
+            for finding in data["analysis"]["findings"][:5]:
+                print("Inventory:", finding["issue"], finding.get("path", ""))
         return 2 if data["freshness"]!="fresh" or data["analysis"]["gaps"] or data["tests"]["problems"] else 0
     if args.strict and (not args.check or args.committed_only or args.skip_index or args.services or args.tests or args.stale):
         parser.error("--strict requires --check with all targets and indexes")
@@ -612,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
             missing = [s for s, info in report.items() if info.get("coverage") == "missing"]
             stale = is_stale(report, coverage=False)
             print("Analysis freshness", "stale" if stale else "fresh",
-                  "coverage missing", len(missing), "of", len(targets()), "release readiness unchecked")
+                  "coverage missing", len(missing), "of", len(targets()), "inventory and release readiness unchecked")
             if missing and VERBOSE:
                 print("Coverage gaps", ", ".join(missing))
             _print(report)

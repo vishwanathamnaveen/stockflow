@@ -431,3 +431,66 @@ def test_resolved_group_defaults_preserve_boundaries():
     for key in ("owner","path","test_command","deployment"):
         with pytest.raises(ValueError):
             discover.resolve_registry(dict(doc,module_defaults={"orders":{key:"x"}}))
+
+
+def test_source_peers_are_drafted_for_analysis_and_reviewed_before_execution(tmp_path, monkeypatch):
+    import manifest
+    import yaml
+    from types import SimpleNamespace
+
+    root = put(tmp_path, {"units/known/go.mod": "", "units/known/server.go": "package main",
+                          "units/worker/deep/handler.rb": "class Handler; end",
+                          "units/other/main.cpp": "int main() {}",
+                          "units/spec/sample.py": "", "units/worker/tests/test_app.py": "",
+                          "tools/token-report.mjs": "", "graphify-out/sample.py": ""})
+    plan = discover.plan(root)
+    candidates = [s for s in plan["services"] if s.get("boundary_review_required")]
+    assert {s["path"] for s in candidates} == {"units/other", "units/worker"}
+    assert all(s["kind"] == "candidate" and "test_command" not in s and not s.get("deployment")
+               for s in candidates)
+    assert not plan["unassigned_source"]
+    discover.write(root, plan)
+    registry = root / "config/services.yaml"
+    rows = yaml.safe_load(registry.read_text())["services"]
+    assert rows["worker"]["boundary_review_required"]
+    again = discover.plan(root)
+    discover.check_registry(root, again)
+    assert {(f["issue"], f["path"]) for f in again["findings"]} == {
+        ("unreviewed-boundary", "units/other"), ("unreviewed-boundary", "units/worker")}
+    assert discover.services_yaml(again).count("boundary_review_required: true") == 2
+    monkeypatch.setattr(manifest, "registry", lambda: rows)
+    monkeypatch.setattr(manifest, "brownfield_config", lambda: {})
+    monkeypatch.setattr(manifest, "service_dir", lambda name: root / rows[name]["path"])
+    monkeypatch.setattr(manifest, "symbol_index", lambda name: SimpleNamespace(texts={"a": "x"}))
+    assert not manifest.incomplete_targets(["known"])
+    assert manifest.incomplete_targets(["worker"]) == ["worker needs source boundary review"]
+    registry.write_text(registry.read_text().replace("boundary_review_required: true", "boundary_review_required: false"))
+    assert discover.main([str(root), "--check"]) == 0
+
+
+def test_omitted_sources_show_paths_in_readiness_without_changing_existing_registry(tmp_path, monkeypatch):
+    import refresh
+
+    root = put(tmp_path, {"units/known/go.mod": "", "units/known/main.go": "package main",
+                          "units/new/handler.py": "pass", "standalone/task.ts": "export {}",
+                          "config/services.yaml": "services:\n  own:\n    path: units/known\n"})
+    assert discover.write(root, discover.plan(root)) == []
+    monkeypatch.setattr(refresh, "ROOT", root)
+    monkeypatch.setattr(refresh, "status", lambda _: {"own": {"code_graph": "fresh"}})
+    monkeypatch.setattr(refresh, "test_problems", lambda _: [])
+    result = refresh.readiness(["own"])
+    assert result["freshness"] == "fresh" and result["analysis"]["state"] == "partial"
+    assert {(f["issue"], f["path"]) for f in result["analysis"]["findings"]} == {
+        ("unregistered", "units/new"), ("unassigned-source", "standalone")}
+    put(root, {"config/services.yaml": "services:\n  own:\n    path: units/known\n  new:\n    path: units/new\n"
+                                      "reviewed_exclusions:\n  standalone: {owner: ops, reason: archived, expires: 2999-12-31}\n"})
+    assert not refresh.readiness(["own", "new"])["analysis"]["gaps"]
+
+
+def test_source_peer_in_workspace_does_not_change_existing_build_or_absorb_nested_units(tmp_path):
+    root = put(tmp_path, {"package.json": '{"workspaces":["units/*"]}', "units/a/package.json": "{}",
+                          "units/a/lib/x.ts": "", "units/b/start.py": "",
+                          "units/c/nested/go.mod": "", "units/c/nested/main.go": "package main"})
+    services = {s["path"]: s for s in discover.plan(root)["services"]}
+    assert set(services) == {"units/a", "units/b", "units/c/nested"}
+    assert services["units/b"]["boundary_review_required"]

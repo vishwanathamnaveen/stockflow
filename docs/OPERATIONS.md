@@ -126,6 +126,7 @@ In `.claude/config.yaml`, add `phase_policy` under `brownfield` for a managed pi
 brownfield:
   harness: false
   phase_policy:
+    repair_budget: 3
     limit_micros: 2000000
     models:
       change-agent: [sonnet]
@@ -134,6 +135,15 @@ brownfield:
 ```
 
 Use `python tools/context/workflow.py ID --view lite`, `standard` or `full`. Compare the decision digest across views. Follow the journal steps in `/implement-change` after normal approval. Record costs in millionths of the agreed currency. The first model in each list is the requested default. Any explicit fallback must also appear in the approved list. Actual provider selection, spend ceilings and reviewer independence require host enforcement. The journal blocks duplicate claims and fourth repairs. On changed plans, revisions or unexpected inputs reconcile with the owner and replan. A pending token alone cannot prove a phase succeeded.
+
+Managed execution uses the [host protocol](../kit/.claude/commands/implement-change.md#managed-execution).
+A run needs an approved plan, reserved edits, current scope evidence and a fresh full suite after
+each implementation and repair. The host attests the required command results and distinct
+reviewer sessions against the phase token. The journal validates their shape and freshness.
+It cannot authenticate host identities or launch agents itself. A verified assertion failure can
+return to repair. Missing, stale or incomplete evidence requires intervention. Use a repair budget
+from zero through three. A successful managed episode requires closure of this same journal.
+After upgrading, reconcile unfinished older journals and regenerate scope evidence before resuming.
 
 For a bounded handoff, set `phase_policy.handoff.max_context_bytes` (default 131072 for the compact
 JSON packet) and `phase_policy.handoff.max_output_tokens` (default 4096 per generation). These controls

@@ -61,3 +61,14 @@ def test_repair_revalidates_complete_plan():
             apply(source, a, b)
     with pytest.raises(ValueError, match="stale"):
         apply(DOC, ROW, new, "superseded")
+
+
+def test_lite_handoff_retains_cross_service_citations_without_expanding_permission():
+    edge = {"source": "a", "target": "b", "location": "a/source.ext:10", "resolution": "inferred"}
+    m = dict(M, workflow={"selected": "clarify"}, dependencies={"service_call_review": [edge]})
+    packet = w.handoff(m, ROLE, POLICY)
+    assert packet["evidence"]["dependencies"]["service_call_review"] == [edge]
+    assert packet["decision"]["services"]["must_change"] == ["a"]
+    assert packet["decision"]["effective_workflow"] == "clarify"
+    cleared = w.handoff(dict(m, dependencies={}), ROLE, POLICY, prior=m, receipt=packet["manifest_sha256"])
+    assert "dependencies" in cleared["removed"]

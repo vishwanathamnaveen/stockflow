@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 KIT = Path(__file__).resolve().parents[2]
 BASE = "2422397970ed28d12c78e21eee9a3cf79df521bf"
-CONTROL = "f2f1d94e0b74641347616c6791d72de64a4997d7"
+CONTROL = "7725c6f24740bd3a500a47ee06297c09a2df0877"
 UPSTREAM = "https://github.com/apache/dolphinscheduler.git"
 MODULES = ("dolphinscheduler-api", "dolphinscheduler-dao")
 CASES = {
