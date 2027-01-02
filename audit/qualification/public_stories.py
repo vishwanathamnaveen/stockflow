@@ -91,14 +91,30 @@ def graphs(work):
         run(app, "git", "apply", work / (name + ".diff"))
         seconds = run(app, *edit)
         snapshot = json.loads((app / "var/context/snapshot.json").read_bytes())
-        metrics = snapshot["refreshed"]["topology"]
+        metrics = snapshot["refreshed"].get("topology")
+        recovery = 0
+        fallback = snapshot["refreshed"].get("topology_fallback")
+        if metrics is None:
+            # A successful aggregate fallback has no local topology of this revision.
+            # Check that result, then explicitly update the local store before comparing.
+            print("REPLAY_FALLBACK", json.dumps(dict(case=name, edit_s=seconds, reason=fallback,
+                  semantic=snapshot["semantic_index"])), flush=True)
+            run(app, *check)
+            recovery = run(app, *edit)
+            rebuilt = json.loads((app / "var/context/snapshot.json").read_bytes())
+            metrics = rebuilt["refreshed"].get("topology")
+            if not metrics:
+                print("No current local topology for", name, flush=True)
+                mismatches.append(name)
+                continue
         run(app, *check, "--incremental-topology")
         noop = run(app, *edit)
         sync = run(app, *refresh, "--stale")
         run(app, *check)
         print("REPLAY_RESULT", json.dumps(dict(case=name, edit_s=seconds, noop_s=noop, sync_s=sync,
-              passes=metrics["passes"], mode=metrics["mode"], gaps=metrics["gaps"],
-              broad=metrics["repository_resolution"], semantic=snapshot["semantic_index"])), flush=True)
+              recovery_s=recovery, fallback=fallback, passes=metrics["passes"],
+              mode=metrics["mode"], gaps=metrics["gaps"],
+              broad=metrics.get("repository_resolution"), semantic=snapshot["semantic_index"])), flush=True)
         # A mismatch on one story must fail this job without suppressing
         # evidence from the next independent warm checkout.
         try:
