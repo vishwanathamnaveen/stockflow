@@ -1,0 +1,156 @@
+"""Disposable public fixtures. The application revision and tests belong only to this benchmark."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+from xml.etree import ElementTree
+
+KIT = Path(__file__).resolve().parents[2]
+BASE = "2422397970ed28d12c78e21eee9a3cf79df521bf"
+UPSTREAM = "https://github.com/apache/dolphinscheduler.git"
+MODULES = ("dolphinscheduler-api", "dolphinscheduler-dao")
+CASES = {
+    "DS-106": (
+        "eeee51aa19f49ac9e46e06d6a06d8c43eadf7c13",
+        "Return typed project parameter and preference read results. Keep the existing API response shape, "
+        "pagination and project view-permission checks. A missing parameter or one belonging to a different "
+        "project should report the existing not-found error. Unconfigured project preferences should return "
+        "a successful empty result. Leave writes unchanged.",
+        "ProjectPreferenceDaoTest,ProjectParameterControllerTest,ProjectPreferenceControllerTest,"
+        "ProjectParameterServiceTest,ProjectPreferenceServiceTest",
+    ),
+    "DS-107": (
+        "0d4e909cb4107e07ac64ef0f7a6db67e39181a41",
+        "Retire the unused direct user grants for Kubernetes namespaces. Remove obsolete lookups for personally "
+        "granted and ungranted namespaces, the user-to-namespace relation accesses and stale test references. "
+        "Preserve the existing namespace operations, project-based authorization and database tables.",
+        "K8sNamespaceMapperTest,K8sNamespaceResourcePermissionCheckTest,K8sNamespaceControllerTest,"
+        "K8SNamespaceServiceTest,UsersServiceTest",
+    ),
+}
+
+
+def run(folder, *command, **options):
+    start = time.monotonic()
+    subprocess.run(command, cwd=folder, check=True, **options)
+    return round(time.monotonic() - start, 3)
+
+
+def prepare(work):
+    work.mkdir()
+    source = work / "public"
+    run(work, "git", "init", "-q", source)
+    run(source, "git", "config", "core.autocrlf", "false")
+    run(source, "git", "fetch", "-q", "--depth=2", UPSTREAM, BASE, *(v[0] for v in CASES.values()))
+    run(source, "git", "checkout", "-q", "--detach", BASE)
+    for name, (rev, _, _) in CASES.items():
+        patch = work / (name + ".diff")
+        with patch.open("wb") as output:
+            run(source, "git", "diff", "--no-renames", rev + "^", rev, "--", *MODULES, stdout=output)
+        run(source, "git", "apply", "--check", patch)
+    if sys.platform == "linux":
+        return
+    # Keep application dependencies out of the Python environment and graph inputs.
+    app = work / "app"
+    app.mkdir()
+    for module in MODULES:
+        shutil.copytree(source / module, app / module)
+    registry = app / "config/services.yaml"
+    registry.parent.mkdir()
+    registry.write_text("services:\n" + "".join(
+        f"  {m}:\n    path: {m}\n    package: src/main/java\n" for m in MODULES), encoding="utf-8")
+    run(KIT, sys.executable, "install.py", app, "--apply", "--no-dashboard", "--no-discover")
+    run(app, sys.executable, "scripts/setup_toolchain.py", "--venv", work / "env", "--installer", "pip")
+
+
+def graphs(work):
+    app = work / "app"
+    exe = work / "env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    os.environ.update(PATH=str(exe.parent) + os.pathsep + os.environ["PATH"],
+                      HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PIP_NO_INDEX="1")
+    refresh = (exe, "tools/context/refresh.py")
+    edit = (*refresh, "--stale", "--incremental-topology")
+    check = (*refresh, "--check", "--analysis")
+    run(app, *refresh, "--stale")
+    run(app, *edit)
+    run(app, *check)
+    run(app, exe, Path(__file__).resolve(), "queries")
+    saved = work / "prepared"
+    shutil.copytree(app, saved)
+    for number, name in enumerate(CASES):
+        if number:
+            app.rename(work / "first")
+            shutil.copytree(saved, app)
+        run(app, "git", "apply", work / (name + ".diff"))
+        seconds = run(app, *edit)
+        snapshot = json.loads((app / "var/context/snapshot.json").read_bytes())
+        metrics = snapshot["refreshed"]["topology"]
+        run(app, *check, "--incremental-topology")
+        noop = run(app, *edit)
+        sync = run(app, *refresh, "--stale")
+        run(app, *check)
+        print("REPLAY_RESULT", json.dumps(dict(case=name, edit_s=seconds, noop_s=noop, sync_s=sync,
+              passes=metrics["passes"], mode=metrics["mode"], gaps=metrics["gaps"],
+              broad=metrics["repository_resolution"], semantic=snapshot["semantic_index"])), flush=True)
+        run(app, exe, Path(__file__).resolve(), "compare", name)
+
+
+def inspect(mode):
+    sys.path[:0] = [str(Path.cwd() / "tools/context"), str(KIT / "audit")]
+    if mode == "queries":
+        import semantic_index as si
+        index, docs, meta, _ = si._loaded()
+        assert index.d == 384 and index.ntotal == len(docs) and meta["model"] == "BAAI/bge-small-en-v1.5"
+        for name, (_, query, _) in CASES.items():
+            hits = si.search(query, k=100, types=si.SEED_TYPES)
+            paths = list(dict.fromkeys(link["file"] for h in hits for link in h["links"] if link.get("file")))
+            assert paths
+            print("REPLAY_QUERY", json.dumps(dict(case=name, model=meta["model"], docs=len(docs),
+                  revision=meta["encoder"].get("revision"), files=paths[:10])), flush=True)
+        return
+    import topology
+    from qualify_topology import facts, compare
+    cached = topology.store.load(Path.cwd() / "var/context/topology" / topology.DB)
+    fresh = topology.refresh(Path.cwd(), Path.cwd(), clean=True)["snapshot"]
+    left, right = facts(fresh), facts(cached)
+    print("REPLAY_PARITY", json.dumps(dict(case=sys.argv[2], counts=compare(left, right))), flush=True)
+    assert left == right and fresh["meta"]["gaps"] == cached["meta"]["gaps"]
+
+
+def tests(work):
+    env = dict(os.environ, JAVA_HOME=os.environ["JAVA_HOME_8_X64"])
+    env["PATH"] = env["JAVA_HOME"] + "/bin:" + env["PATH"]
+    failures = []
+    for name, (_, _, classes) in CASES.items():
+        app = work / name
+        run(work, "git", "clone", "-q", "--no-hardlinks", work / "public", app)
+        run(app, "git", "apply", work / (name + ".diff"))
+        try:
+            elapsed = run(app, "mvn", "-B", "-ntp", "-pl", MODULES[0], "-am", "-Dspotless.skip=true",
+                          "-Djacoco.skip=true", "-Danalyze.skip=true", "-Dsurefire.failIfNoSpecifiedTests=false",
+                          "-DfailIfNoTests=false", "-Dtest=" + classes, "test", env=env)
+        except subprocess.CalledProcessError:
+            failures.append(name)
+            elapsed = None
+        suites = [ElementTree.parse(p).getroot() for m in MODULES for p in
+                  (app / m / "target/surefire-reports").glob("TEST-*.xml")]
+        totals = {k: sum(int(s.get(k, 0)) for s in suites) for k in ("tests", "skipped", "errors", "failures")}
+        missing = set(classes.split(",")) - {s.get("name").split(".")[-1] for s in suites}
+        print("REPLAY_TESTS", json.dumps(dict(case=name, seconds=elapsed, missing=sorted(missing), **totals)), flush=True)
+        if missing or not totals["tests"] or any(totals[k] for k in ("skipped", "errors", "failures")):
+            failures.append(name)
+    if failures:
+        raise SystemExit("Check test results for " + ", ".join(sorted(set(failures))))
+
+
+if __name__ == "__main__":
+    action = sys.argv[1]
+    if action in ("queries", "compare"):
+        inspect(action)
+    else:
+        {"prepare": prepare, "tests": tests, "graphs": graphs}[action](Path(os.environ["RUNNER_TEMP"]) / "public-ds")
