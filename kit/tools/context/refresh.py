@@ -4,6 +4,8 @@
     python tools/context/refresh.py orders --tests       # also re-run tests -> per-test coverage (quality graph)
     python tools/context/refresh.py --check orders       # report freshness only, change nothing (no names = every service)
     python tools/context/refresh.py --check --analysis   # all artifacts, report coverage gaps separately
+    python tools/context/refresh.py --stale --incremental-topology   # local analysis, defer separate aggregate reports
+    python tools/context/refresh.py --check --analysis --incremental-topology   # verify local analysis evidence
     python tools/context/refresh.py --stale --task CR-1  # scoped analysis without suite evidence
     python tools/context/refresh.py --stale --tests --task CR-1  # targeted development verification
     python tools/context/refresh.py --check --task CR-1  # all artifacts, current task suite evidence
@@ -35,6 +37,7 @@ import hashlib
 import time
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import math
@@ -58,7 +61,8 @@ STAGES = []
 VERBOSE = False
 STAGE_BUDGET = None
 ATTEMPT = 0
-GLOBAL_ARTIFACTS = ("service-graph", "semantic-index", "knowledge-base", "overall-graph")
+GLOBAL_ARTIFACTS = ("service-graph", "semantic-index", "knowledge-base", "overall-graph", "analysis-topology")
+TOPOLOGY_ERRORS = (ImportError, OSError, sqlite3.Error, ValueError, RuntimeError, TypeError, KeyError, AttributeError)
 
 
 def _progress(stage, elapsed=0):
@@ -182,7 +186,8 @@ def _kb_freshness() -> dict:
 
 
 @inspection()
-def status(services: list[str], *, committed_only: bool = False, skip_index: bool = False) -> dict[str, dict]:
+def status(services: list[str], *, committed_only: bool = False, skip_index: bool = False,
+           incremental_topology: bool = False) -> dict[str, dict]:
     # An embedded caller can inspect more than once. Never reuse ASTs from
     # another revision when checking references in rules or semantic docs.
     symbol_index.cache_clear()
@@ -194,7 +199,13 @@ def status(services: list[str], *, committed_only: bool = False, skip_index: boo
         if not committed_only:
             report[service]["coverage"] = "present" if (QUALITY / f"{service}-coverage.json").exists() else "missing"
     report["service-graph"] = service_graph.freshness()
-    if not committed_only and (overall := graph_state.freshness()):
+    if not committed_only and incremental_topology and graph_state.separate():
+        try:
+            import topology_analysis
+            report["analysis-topology"] = topology_analysis.freshness()
+        except TOPOLOGY_ERRORS as exc:
+            report["analysis-topology"] = {"state": "stale", "reason": str(exc)}
+    elif not committed_only and (overall := graph_state.freshness()):
         report["overall-graph"] = overall
     if not (skip_index or committed_only):
         report["semantic-index"] = _index_freshness()
@@ -215,7 +226,59 @@ def is_stale(report: dict[str, dict], *, coverage: bool = True) -> bool:
     return False
 
 
-def refresh_once(explicit: list[str], stale: bool, scope=None, retry=(), overall=None) -> tuple[bool, dict]:
+def _graph_command(done, mode):
+    cmd = [sys.executable, "scripts/graphify_all.py", *done["graphify"], mode]
+    for name in done["enrich"]:
+        cmd.extend(["--enrich-only", name])
+    return cmd
+
+
+def _update_topology(done):
+    """Refresh the local topology while the ordinary writer lock protects the source generation."""
+    import topology_analysis
+    stage = "topology_analysis"
+    _progress(stage)
+    print("Updating local topology", flush=True)
+    start = time.monotonic()
+    result = 1
+    try:
+        done["topology"] = topology_analysis.update()
+        result = 0
+    finally:
+        elapsed = time.monotonic() - start
+        over = bool(STAGE_BUDGET and elapsed > STAGE_BUDGET)
+        STAGES.append(dict(stage=stage, seconds=round(elapsed, 3), exit=result, children_peak_mib=None,
+                           attempt=ATTEMPT, budget_s=STAGE_BUDGET, over_budget=over))
+        if over:
+            print(f"  warning: {stage} exceeded {STAGE_BUDGET:g}s budget", flush=True)
+        print(f"  {stage} exit={result} elapsed={elapsed:.2f}s", flush=True)
+
+
+def _analysis_graphs(done, overall, retry):
+    """Return True once local graphs are ready. Otherwise use the regular aggregate route."""
+    if retry or not overall or overall.get("full") or overall.get("reconcile") or overall.get("native_changed"):
+        return False
+    try:
+        import topology_analysis
+        if not topology_analysis.suitable():
+            return False
+        leaves = done["graphify"] or done["enrich"]
+        if leaves or overall["state"] != "fresh":
+            # Publish the pending marker BEFORE altering any leaf. An interruption
+            # must prevent the previous aggregate from satisfying a normal check.
+            topology_analysis.defer()
+        if leaves and not _run(_graph_command(done, "--analysis-leaves")):
+            raise RuntimeError("leaf extraction failed")
+        _update_topology(done)
+        return True
+    except TOPOLOGY_ERRORS as exc:
+        done["topology_fallback"] = str(exc)
+        print("Local topology unavailable, synchronizing aggregate:", exc, flush=True)
+        return False
+
+
+def refresh_once(explicit: list[str], stale: bool, scope=None, retry=(), overall=None,
+                 *, incremental_topology: bool = False) -> tuple[bool, dict]:
     """One pass, in dependency order; stops at the first failed stage (later stages read earlier outputs)."""
     symbol_index.cache_clear()   # a retry must see the code as it is now, not as the previous attempt parsed it
     forced = set(retry) - {"overall"} | (set() if stale else set(explicit))
@@ -252,13 +315,20 @@ def refresh_once(explicit: list[str], stale: bool, scope=None, retry=(), overall
     if scope is not None and (outside := (graphify | enrich) - set(scope)):
         print(f"BLOCKED: {len(outside)} stale targets outside task. Run --stale before scoped analysis.")
         return False, done
-    if graphify or enrich or (overall and overall["state"] != "fresh"):
+    local = incremental_topology and graph_state.separate()
+    if graphify or enrich or (overall and overall["state"] != "fresh") or local:
         done["aggregate"] = overall or {"state": "shared root"}
-        cmd = [sys.executable, "scripts/graphify_all.py", *done["graphify"], "--sync-aggregate"]
-        for name in done["enrich"]:
-            cmd.extend(["--enrich-only", name])
-        if not _run(cmd):
-            return False, done
+        if not (local and _analysis_graphs(done, overall, retry)):
+            if not _run(_graph_command(done, "--sync-aggregate")):
+                return False, done
+            # A cold start or broad invalidation may need a full graph first.
+            # If the local store failed, validate the freshly synced graph instead.
+            if local and "topology_fallback" not in done:
+                try:
+                    _update_topology(done)
+                except TOPOLOGY_ERRORS as exc:
+                    done["topology_fallback"] = str(exc)
+                    print("Local topology unavailable, using synchronized graph:", exc, flush=True)
     if not _run([sys.executable, "tools/context/semantic_index.py", "build"]):
         return False, done
     if (_kb_freshness()["state"] not in ("absent", "fresh")
@@ -283,6 +353,10 @@ def _kb_counts() -> dict:
 
 
 def _print(report: dict[str, dict]) -> None:
+    if gaps := report.get("analysis-topology", {}).get("gaps"):
+        print(f"Analysis coverage incomplete. {gaps} graph inputs have no extracted symbols.")
+    if report.get("analysis-topology", {}).get("pending"):
+        print("Analysis only. Overall graph and reports pending. Run --stale before shared queries or release.")
     if VERBOSE:
         for name, info in report.items():
             print(f"{name:<14} {info}", flush=True)
@@ -437,6 +511,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", action="store_true", help="show child output and per-target details")
     parser.add_argument("--stage-budget", type=float, metavar="SECONDS", help="warn on each stage exceeding this duration")
     parser.add_argument("--stale", action="store_true", help="select everything whose inputs changed")
+    parser.add_argument("--incremental-topology", action="store_true",
+                        help="opt in to local analysis with --stale or --check --analysis only")
     parser.add_argument("--tests", action="store_true", help="re-run test suites to refresh per-test coverage")
     parser.add_argument("--check", action="store_true", help="only report freshness (default: every service)")
     parser.add_argument("--analysis", action="store_true", help="with --check: missing coverage is an analysis gap")
@@ -453,6 +529,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--stage-budget must be finite and positive")
     if args.services and (unknown := set(args.services) - set(targets())):
         parser.error(f"unknown services: {', '.join(sorted(unknown))}")
+    if args.incremental_topology and (
+            args.services or args.tests or args.task is not None or args.strict or args.readiness
+            or args.committed_only or args.skip_index
+            or not ((args.stale and not args.check and not args.analysis)
+                    or (args.check and args.analysis and not args.stale))):
+        parser.error("--incremental-topology requires --stale or --check --analysis on all targets")
     checking = args.check or args.readiness
     initial = _snapshot_id() if checking else None
     if checking and refresh_in_progress():
@@ -493,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         report = status(args.services or targets(), committed_only=args.committed_only,
-                        skip_index=args.skip_index)
+                        skip_index=args.skip_index, incremental_topology=args.incremental_topology)
         if refresh_in_progress() or initial != _snapshot_id():
             return _busy()
         if args.analysis:
@@ -519,9 +601,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if is_stale(report) else 0
     if not (args.services or args.stale):
         parser.error("name at least one service, or use --stale")
+    mode = {"incremental_topology": True} if args.incremental_topology else {}
     if args.stale and not args.tests and not args.task and not refresh_in_progress():
         initial = _snapshot_id()
-        current = status(targets())
+        current = status(targets(), **mode)
         if refresh_in_progress() or initial != _snapshot_id():
             return _busy()
         if not is_stale(current, coverage=False):
@@ -551,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
                     native_before = graph_state.native_inputs() if graph_state.tracked() else {}
                     overall = graph_state.freshness()
                 scope = selected if args.task and not args.tests else None
-                ok, done = refresh_once(args.services, args.stale, scope, retry, overall)
+                ok, done = refresh_once(args.services, args.stale, scope, retry, overall, **mode)
                 attempts.append({"attempt": attempt, "changes": done.get("causes", {})})
                 done["tests"] = tested
                 if not ok:
@@ -560,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
                 touched = sorted(set(args.services) | set(done["graphify"]) | set(done["enrich"])
                                  | (set(targets()) if args.stale else set()))
                 _progress("validating")
-                report = status(touched)
+                report = status(touched, **mode) if "topology" in done else status(touched)
                 _print(report)
                 stale = [n for n, i in report.items() if (i.get("state") or i.get("code_graph")) != "fresh"]
                 state = source_state(before)
@@ -568,7 +651,9 @@ def main(argv: list[str] | None = None) -> int:
                             "attempts": attempts, "engine_version": CONTEXT_ENGINE_VERSION, "config_hash": build_config_hash(),
                             "refreshed": done, "semantic_index": _semantic_counts(),
                             "knowledge_base": _kb_counts(), "status": report}
-                if args.task and not args.tests:
+                if args.incremental_topology:
+                    snapshot["analysis_only"] = True
+                elif args.task and not args.tests:
                     try:
                         required = task_suites(args.task)
                     except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:

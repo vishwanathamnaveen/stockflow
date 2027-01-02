@@ -155,6 +155,9 @@ def dispatch_limits(role, policy, selected=None):
 
 
 def require_executable(m):
+    import graph_state
+    if graph_state.pending():
+        raise ValueError("aggregate deferred; run refresh.py --stale before execution or review")
     if route(m) == "investigate" or m["workflow"]["policy_version"] != WORKFLOW_POLICY_VERSION:
         raise ValueError("investigation or obsolete policy cannot enter execution")
 

@@ -12,6 +12,11 @@ from common import (GRAPH_ONLY_SUFFIXES, KIT_PARTS, data_digest, normalized_md5,
                     load_json, rel, service_dir, write_atomic)
 
 RECEIPT = LOCAL_STATE / "aggregate.json"
+PENDING = LOCAL_STATE / "aggregate-pending.json"
+
+
+def pending():
+    return PENDING.exists() or PENDING.is_symlink()
 
 
 def digest(path: Path):
@@ -84,7 +89,7 @@ def freshness():
         if RECEIPT.resolve() != RECEIPT or not graph_root_matches(ROOT):
             raise ValueError("invalid aggregate location")
         saved, now = load_json(RECEIPT), inventory()
-        if saved == now:
+        if saved == now and not pending():
             return {"state": "fresh"}
         old, current = saved.pop("native", {}), now.pop("native")
         if saved.get("format") != now["format"] or old.get("policy") != current["policy"]:
@@ -92,6 +97,9 @@ def freshness():
                     "full": True, "reconcile": saved == now, "native_changed": sorted(code_targets())}
         before, after = old["groups"], current["groups"]
         changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+        if pending():
+            return {"state": "stale", "pending": True, "native_changed": changed,
+                    "reason": "aggregate deferred during local analysis"}
         return {"state": "stale", "native_changed": changed, "reuse": saved == now,
                 "reconcile": bool(changed) and saved == now,
                 "reason": "native graph inputs changed" if changed else "graph contents or registered targets changed"}
@@ -104,6 +112,10 @@ def publish():
     if RECEIPT.resolve() != RECEIPT:
         raise ValueError("linked aggregate receipt")
     write_atomic(RECEIPT, json.dumps(inventory(), sort_keys=True))
+    if pending():
+        if PENDING.resolve() != PENDING or PENDING.is_symlink():
+            raise ValueError("linked aggregate marker")
+        PENDING.unlink()
 
 
 # Graphify creates dated backups of protected graphs. Never claim pre-existing folders,

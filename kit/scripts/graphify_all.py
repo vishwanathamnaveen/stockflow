@@ -45,7 +45,7 @@ from pathlib import Path
 import yaml
 
 from _paths import COMMON, ROOT, has_common, registry, service_dir
-from common import CONTEXT_ENGINE_VERSION, SKIP_PARTS, graph_root_matches
+from common import CONTEXT_ENGINE_VERSION, SKIP_PARTS, graph_root_matches, refresh_in_progress
 from community_names import protect_labels
 import graph_state
 
@@ -80,9 +80,9 @@ def _prior_graph(directory: Path) -> dict:
 
 
 def incremental(directory: Path, full: bool, graph: dict | None = None) -> bool:
-    """`graphify update` is enough when this engine version built the graph: it re-parses only changed files and
-    yields the same nodes and edges as a full extraction. A first build or an engine upgrade (new extractors, such as
-    the [sql] grammar, must see unchanged files too) runs the full extraction."""
+    """Allow the standard provider update for graphs built with this engine version.
+    Forced updates may still scan the entire selected target.
+    """
     if full or not graph_root_matches(directory):
         return False
     if graph is None:
@@ -359,6 +359,7 @@ def main() -> int:
     parser.add_argument("--viewers", action="store_true", help="only regenerate optional exports from existing graphs")
     parser.add_argument("--jobs", type=int, choices=range(1, 5),
                         help="concurrent disjoint graph targets (default 1, bounded by host resources)")
+    parser.add_argument("--analysis-leaves", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--sync-aggregate", action="store_true",
                         help="incrementally reconcile cross-service topology and reuse verified unchanged facts")
     parser.add_argument("--enrich-only", action="append", default=[], metavar="TARGET",
@@ -366,6 +367,12 @@ def main() -> int:
     parser.add_argument("--retain-archives", type=int, metavar="N",
                         help="keep the newest N verified kit backups per graph (default: do not prune)")
     args = parser.parse_args()
+    if args.viewers and graph_state.pending():
+        parser.error("aggregate deferred; run refresh.py --stale before exporting viewers")
+    if args.analysis_leaves and (not (args.names or args.enrich_only) or args.sync_aggregate or args.viewers
+            or args.label or args.full or "overall" in args.names + args.enrich_only
+            or not graph_state.separate() or not graph_state.pending() or not refresh_in_progress()):
+        parser.error("local graph updates require named leaves under an active incremental analysis")
     if args.retain_archives is not None and args.retain_archives < 0:
         parser.error("archive retention cannot be negative")
     if args.viewers and (args.sync_aggregate or args.enrich_only):
@@ -396,7 +403,14 @@ def build_selected(args, scratch):
         requested.update(set(check.get("native_changed", ())) & set(available))
         extra.difference_update(requested)
     force_native = bool(check and check.get("full"))
+    local_only = getattr(args, "analysis_leaves", False)
     reconcile = (set(check["native_changed"]) | {"overall"}) if check and check.get("reconcile") else set()
+    if check and check.get("pending"):
+        reconcile.add("overall")
+    if local_only:
+        # Isolate modified leaves. The aggregate refresh and its reporting passes
+        # are deferred until the next ordinary synchronization.
+        reconcile.update(requested)
     if args.sync_aggregate and "overall" in available:
         fallback = not check or (check["state"] != "fresh" and not check.get("reuse")) or args.full or args.label
         if fallback:
