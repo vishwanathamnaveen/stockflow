@@ -2,7 +2,86 @@
 
 **Decision, 2 January 2027.** Keep the feature opt-in. Use the normal refresh when the next step needs the complete cross-service graph. During a sequence of small edits, local analysis can postpone one expensive aggregate build until the end. One edit followed immediately by synchronization pays for both operations.
 
-[Experiment branch](https://github.com/vishwanathamnaveen/stockflow/tree/codex/incremental-topology-win-mac) · [RC4 base](https://github.com/vishwanathamnaveen/stockflow/commit/fdb5d52f84e82bb701070ca403bfe3389119fff5) · [Testing guide](../P0-CHANGES-AND-TESTING.txt) · [Tested code](https://github.com/vishwanathamnaveen/stockflow/commit/fb496b211a91958e15a630777b495e32f815eb2f) · [Native results](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242)
+[Experiment branch](https://github.com/vishwanathamnaveen/stockflow/tree/codex/incremental-topology-win-mac) · [RC4 base](https://github.com/vishwanathamnaveen/stockflow/commit/fdb5d52f84e82bb701070ca403bfe3389119fff5) · [Testing guide](../P0-CHANGES-AND-TESTING.txt) · [Tested code](https://github.com/vishwanathamnaveen/stockflow/commit/06ad0690d8184247b848eb7bdc62eca1c1dc4d23) · [Native results](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53275948591)
+
+## Six follow-up optimisations at 06ad069
+
+[Code changes](https://github.com/vishwanathamnaveen/stockflow/compare/e5e9af1...06ad069) · [Native matrix](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53275948591)
+
+The new logic lives inside the existing opt-in refresh. There is no new server, index service or application configuration. The first local run after upgrading rebuilds any earlier cache in the new format. Keep this cache private in the application checkout.
+
+| Priority | Implementation | Verification |
+|---|---|---|
+| P0-1 | [Compare definitions and relationships](../kit/tools/context/topology.py) after extraction. A comment change can stay local when the symbol bindings are stable. | A comment-only edit and a real call replacing an identical word sequence must both match clean output. |
+| P0-2 | [Index definition names and source mentions](../kit/tools/context/topology_references.py) in local SQLite. Names without an existing edge can still identify possible callers. | Tests cover ambiguous references, missing definitions, stale generations, corrupt indexes and deletion. Text matches are only candidates. Graphify determines the actual links. |
+| P0-3 | Expand from changes to importers, affected callers and new bindings. Include the previous graph as read-only context when needed. | Check renamed exports, unchanged consumers, both directions of reciprocal calls, deletes, case renames and reversals. Fall back when ownership is unclear, evidence is unavailable or expansion does not settle. |
+| P0-4 | [Retain eligible pre-resolution facts](../kit/tools/context/topology_cache.py) only when the provider skipped its own cache. Check the source, policy, provider and dependency fingerprints. | Replay a mixed corpus and check actual parser calls. Changing a dependency must invalidate its facts. An incompatible provider can use its ordinary extraction path. |
+| P0-5 | Remember a missing parser dependency while the same module remains unavailable. Preserve coverage gaps and retry after relevant changes. | A missing grammar stays visible. Transient exceptions and I/O errors are retried. |
+| P0-6 | [Read the affected SQLite rows and patch their records](../kit/tools/context/topology_store.py) within one transaction. The installed path can return counts without materializing the graph. | Exercise missing endpoints, duplicate edges, stale generations, rollback, corruption and an edit that forbids a whole-graph read. Integrity checks still read the database bytes. |
+
+### Read the measurements
+
+Start with [the installed commands](#try-the-installed-kit). For an edited refresh inspect `refreshed.topology` in `var/context/snapshot.json`. The provider's initial “to extract” message gives its queue size before supplemental reuse.
+
+- `changed` counts changed inputs. `requested` counts the paths submitted for resolution in each pass. One path can occur in more than one pass.
+- `provider_queued` is the count after the native cache lookup. `facts_reused` and `failures_reused` count supplemental hits. `parsed` reports the remaining work. A cached failure supplies no symbols.
+- `delta` records whether publication used the local patch path. `repository_resolution` indicates a pass over all live source paths. Read `scope_fallback` when available. Neither local publication nor a small parse count implies that the aggregate report is ready.
+
+Inventory and integrity checks take time on every edit. Qualification also compares the full graph, and ordinary synchronization is timed separately. Full graph resolution can still run over cached facts. A smaller parse count therefore does not guarantee a proportionate reduction in time.
+
+### Five private DolphinScheduler replays
+
+All five edits and all five reversals matched independent uncached graphs on the full local Linux checkout at `2422397`. We restored the same warmed baseline per story. After each refresh we reloaded the committed snapshot and compared the file inventory, node IDs, labels, source paths and locations, directed links, relation types and multiplicities. We found zero missing or extra records. Application patches and raw logs stayed local.
+
+**Resolution still spans the checkout in all ten cases.** The base graph has 669 code nodes without an owning file or an external marker. Of these, 366 have links associated with more than one file. All five edits touch such nodes. An early narrow trial added five spurious nodes, lost 15 links and added seven spurious links in one case. Until the provider can preserve the original file identities through merging, the safe path resolves the full inventory using reusable facts.
+
+| Case | Changed inputs | Edit parses | Undo parses | Edit paths submitted | Edit (s) | Undo (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 2 | 619 → 2 | 619 → 2 | 3587 | 94.375 → 59.079 | 72.034 → 63.438 |
+| 2 | 2 | 619 → 2 | 619 → 2 | 3587 | 72.324 → 60.131 | 73.673 → 59.799 |
+| 3 | 8 | 625 → 8 | 624 → 7 | 3588 | 77.068 → 61.154 | 75.952 → 73.952 |
+| 4 | 2 | 619 → 2 | 618 → 1 | 3588 | 73.989 → 68.174 | 83.659 → 75.002 |
+| 5 | 24 | 641 → 24 | 651 → 34 | 3593 | 92.599 → 70.272 | 97.535 → 70.072 |
+| **Median** | **2** | **619 → 2** | **619 → 2** | **3588** | **77.068 → 61.154** | **75.952 → 70.072** |
+
+Across the five edits, parser work fell from 3,123 to 38 inputs (98.8%). Median topology time fell 20.6%. All three two-file edits still exceeded 30 seconds for topology alone on this host. The old two-file queue of 619 included 592 unchanged inputs outside the provider cache and 25 inputs with an unavailable parser dependency. Those 25 inputs still have reported gaps. Deleted paths need no new parse. A reversal can invalidate additional importers. Two paths in the third patch were outside the code inventory.
+
+The first value in each pair comes from the historical local run at `fb496b2`, whose code is identical to `e5e9af1`. Each value is one observation on a shared machine. The new run timed the engine in the installed configuration with `materialize=False` and verified the complete persisted graph separately. For comparison, the internal median edit interval, measured before optional materialization on both builds, was 76.815 → 60.674 seconds. Median provider extraction and resolution was 50.630 → 34.694 seconds. Neither interval includes the other service graphs, semantic indexing, reporting or application tests. These observations alone cannot predict end-to-end latency.
+
+### Windows and macOS on generated repositories
+
+Both hosted runners passed 12/12 [graph checks](topology_scenarios.py) on a 120-file fixture. The bootstrap matched clean extraction, the unchanged check skipped extraction and all five edits and five reversals used scoped resolution with delta publication. At most 7 paths were requested per edit or reversal. The kit identified possible callers and Graphify resolved the links.
+
+[Installed tests](test_topology_install.py) alternated five pairs of warmed checkouts on each OS. The table shows medians in seconds from `e5e9af1` to `06ad069`. Both arms used the same cached CPU session with BAAI/bge-small-en-v1.5, Graphify 0.9.130 and FAISS 1.15.1. Each edit touched two of 500 files in one of two services. The topology stage is part of edit time. The last column sums each edit and its later ordinary synchronization before taking the median. Startup and test setup are excluded.
+
+| Runner | Edit (s) | Faster edits | Topology (s) | Unchanged (s) | Edit plus sync (s) |
+|---|---:|---:|---:|---:|---:|
+| [Windows](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53275948591/job/164987283862) | 5.591 → 5.219 | 5/5 | 1.500 → 1.219 | 0.650 → 0.654 | 10.975 → 10.470 |
+| [macOS](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53275948591/job/164987283780) | 5.606 → 4.980 | 5/5 | 0.970 → 0.633 | 0.487 → 0.432 | 8.923 → 8.449 |
+
+Each timed edit parsed two files, embedded two documents and reused 500. Each session handled ten requests with zero declines. Median edit time fell 6.7% on Windows and 11.2% on macOS. With synchronization included, the reductions were 4.6% and 5.3% respectively. In every pair all 502 document vectors matched exactly. The two hybrid probes also returned the same ordered top three identifiers on the first pair per platform. These checks measure consistency on generated inputs. They cannot establish real-world recall, agent token savings or performance on a 119-target application.
+
+The separate [SQLite test](topology_store_trial.py) used five alternating pairs with one changed file among 1,000 files, 10,000 nodes and 40,000 directed links. It includes integrity checks, with a complete graph comparison after timing. Total medians are computed from each pair of read and publish operations. Only eligible scoped updates use this path.
+
+| Runner | Read (ms) | Publish (ms) | Total (ms) | Total reduction |
+|---|---:|---:|---:|---:|
+| Windows | 416.74 → 38.71 | 323.56 → 166.04 | 728.71 → 204.72 | 71.9% |
+| macOS | 350.05 → 30.65 | 166.84 → 42.12 | 509.22 → 78.00 | 84.7% |
+
+Each hosted OS passed 743 source tests, the same 743 after installation, 54 audit tests and three Node suites. Linux passed these checks plus 17 field tests locally. Its 76 focused topology tests are part of the 743. Local comparisons triggered Graphify warnings about switching cache roots between the persistent and independent clean checkouts.
+
+### Reproduce the new comparison
+
+Use Python 3.12 with the locked dependencies and the cached kit model. Substitute a separate checkout or unpacked archive of `e5e9af1` for `PATH_TO_PREVIOUS`. For repeatable timing use the [native workflow](../.github/workflows/incremental-topology.yml) and [benchmark environment](full_matrix.py). The generated checks can run on hosted runners.
+
+```sh
+python -m pytest -q kit/reference-tests -k topology
+python audit/topology_scenarios.py
+python audit/topology_store_trial.py PATH_TO_PREVIOUS
+python kit/tools/context/semantic_index.py session -- python audit/test_topology_install.py --scale --pairs 5 --release PATH_TO_PREVIOUS --previous-local
+```
+
+For the private replay, run `python audit/qualify_topology.py LOCAL_CHECKOUT PRIVATE_RESULTS_DIRECTORY` locally. Do not pass `--slice-graph` when qualifying the whole checkout. Compare the graph counts, missing and extra records, mode, pass sizes and wall times in each direction. The standard replay includes full snapshot materialization in its wall time. Compare `incremental.counts.seconds` for the interval before optional materialization. The installed refresh reads counts and skips full materialization.
 
 ## Try the installed kit
 
@@ -49,7 +128,7 @@ If you started a session, type `exit` to end it and check `ENCODER_SESSION_RESUL
 
 For release, use the existing `--stale --tests` and `--check --strict` process and all normal approval gates. The opt-in option cannot be combined with task selection, test execution or strict validation. On interruption, wait for the writer to finish or follow normal lock recovery. Run the ordinary commands to recover. Never remove a live lock, overwrite a receipt or clear the pending marker manually. Stop using the option to return to normal operation.
 
-## What changed and why
+## Original experimental design before these six changes
 
 | Priority | Code and behavior | Limit |
 |---|---|---|
@@ -66,7 +145,7 @@ For release, use the existing `--stale --tests` and `--check --strict` process a
 2. **Topology maintenance.** [SQLite storage](../kit/tools/context/topology_store.py) reuses verified stamps for unchanged scalar facts from the same generation. Nested or ambiguous rows take the full serialization path. Integrity checks, duplicate edges, source validation and transaction rollback still apply. Provider discovery also skips reading unrelated package metadata where possible. [Refresh](../kit/tools/context/refresh.py) can skip a redundant semantic build when only the initial local snapshot or the aggregate is due and the semantic index verifies as fresh.
 3. **Repeated model loading.** The [encoder session](../kit/tools/context/embedding_session.py) reuses the existing encoder and batching code through an authenticated local pipe or socket. It handles at most 32 changed documents in one bounded CPU batch. Full builds, other devices, pending checkpoints, incompatible model identities and oversized requests use the existing build path. It does not accelerate the initial full embedding pass.
 
-## Native results for repeated edits
+## Historical native results for fb496b2
 
 [All four jobs passed](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242). The [Windows x64](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242/job/164965342140) and [macOS 15 arm64](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242/job/164965341979) jobs compared [22ea128](https://github.com/vishwanathamnaveen/stockflow/commit/22ea12881f9f3219c1fc8a2c831dc9189d6f1254) with [fb496b2](https://github.com/vishwanathamnaveen/stockflow/commit/fb496b211a91958e15a630777b495e32f815eb2f). Both revisions ran the installed incremental mode with Graphify 0.9.130, FAISS 1.15.1 and BAAI/bge-small-en-v1.5 on CPU. The new revision shared one encoder session. The previous revision loaded its encoder for each edit.
 
@@ -104,9 +183,9 @@ On the secondary Linux host the same store trial was sensitive to load. While ot
 
 Each native runner passed 699 source tests, the same 699 tests after installation, 54 audit tests and three Node suites. Separate [Windows](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242/job/164965342215) and [macOS](https://github.com/vishwanathamnaveen/stockflow/actions/runs/53269109242/job/164965342259) jobs passed 12/12 generated graph checks each, including additions, deletions, case-only renames and reversals. Their 500-file timing control used a substitute encoder and compared ordinary with local refresh on the same new installation. The difference was small on both systems (7.309 → 7.252 s on Windows and 4.601 → 4.539 s on macOS).
 
-### Repeat the paired comparison
+### Repeat the historical comparison at fb496b2
 
-Use the locked environment and cached kit model. Set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` and `GRAPHIFY_MAX_WORKERS` to 1 and `PYTHONHASHSEED` to 0, as in [the native matrix](full_matrix.py). Replace `PATH_TO_PREVIOUS` with a separate source checkout or unpacked Git archive of `22ea128`. Run from the new kit repository root.
+Use the locked environment and cached kit model. Set `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS` and `GRAPHIFY_MAX_WORKERS` to 1 and `PYTHONHASHSEED` to 0, as in [the native matrix](full_matrix.py). Replace `PATH_TO_PREVIOUS` with a separate source checkout or unpacked Git archive of `22ea128`. Run from the repository root at the historical revision `fb496b2`. With the current baseline both revisions share one encoder session.
 
 ```sh
 python audit/topology_store_trial.py PATH_TO_PREVIOUS
@@ -218,7 +297,7 @@ The private operator can additionally run `python audit/qualify_topology.py LOCA
 ### Remaining rollout checks
 
 - Measure the actual 119-target workload on a Windows workstation and a Mac with the same project configuration, model and checkout. Include a series of edits followed by one synchronization. Check the five-second no-change and 30-second two-file targets on that application. A generated two-service fixture cannot establish those times.
-- Profile remaining full-corpus resolution and provider cache exclusions. Keep checking unchanged callers against clean output before reducing the resolution scope. Verify missing grammar coverage separately.
+- Preserve file ownership for shared symbols before Graphify merges them. Check unchanged callers against a fresh extraction in both directions before reducing resolution scope. Verify missing grammar coverage separately.
 - Verify restricted Windows file sharing and NTFS change-record availability. Test both case-sensitive and case-insensitive APFS and normalization variants. The hosted runs cover only the runner defaults. Measure contention independently.
 - Keep production packaging and the RC4 release workbook separate from experimental evidence. Ordinary service ownership, product test coverage, approvals and release evidence remain required.
 
